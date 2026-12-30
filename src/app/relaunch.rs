@@ -608,7 +608,7 @@ impl OperonApp {
             }
             Err(error) => {
                 if !self.workspace_layout_save_failed {
-                    self.notice = Some(tf!(
+                    self.notice_failed(tf!(
                         "タブの配置を保存できませんでした: {error}",
                         error = error
                     ));
@@ -850,15 +850,15 @@ impl OperonApp {
                 let can_recover = self.tools.tmux && self.can_attempt_session_relaunch(session);
                 if can_recover {
                     if self.auto_restore_ready(id, now) {
-                        to_restore.push((id, session.name.clone(), session.tmux_name.clone()));
+                        to_restore.push((id, self.shown_title(session), session.tmux_name.clone()));
                     } else {
-                        to_schedule.push((id, session.name.clone()));
+                        to_schedule.push((id, self.shown_title(session)));
                     }
                 } else {
                     let tracker = self.hang_trackers.entry(id).or_default();
                     if !tracker.warned {
                         tracker.warned = true;
-                        warnings.push(session.name.clone());
+                        warnings.push(self.shown_title(session));
                     }
                 }
             }
@@ -889,7 +889,7 @@ impl OperonApp {
 
         if let Some(name) = warnings.first() {
             self.brief_notice = None;
-            self.notice = Some(tf!(
+            self.notice_failed(tf!(
                 "{name} の CLI が応答していません。ターミナルを確認し、必要なら停止してやり直してください。",
                 name = name
             ));
@@ -959,8 +959,8 @@ impl OperonApp {
         if streak > AUTO_RESTORE_MAX_RETRIES {
             self.scheduled_auto_restore.remove(&session_id);
             self.brief_notice = None;
-            self.notice = Some(tf!(
-                "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「再開」を押すと再開できます。",
+            self.notice_failed(tf!(
+                "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「会話 ID から再開」を押すと再開できます。",
                 name = name
             ));
             return;
@@ -1004,7 +1004,7 @@ impl OperonApp {
                     && matches!(session.status, SessionStatus::Lost | SessionStatus::Failed)
                     && self.can_auto_recover_session(session)
             }) {
-                restore.push((id, session.name.clone()));
+                restore.push((id, self.shown_title(session)));
             }
         }
         if restore.is_empty() {
@@ -1218,51 +1218,63 @@ impl OperonApp {
             .clone()
             .or_else(|| native_session_id_from_agent_command(provider, &source.agent_command));
         let mut recovered_cwd: Option<PathBuf> = None;
-        let (native_session_id, native_session_path) = if let Some(native_id) =
-            explicit_or_command_id
-        {
-            if !is_safe_cli_session_id(&native_id) {
-                return Err(tr("保存されているネイティブ再開 ID は安全に実行できません。").into());
-            }
-            let missing = self.tools.missing_session_tools(provider);
-            if !missing.is_empty() {
-                return Err(tf!(
-                    "この会話を再開するには {tools} が PATH 上に必要です。",
-                    tools = missing.join(tr(" と "))
-                ));
-            }
-            let recorded_transcript = source
-                .native_session_path
-                .clone()
-                .filter(|path| path.is_file())
-                .or_else(|| {
-                    #[cfg(test)]
-                    if provider == CliProvider::Claude {
-                        if let Some(projects_root) = self
-                            .cli_recovery_roots
-                            .as_ref()
-                            .and_then(|roots| roots.claude_projects.as_deref())
-                        {
-                            return claude_transcript_path_in_workspaces(
-                                projects_root,
-                                &expanded,
-                                &native_id,
-                            )
-                            .map(|(path, _)| path);
+        let (native_session_id, native_session_path) =
+            if let Some(native_id) = explicit_or_command_id {
+                if !is_safe_cli_session_id(&native_id) {
+                    return Err(tr("保存されている会話 ID は安全に実行できません。").into());
+                }
+                let missing = self.tools.missing_session_tools(provider);
+                if !missing.is_empty() {
+                    return Err(tf!(
+                        "この会話を再開するには {tools} が PATH 上に必要です。",
+                        tools = missing.join(tr(" と "))
+                    ));
+                }
+                let recorded_transcript = source
+                    .native_session_path
+                    .clone()
+                    .filter(|path| path.is_file())
+                    .or_else(|| {
+                        #[cfg(test)]
+                        if provider == CliProvider::Claude {
+                            if let Some(projects_root) = self
+                                .cli_recovery_roots
+                                .as_ref()
+                                .and_then(|roots| roots.claude_projects.as_deref())
+                            {
+                                return claude_transcript_path_in_workspaces(
+                                    projects_root,
+                                    &expanded,
+                                    &native_id,
+                                )
+                                .map(|(path, _)| path);
+                            }
                         }
-                    }
-                    native_session_path_for_workspaces(provider, &expanded, &native_id)
-                });
-            let corrected = {
-                #[cfg(test)]
-                if let Some(roots) = &self.cli_recovery_roots {
-                    if let (Some(registry_root), Some(projects_root)) = (
-                        roots.claude_registry.as_deref(),
-                        roots.claude_projects.as_deref(),
-                    ) {
+                        native_session_path_for_workspaces(provider, &expanded, &native_id)
+                    });
+                let corrected = {
+                    #[cfg(test)]
+                    if let Some(roots) = &self.cli_recovery_roots {
+                        if let (Some(registry_root), Some(projects_root)) = (
+                            roots.claude_registry.as_deref(),
+                            roots.claude_projects.as_deref(),
+                        ) {
+                            corrected_managed_claude_conversation_in_workspaces(
+                                registry_root,
+                                projects_root,
+                                source,
+                                &expanded,
+                                recorded_transcript.as_deref(),
+                            )
+                        } else {
+                            Ok(None)
+                        }
+                    } else if let (Some(registry_root), Some(projects_root)) =
+                        (claude_session_registry_root(), claude_projects_root())
+                    {
                         corrected_managed_claude_conversation_in_workspaces(
-                            registry_root,
-                            projects_root,
+                            &registry_root,
+                            &projects_root,
                             source,
                             &expanded,
                             recorded_transcript.as_deref(),
@@ -1270,72 +1282,59 @@ impl OperonApp {
                     } else {
                         Ok(None)
                     }
-                } else if let (Some(registry_root), Some(projects_root)) =
-                    (claude_session_registry_root(), claude_projects_root())
-                {
-                    corrected_managed_claude_conversation_in_workspaces(
-                        &registry_root,
-                        &projects_root,
-                        source,
-                        &expanded,
-                        recorded_transcript.as_deref(),
-                    )
-                } else {
-                    Ok(None)
+                    #[cfg(not(test))]
+                    if let (Some(registry_root), Some(projects_root)) =
+                        (claude_session_registry_root(), claude_projects_root())
+                    {
+                        corrected_managed_claude_conversation_in_workspaces(
+                            &registry_root,
+                            &projects_root,
+                            source,
+                            &expanded,
+                            recorded_transcript.as_deref(),
+                        )
+                    } else {
+                        Ok(None)
+                    }
+                };
+                match corrected {
+                    Ok(Some(found)) => {
+                        recovered_cwd = found.cwd;
+                        (found.native_id, Some(found.path))
+                    }
+                    Ok(None) => (native_id, recorded_transcript),
+                    Err(error) => {
+                        return Err(tf!(
+                            "このターミナルの実際の会話を特定できませんでした: {error}",
+                            error = error
+                        ));
+                    }
                 }
-                #[cfg(not(test))]
-                if let (Some(registry_root), Some(projects_root)) =
-                    (claude_session_registry_root(), claude_projects_root())
-                {
-                    corrected_managed_claude_conversation_in_workspaces(
-                        &registry_root,
-                        &projects_root,
-                        source,
-                        &expanded,
-                        recorded_transcript.as_deref(),
-                    )
-                } else {
-                    Ok(None)
+            } else {
+                let Some(found) = self.recover_cli_conversation_for_session_workspaces(
+                    source,
+                    provider,
+                    &workspaces,
+                )?
+                else {
+                    return Ok(None);
+                };
+                if !is_safe_cli_session_id(&found.native_id) {
+                    return Err(tr("保存されている会話 ID は安全に実行できません。").into());
                 }
-            };
-            match corrected {
-                Ok(Some(found)) => {
-                    recovered_cwd = found.cwd;
-                    (found.native_id, Some(found.path))
-                }
-                Ok(None) => (native_id, recorded_transcript),
-                Err(error) => {
+                let missing = self.tools.missing_session_tools(provider);
+                if !missing.is_empty() {
                     return Err(tf!(
-                        "このターミナルの実際の会話を特定できませんでした: {error}",
-                        error = error
+                        "この会話を再開するには {tools} が PATH 上に必要です。",
+                        tools = missing.join(tr(" と "))
                     ));
                 }
-            }
-        } else {
-            let Some(found) = self.recover_cli_conversation_for_session_workspaces(
-                source,
-                provider,
-                &workspaces,
-            )?
-            else {
-                return Ok(None);
+                recovered_cwd = found.cwd;
+                (found.native_id, Some(found.path))
             };
-            if !is_safe_cli_session_id(&found.native_id) {
-                return Err(tr("保存されているネイティブ再開 ID は安全に実行できません。").into());
-            }
-            let missing = self.tools.missing_session_tools(provider);
-            if !missing.is_empty() {
-                return Err(tf!(
-                    "この会話を再開するには {tools} が PATH 上に必要です。",
-                    tools = missing.join(tr(" と "))
-                ));
-            }
-            recovered_cwd = found.cwd;
-            (found.native_id, Some(found.path))
-        };
 
         if !is_safe_cli_session_id(&native_session_id) {
-            return Err(tr("保存されているネイティブ再開 ID は安全に実行できません。").into());
+            return Err(tr("保存されている会話 ID は安全に実行できません。").into());
         }
         // Neither keeps a transcript file Operon reads. OpenCode's database says
         // whether the conversation is there; Grok Build's are kept by Grok
@@ -1471,8 +1470,8 @@ impl OperonApp {
                 session.status = SessionStatus::Cancelled;
             }
             self.persist_external_transition(
-                tr("セッションをキャンセルしました。"),
-                tr("tmux セッションはキャンセルされました"),
+                tr("セッションを停止しました。"),
+                tr("tmux セッションは停止されました"),
             );
             self.record_session_ended_now(session_id, crate::now());
             self.save_auto_cleanup_if_dirty();
@@ -1497,7 +1496,7 @@ impl OperonApp {
             self.save_auto_cleanup_if_dirty();
             if !self.persist() {
                 self.store_retry_pending = true;
-                self.notice = Some(tr("tmux が見つからないためセッションを停止扱いにしましたが、保存できませんでした。Operon が自動的に再試行します。").into());
+                self.notice_failed(tr("tmux が見つからないためセッションを停止扱いにしましたが、保存できませんでした。Operon が自動的に再試行します。"));
             } else {
                 self.auto_restore_after_resize_gone(session_id, now);
             }
@@ -1517,7 +1516,7 @@ impl OperonApp {
             .sessions
             .iter()
             .find(|session| session.id == session_id && self.can_auto_recover_session(session))
-            .map(|session| session.name.clone())
+            .map(|session| self.shown_title(session))
         else {
             return;
         };
@@ -1750,7 +1749,7 @@ impl OperonApp {
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
-                .map(|session| session.name.clone())
+                .map(|session| self.shown_title(session))
                 .unwrap_or_default();
             match self.recover_session_or_fallback_shell(id, now, persistent_notice) {
                 RecoveryOutcome::Resumed => {
@@ -1865,31 +1864,29 @@ impl OperonApp {
                 Ok(WriteOutcome::Durable) => {}
                 Ok(WriteOutcome::CommittedButNotSynced(error)) => {
                     self.store_retry_pending = true;
-                    let warning = tf!("キャンセル復旧用メタデータは書き込まれましたが、ディスクに保存されたことを確認できませんでした。Operon が自動的に再試行します。エラー: {error}", error = error);
+                    let warning = tf!("停止復旧用メタデータは書き込まれましたが、ディスクに保存されたことを確認できませんでした。Operon が自動的に再試行します。エラー: {error}", error = error);
                     self.durability_warning = Some(warning);
                 }
                 Err(error) => {
                     self.store_retry_pending = true;
                     self.brief_notice = None;
-                    self.notice = Some(tf!("セッション状態は保存しましたが、キャンセル復旧用メタデータが保留中です。Operon が自動的に再試行します。エラー: {error}", error = error));
+                    self.notice_failed(tf!("セッション状態は保存しましたが、停止復旧用メタデータが保留中です。Operon が自動的に再試行します。エラー: {error}", error = error));
                     persistent_notice = true;
                 }
             }
         }
         for (id, status) in finished_setups {
             self.setup_sessions.remove(&id);
-            self.brief_notice = None;
-            self.notice = Some(match status {
-                Some(0) => tr("セットアップが完了しました。").into(),
-                Some(code) => tf!(
+            match status {
+                Some(0) => self.notice_briefly(tr("セットアップが完了しました。")),
+                Some(code) => self.notice_failed(tf!(
                     "セットアップが終了コード {p0} で終わりました。セッションを開いて確認してください。",
                     p0 = code
-                ),
-                None => tr(
+                )),
+                None => self.notice_failed(tr(
                     "セットアップがどう終わったか読み取れませんでした。セッションを開いて確認してください。",
-                )
-                .into(),
-            });
+                )),
+            }
             persistent_notice = true;
         }
         for id in reopen_shells {
@@ -2004,7 +2001,7 @@ impl OperonApp {
                 // that could not be read or told from another, and a new
                 // conversation in its place would lose the way back to it.
                 Err(notice) => {
-                    self.notice = Some(notice);
+                    self.notice_failed(notice);
                     return RelaunchAttempt::LaunchRefused;
                 }
             };
@@ -2185,7 +2182,7 @@ impl OperonApp {
         let workspace = self.session_workspace_path(source);
         self.resolve_or_recover_native_session(source, provider, &workspace)?
             .ok_or_else(|| {
-                tr("このターミナルにはネイティブ再開 ID がまだ保存されていません。初回起動の完了を待つか、ローカル CLI セッションを検出してください。")
+                tr("このターミナルには会話 ID がまだ保存されていません。初回起動の完了を待つか、ローカル CLI セッションを検出してください。")
                     .into()
             })
     }
@@ -2208,7 +2205,7 @@ impl OperonApp {
             .prepare_native_resume(&source, provider)
         {
             Err(notice) => {
-                self.notice = Some(notice);
+                self.notice_failed(notice);
                 return;
             }
             Ok(NativeResume::NoTranscript) => {
@@ -2250,7 +2247,7 @@ impl OperonApp {
             .filter(|path| path.is_dir());
         let id = Uuid::new_v4();
         let tmux_name = managed_tmux_name(id);
-        let name = session_title(&source);
+        let name = self.shown_title(&source);
         let worktree_path = source
             .worktree_path
             .filter(|path| path.is_dir())

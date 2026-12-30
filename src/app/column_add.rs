@@ -164,8 +164,8 @@ impl OperonApp {
     /// The folder the picker opened for a group's 「プロジェクトを追加…」:
     /// added as from the column, then filed last into the group, which is
     /// unfolded so the project shows (change 370).
-    pub(crate) fn apply_group_project_folder(&mut self, group: Uuid, selection: Option<PathBuf>) {
-        let Some(project) = self.apply_column_project_folder(selection) else {
+    pub(crate) fn apply_group_project_folder(&mut self, group: Uuid, path: PathBuf) {
+        let Some(project) = self.apply_column_project_folder(path) else {
             return;
         };
         let Some(entry) = self
@@ -201,18 +201,10 @@ impl OperonApp {
         clicked
     }
 
-    /// The folder the picker opened for the column (or `None` when the macOS
-    /// dialog was cancelled): registered as anywhere else, then kept on the
-    /// session page, unfolded and chosen. A folder already registered is
+    /// The folder the picker opened for the column: registered as anywhere
+    /// else, then kept on the session page, unfolded and chosen. A folder already registered is
     /// unfolded and chosen the same way. Returns the project, when there is one.
-    pub(crate) fn apply_column_project_folder(
-        &mut self,
-        selection: Option<PathBuf>,
-    ) -> Option<Uuid> {
-        let Some(path) = selection else {
-            self.notice = Some(tr("プロジェクトの選択をキャンセルしました。").into());
-            return None;
-        };
+    pub(crate) fn apply_column_project_folder(&mut self, path: PathBuf) -> Option<Uuid> {
         let (project_id, notice) = match self.register_project_folder(path) {
             Ok(RegisteredProject::New(id)) => (id, tr("プロジェクトを追加しました。")),
             Ok(RegisteredProject::Existing(id)) => {

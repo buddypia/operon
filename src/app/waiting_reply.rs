@@ -44,13 +44,7 @@ impl OperonApp {
                     let Some(&session) = by_id.get(&session_id) else {
                         continue;
                     };
-                    let title = session_list_title(
-                        session,
-                        self.session_prompt_turns
-                            .get(&session_id)
-                            .and_then(|turns| turns.first())
-                            .map(|turn| turn.prompt.as_str()),
-                    );
+                    let title = self.shown_title(session);
                     let project = self
                         .store
                         .projects
@@ -60,7 +54,7 @@ impl OperonApp {
                         .unwrap_or_default();
                     let meta = match session.branch.as_deref() {
                         Some(branch) => format!("{project} · {ICON_BRANCH} {branch}"),
-                        None => format!("{ICON_PROJECT} {project}"),
+                        None => project.to_owned(),
                     };
                     let wait = self
                         .attention_wait(session_id, now)
@@ -88,22 +82,20 @@ impl OperonApp {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = SPACE_XS + 2.0;
-                                        let (dot, _) = ui.allocate_exact_size(
-                                            egui::vec2(8.0, 8.0),
+                                        ui.spacing_mut().item_spacing.x = SESSION_MARK_GAP;
+                                        // The state's own mark, as on every
+                                        // other row of the session.
+                                        let kind = self.status_view(session).kind;
+                                        let (mark, _) = ui.allocate_exact_size(
+                                            egui::Vec2::splat(TAB_STATUS_MARK_SIZE),
                                             egui::Sense::hover(),
                                         );
-                                        ui.painter().circle_filled(dot.center(), 4.0, ink);
-                                        // Ringed on the selected row, for the
-                                        // same reason as the session column's
-                                        // dot (change 246).
-                                        if selected {
-                                            ui.painter().circle_stroke(
-                                                dot.center(),
-                                                4.0,
-                                                egui::Stroke::new(1.0_f32, palette.selected_ink()),
-                                            );
-                                        }
+                                        let mark_ink = if selected {
+                                            palette.selected_ink()
+                                        } else {
+                                            palette.status(kind.tone())
+                                        };
+                                        kind.status_mark().paint(ui.painter(), mark, mark_ink);
                                         agent_chip(ui, &session.agent, 12.0, palette);
                                         let title_width = (ui.available_width() - 56.0).max(40.0);
                                         ui.allocate_ui_with_layout(
@@ -225,7 +217,7 @@ impl OperonApp {
                 TerminalInput::Key("Enter".into()),
             ],
         );
-        self.notice_briefly(tr("返信を送りました"));
+        self.notice_briefly(tr("返信を送りました。"));
         true
     }
 }

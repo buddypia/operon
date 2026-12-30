@@ -10,9 +10,11 @@ any of the three is fine everywhere.
 
 - macOS (Apple Silicon or Intel)
 - Rust via [rustup](https://rustup.rs/)
+- Xcode Command Line Tools and CMake (`xcode-select --install`, `brew install cmake`):
+  the on-device embedding library is compiled from source
 - `tmux` (needed to launch sessions; some tests exercise tmux-related logic)
-- At least one agent CLI (`codex`, `claude`, `agy`) if you want to exercise
-  launch paths manually
+- At least one agent CLI (`claude`, `codex`, `agy`, `opencode`, `grok`) if you
+  want to exercise launch paths manually
 
 ```sh
 git clone https://github.com/buddypia/operon.git
@@ -40,6 +42,13 @@ the shared-session archive, run them locally and say so in the PR:
 
 ```sh
 cargo test --locked -- --ignored
+```
+
+If you changed `relay/` or `ios/`, CI also runs these (Node 22.18 or later; Xcode):
+
+```sh
+(cd relay && npm ci --ignore-scripts && npm run typecheck && npm test)
+swift test --package-path ios/OperonRemoteKit
 ```
 
 Please keep `Cargo.lock` changes intentional and separate from unrelated

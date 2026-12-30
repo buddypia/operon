@@ -2,6 +2,7 @@
 //! project's session tabs, both in one order, and a pinned session stays
 //! first and open. The order and the pins live in `session-order.json`.
 
+use crate::launch_menu::WORKSPACE_LAUNCH_CHOICES;
 use crate::*;
 use std::hash::{Hash, Hasher};
 
@@ -191,7 +192,7 @@ impl Project {
         if self.has_folder() {
             friendly_path(&self.path)
         } else {
-            tr("フォルダ未設定 · ホームフォルダ (~) で実行").to_owned()
+            tr("フォルダ未設定 · ホームフォルダ（~）で実行").to_owned()
         }
     }
 }
@@ -286,6 +287,19 @@ pub(crate) fn remember_session_row_height(ui: &egui::Ui, session_id: Uuid, heigh
 }
 
 impl OperonApp {
+    /// What a session is called wherever it is named: as its row in the left
+    /// column (change 430). Home, ⌘K, the grid and the notifications read the
+    /// record themselves, and one session went by two names.
+    pub(crate) fn shown_title(&self, session: &Session) -> String {
+        session_list_title(
+            session,
+            self.session_prompt_turns
+                .get(&session.id)
+                .and_then(|turns| turns.first())
+                .map(|turn| turn.prompt.as_str()),
+        )
+    }
+
     /// Every project's rows from one pass over the matching sessions, each
     /// project's in the column's order.
     pub(crate) fn column_rows_by_project(
@@ -487,22 +501,13 @@ impl OperonApp {
                 }
                 has_matches = true;
                 let kind = self.session_status_kind_for(session);
-                let group = if self.is_session_unread(session.id) {
-                    Some(SessionStatusGroup::NeedsYou)
-                } else {
-                    kind.group()
-                };
-                if let Some(group) = group {
-                    let entry = &mut group_buckets[group.index()];
-                    entry.get_or_insert_with(Vec::new).push(session.id);
+                for group in SessionStatusGroup::GROUPS {
+                    if self.kind_in_status_group(kind, session, group) {
+                        let entry = &mut group_buckets[group.index()];
+                        entry.get_or_insert_with(Vec::new).push(session.id);
+                    }
                 }
-                let title = session_list_title(
-                    session,
-                    self.session_prompt_turns
-                        .get(&session.id)
-                        .and_then(|turns| turns.first())
-                        .map(|turn| turn.prompt.as_str()),
-                );
+                let title = self.shown_title(session);
                 rows.push(SidebarRowData {
                     id: session.id,
                     title,
@@ -989,7 +994,7 @@ impl OperonApp {
             return Some(UNSORTED_PROJECT_ID);
         }
         let Some(home) = home_directory() else {
-            self.notice = Some(tr("ホームフォルダが見つかりません").into());
+            self.notice_failed(tr("ホームフォルダが見つかりません。"));
             return None;
         };
         let previous = self.store.clone();
@@ -1051,7 +1056,7 @@ impl OperonApp {
             .sessions
             .iter()
             .find(|s| s.id == session_id)
-            .map(|s| (s.name.clone(), s.worktree_path.clone()))
+            .map(|s| (self.shown_title(s), s.worktree_path.clone()))
         else {
             return false;
         };
@@ -1114,7 +1119,7 @@ impl OperonApp {
             .retain(|id| sessions.iter().any(|session| session.id == *id));
         self.session_arrangement = arrangement;
         if let Err(error) = save_session_arrangement(&self.data_file, &self.session_arrangement) {
-            self.notice = Some(tf!("並び順を保存できませんでした: {error}", error = error));
+            self.notice_failed(tf!("並び順を保存できませんでした: {error}", error = error));
         }
     }
 
@@ -1148,7 +1153,9 @@ impl OperonApp {
         }
     }
 
-    /// Whether a session belongs in a group, for the purpose of the filter.
+    /// Whether a session belongs in a group: the one rule of the filter and of
+    /// every count beside it. 要対応 lies over the other two, so an unread
+    /// session whose agent is idle stands in both.
     pub(crate) fn session_in_status_group(
         &self,
         session: &Session,
@@ -1257,7 +1264,7 @@ impl OperonApp {
     pub(crate) fn open_next_waiting_session(&mut self) {
         let Some(next) = next_in_attention_queue(&self.attention_order, self.selected_session)
         else {
-            self.notice_briefly(tr("返事を待っているセッションはありません"));
+            self.notice_briefly(tr("返事を待っているセッションはありません。"));
             return;
         };
         self.open_session_in_terminal(next);
@@ -1294,7 +1301,7 @@ impl OperonApp {
     /// several were. Behind a sheet that holds typed text the click waits for
     /// the sheet to close: changing project would throw the text away.
     pub(crate) fn open_clicked_notification(&mut self, ctx: &egui::Context) {
-        if self.sheet_holds_typing() {
+        if self.dialog_holds_answer() {
             return;
         }
         let notification = self
@@ -1341,7 +1348,7 @@ impl OperonApp {
         {
             self.notification_refusal_told = true;
             self.notice = Some(
-                tr("macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。")
+                tr("macOS が Operon の通知を許可していないため、通知は表示されません。設定 › 通知 から許可できます。")
                     .to_owned(),
             );
         }
@@ -1460,13 +1467,18 @@ impl OperonApp {
 
     /// The session list narrowed to exactly one group — what a Home tile opens.
     pub(crate) fn show_status_group(&mut self, group: SessionStatusGroup) {
+        self.show_history_list();
+        self.status_filter[group.index()] = true;
+    }
+
+    /// The history list with nothing narrowing it: what Home's 「すべて表示」
+    /// opens. `Page::Sessions` alone showed whatever was open there last.
+    pub(crate) fn show_history_list(&mut self) {
         self.page = Page::Sessions;
         self.session_library_open = true;
         self.session_view = SessionView::List;
         self.search.clear();
-        self.pending_history_open = None;
         self.clear_session_filters();
-        self.status_filter[group.index()] = true;
         self.forget_pending_session_close();
     }
 
@@ -1913,7 +1925,7 @@ impl OperonApp {
         hairline(ui, palette);
     }
 
-    /// Codex, Claude Code, Antigravity, OpenCode, Grok Build and every other CLI, as marks
+    /// Claude Code, Codex, Antigravity, OpenCode, Grok Build and every other CLI, as marks
     /// in one hairline segment; the marks not chosen fade while any is.
     pub(crate) fn ui_sidebar_agent_segment(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let narrowed = self.agent_filter.iter().any(|selected| *selected);
@@ -1924,7 +1936,11 @@ impl OperonApp {
             .inner_margin(egui::Margin::same(1))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                for agent in ["codex", "claude", "gemini", "opencode", "grok", "other"] {
+                for agent in WORKSPACE_LAUNCH_CHOICES[1..]
+                    .iter()
+                    .copied()
+                    .chain(["other"])
+                {
                     let index = session_agent_filter_index(agent);
                     let (label, mark) = if index == 5 {
                         (tr("その他"), None)

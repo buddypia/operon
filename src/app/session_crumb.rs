@@ -33,8 +33,23 @@ pub(crate) fn session_crumb(
     steps
 }
 
-/// The crumb drawn small and muted, its steps parted by a caret. A step
-/// reads as a link on hover; the one pressed is returned.
+/// What each step may take of `room`: a short name all of its own, the long
+/// ones an equal part of the rest.
+pub(crate) fn crumb_widths(wanted: &[f32], room: f32) -> Vec<f32> {
+    let mut narrowest: Vec<usize> = (0..wanted.len()).collect();
+    narrowest.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let mut widths = vec![0.0; wanted.len()];
+    let mut left = room.max(0.0);
+    for (taken, step) in narrowest.into_iter().enumerate() {
+        widths[step] = wanted[step].min(left / (wanted.len() - taken) as f32);
+        left -= widths[step];
+    }
+    widths
+}
+
+/// The crumb drawn small and muted, its steps parted by a caret and cut short
+/// to stay in the row. A step reads as a link on hover; the one pressed is
+/// returned.
 pub(crate) fn session_crumb_row(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -43,6 +58,13 @@ pub(crate) fn session_crumb_row(
     let mut pressed = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_XS;
+        let wanted: Vec<f32> = crumb
+            .iter()
+            .map(|(_, name)| text_width(ui, name, 11.5).ceil())
+            .collect();
+        let caret = text_width(ui, ICON_DISCLOSURE_CLOSED, 11.5) + 2.0 * SPACE_XS;
+        let carets = caret * crumb.len().saturating_sub(1) as f32;
+        let widths = crumb_widths(&wanted, ui.available_width() - SPACE_SM - carets);
         for (at, (step, name)) in crumb.iter().enumerate() {
             if at > 0 {
                 ui.label(
@@ -64,18 +86,14 @@ pub(crate) fn session_crumb_row(
             if hovered {
                 text = text.underline();
             }
-            let response = ui
-                .add(
-                    egui::Label::new(text)
-                        .truncate()
-                        .selectable(false)
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_text(match step {
-                    CrumbStep::Group(_) => tr("グループを開いて表示"),
-                    CrumbStep::Project(_) => tr("プロジェクトを開いて表示"),
-                    CrumbStep::Session { .. } => tr("左の列でセッションを表示"),
-                });
+            let label = egui::Label::new(text)
+                .selectable(false)
+                .sense(egui::Sense::click());
+            let response = capped(ui, widths[at], label).on_hover_text(match step {
+                CrumbStep::Group(_) => tr("グループを開いて表示"),
+                CrumbStep::Project(_) => tr("プロジェクトを開いて表示"),
+                CrumbStep::Session { .. } => tr("左の列でセッションを表示"),
+            });
             ui.ctx()
                 .data_mut(|d| d.insert_temp(hovered_id, response.hovered()));
             if response.hovered() {

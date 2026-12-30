@@ -1191,7 +1191,7 @@ pub(crate) fn refuse_unreadable_command(
             ok: false,
             code: Some("UNREADABLE_COMMAND".to_owned()),
             message: Some(
-                tr("Mac の Operon がこの操作を読み取れませんでした。Mac と iPhone の両方を最新版にしてください")
+                tr("Mac の Operon がこの操作を読み取れませんでした。Mac とこの端末の Operon を、どちらも最新版にしてください。")
                     .to_owned(),
             ),
             created_id: None,
@@ -1322,7 +1322,10 @@ pub(crate) fn execute_remote_command_with_redaction(
             let capture = target_host.capture_with_cursor(&entry.tmux_name).ok();
             let (preview, tail) = if let Some(cap) = capture {
                 let sanitized = maybe_redact(&cap.output, redact_secrets);
-                let conv = read_conversation_preview(&entry.agent, &sanitized);
+                // The parser reads a line by its first glyph, and a coloured
+                // pane puts an escape in front of it.
+                let conv =
+                    read_conversation_preview(&entry.agent, &crate::strip_ansi_codes(&sanitized));
                 let preview = if conv.is_empty() {
                     None
                 } else {

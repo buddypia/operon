@@ -7,7 +7,7 @@ struct WorkspaceHeading: View {
     let name: String
     let appearance: RemoteAppearance?
     let fallback: String
-    let counts: SessionStatusCounts
+    let counts: [WorkspaceStatus: Int]
     let caption: String
     let expanded: Bool
     let canFold: Bool
@@ -35,8 +35,18 @@ struct WorkspaceHeading: View {
                     .contentShape(Rectangle())
             }
             .accessibilityHint("詳細を開きます")
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
         .buttonStyle(.plain)
+        .padding(.trailing, 8)
+        // Outlined as on the Mac: the selection fill stays the session row's.
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: OperonRadius.card)
+                    .strokeBorder(OperonPalette.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .leading) {
             if let accent = appearance?.accent {
                 Capsule().fill(accent).frame(width: 3, height: 32).allowsHitTesting(false)
@@ -50,7 +60,7 @@ struct FolderStatusRow: View {
     let name: String
     let appearance: RemoteAppearance?
     let fallback: String
-    let counts: SessionStatusCounts
+    let counts: [WorkspaceStatus: Int]
     let caption: String
     var selected = false
 
@@ -60,7 +70,7 @@ struct FolderStatusRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(name)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? OperonPalette.accent : OperonPalette.text)
+                    .foregroundStyle(selected ? OperonPalette.accent : OperonPalette.textStrong)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .truncationMode(.middle)
                 ViewThatFits(in: .horizontal) {
@@ -68,7 +78,7 @@ struct FolderStatusRow: View {
                         Text(caption)
                         chips
                     }
-                    if counts.total > 0 { chips }
+                    if !counted.isEmpty { chips }
                     Text(caption)
                 }
                 .font(.caption)
@@ -85,17 +95,22 @@ struct FolderStatusRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var counted: [WorkspaceStatus] {
+        WorkspaceStatus.allCases.filter { counts[$0, default: 0] > 0 }
+    }
+
     private var chips: some View {
         HStack(spacing: 8) {
-            ForEach(counts.nonEmpty, id: \.bucket) { entry in
+            ForEach(counted, id: \.self) { status in
+                let count = counts[status, default: 0]
                 HStack(spacing: 3) {
-                    Image(systemName: entry.bucket.symbol)
-                    Text("\(entry.count)").monospacedDigit()
+                    Image(systemName: status.bucket.symbol)
+                    Text("\(count)").monospacedDigit()
                 }
                 .font(.caption.weight(.medium))
-                .foregroundStyle(OperonPalette.bucketColor(entry.bucket))
+                .foregroundStyle(OperonPalette.bucketColor(status.bucket))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(entry.bucket.label) \(entry.count) 件")
+                .accessibilityLabel("\(status.label) \(count) 件")
             }
         }
     }
@@ -146,7 +161,7 @@ struct SessionLink: View {
                 Button { showingPinInfo = true } label: {
                     Label("ピン留め中", systemImage: "pin.fill")
                 }
-                .tint(.gray)
+                .tint(OperonPalette.control)
             } else if manager.permissionMode.allowsFullControl {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
@@ -160,7 +175,7 @@ struct SessionLink: View {
                     }
                 }
                 .disabled(!manager.phase.isOnline)
-                .tint(archived ? .blue : .indigo)
+                .tint(OperonPalette.control)
             }
         }
         .alert("ピン留め中のセッションです", isPresented: $showingPinInfo) {
@@ -195,16 +210,16 @@ struct SessionRow: View {
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .truncationMode(.middle)
                 }
-                .foregroundStyle(OperonPalette.text)
+                .foregroundStyle(OperonPalette.textStrong)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(OperonPalette.textMuted)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.middle)
                 if let summary, !summary.isEmpty {
                     Text(summary)
                         .font(.caption)
-                        .foregroundStyle(OperonPalette.warning)
+                        .foregroundStyle(selected ? OperonPalette.text : OperonPalette.warning)
                         .lineLimit(2)
                 }
                 if typeSize.isAccessibilitySize { status }
@@ -215,7 +230,7 @@ struct SessionRow: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
         .frame(minHeight: 48)
-        .background(selected ? OperonPalette.rowSelected : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(selected ? OperonPalette.rowSelected : .clear, in: RoundedRectangle(cornerRadius: OperonRadius.control))
         .overlay(alignment: .leading) {
             if selected { Capsule().fill(OperonPalette.accent).frame(width: 3, height: 32) }
         }
@@ -224,15 +239,19 @@ struct SessionRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Muted and coloured words do not read on the selection.
+    private var secondaryInk: Color {
+        selected ? OperonPalette.text : OperonPalette.textMuted
+    }
+
     private var status: some View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(session.stateLabel)
-                .foregroundStyle(selected && session.bucket == .error
-                                 ? OperonPalette.text : OperonPalette.bucketColor(session.bucket))
+                .foregroundStyle(selected ? OperonPalette.text : OperonPalette.stateColor(session.state))
             if session.state == "working", let start = session.working_since {
                 TimelineView(.periodic(from: Date(timeIntervalSince1970: Double(start)), by: 60)) { tick in
                     if let elapsed = session.workingTime(at: tick.date) {
-                        Text(elapsed).monospacedDigit().foregroundStyle(OperonPalette.textMuted)
+                        Text(elapsed).monospacedDigit().foregroundStyle(secondaryInk)
                     }
                 }
             }

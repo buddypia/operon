@@ -632,7 +632,7 @@ pub(crate) fn carried_launch_option_labels(agent: &str, launch_command: &str) ->
                         label = agent_mode_label(agent),
                         value = value
                     )),
-                    LaunchOptionRole::Effort => Some(tf!("effort {value}", value = value)),
+                    LaunchOptionRole::Effort => Some(tf!("推論の深さ {value}", value = value)),
                     // Unreachable by construction: a refused option never
                     // reaches the carried list. Named rather than panicked, so
                     // that a future role added to the table cannot turn this
@@ -1028,10 +1028,7 @@ pub(crate) fn agent_choice_copy(agent: &str) -> (&'static str, &'static str) {
     match agent {
         "codex" => ("Codex CLI", tr("OpenAI のコーディングエージェント")),
         "claude" => ("Claude Code", tr("Anthropic のコーディングエージェント")),
-        "gemini" => (
-            "Antigravity",
-            tr("Google のコーディングエージェント（agy）"),
-        ),
+        "gemini" => ("Antigravity CLI", tr("Google のコーディングエージェント")),
         "opencode" => ("OpenCode", tr("オープンソースのコーディングエージェント")),
         "grok" => ("Grok Build", tr("xAI のコーディングエージェント")),
         "custom" => (tr(CUSTOM_AGENT_LABEL), tr("任意の対応 CLI を指定します")),
@@ -1130,11 +1127,12 @@ pub(crate) fn agent_chip(ui: &mut egui::Ui, agent: &str, size: f32, palette: &Pa
     response.on_hover_text(label);
 }
 
-pub(crate) fn agent_requires_visible_terminal(agent: &str) -> bool {
-    // Claude Code and Grok Build ask to trust an untrusted folder before their
-    // first interactive use there. A detached tmux session cannot surface that
-    // prompt, so open the terminal after launch instead of looking stuck.
-    matches!(agent, "claude" | "grok")
+/// How wide `agent_chip` is drawn.
+pub(crate) fn agent_chip_width(ui: &egui::Ui, agent: &str, size: f32) -> f32 {
+    match agent_icon_texture(ui.ctx(), agent) {
+        Some(_) => size + 4.0,
+        None => text_width(ui, agent_short_label(agent), size),
+    }
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {
@@ -1259,7 +1257,7 @@ pub(crate) fn resolve_agent_flags(
     for id in flags {
         let Some(flag) = catalog.iter().find(|flag| flag.id == id) else {
             return Err(tf!(
-                "'{id}' は {agent} でサポートされていない起動オプションです。",
+                "「{id}」は {agent} でサポートされていない起動オプションです。",
                 agent = agent,
                 id = id
             ));
@@ -1815,14 +1813,14 @@ pub(crate) fn build_agent_launch_command(
     }
     if !mode.is_empty() && !agent_mode_options(agent).contains(&mode) {
         return Err(tf!(
-            "'{mode}' は {agent} でサポートされていないモードです。",
+            "「{mode}」は {agent} でサポートされていないモードです。",
             agent = agent,
             mode = mode
         ));
     }
     if !effort.is_empty() && !agent_effort_options(agent).contains(&effort) {
         return Err(tf!(
-            "'{effort}' は {agent} でサポートされていない effort です。",
+            "「{effort}」は {agent} でサポートされていない推論の深さです。",
             agent = agent,
             effort = effort
         ));

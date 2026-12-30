@@ -31,7 +31,7 @@ pub(crate) fn terminal_empty_placeholder(
     capture_missing: bool,
 ) -> &'static str {
     match status {
-        SessionStatus::Queued => tr("開始待機中のため、まだターミナル出力はありません。"),
+        SessionStatus::Queued => tr("開始の順番待ちのため、まだターミナル出力はありません。"),
         SessionStatus::Lost
         | SessionStatus::Failed
         | SessionStatus::Exited
@@ -1025,7 +1025,7 @@ impl OperonApp {
                     if !self.session_output.contains_key(&session_id) {
                         self.record_terminal_capture_missing(session_id);
                     }
-                    self.notice = Some(tf!(
+                    self.notice_failed(tf!(
                         "ターミナル出力を読み取れませんでした: {error}",
                         error = error
                     ));
@@ -1486,8 +1486,9 @@ impl OperonApp {
         let Some(session_id) = self.selected_session else {
             return;
         };
-        if self.command_palette_open {
-            // The palette is in front and owns the keyboard while it is.
+        if self.dialog_is_open() {
+            // The dialog in front owns the keyboard: this runs before it is
+            // drawn, and would take the Esc that closes it.
             return;
         }
         if self.chord_consumed(ctx, "terminal.find") {
@@ -1761,6 +1762,13 @@ impl OperonApp {
         let mut composing = search.composing;
         let total = search.matches.len();
         let current = search.current;
+        let count = if query.trim().is_empty() {
+            String::new()
+        } else if total == 0 {
+            tr("一致しません").into()
+        } else {
+            tf!("{p0} / {p1}", p0 = current + 1, p1 = total)
+        };
         let mut changed = false;
         let mut step = None;
         let mut close = false;
@@ -1769,9 +1777,15 @@ impl OperonApp {
         let row = egui::vec2(ui.available_width(), CONTROL_HEIGHT_SMALL);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(row, across, |ui| {
-            // A split pane can be too narrow for the whole field and the count,
-            // the steps and the close button beside it.
-            let field_width = (ui.available_width() - 190.0).clamp(60.0, 240.0);
+            // In a narrow pane the field gives way, then the count: the steps
+            // and the close button are always there.
+            const FIELD_LEAST: f32 = 60.0;
+            let gap = ui.spacing().item_spacing.x;
+            let said = text_width(ui, &count, 12.0).max(text_width(ui, tr("一致しません"), 12.0));
+            let icon = text_width(ui, ICON_SEARCH, 13.5) + gap;
+            let left = ui.available_width() - icon - 3.0 * (CONTROL_HEIGHT_SMALL + gap);
+            let counted = left - said - gap >= FIELD_LEAST;
+            let field_width = if counted { left - said - gap } else { left };
             ui.label(
                 RichText::new(ICON_SEARCH)
                     .size(13.5)
@@ -1781,7 +1795,7 @@ impl OperonApp {
             // Enter by default, and here Enter means "next", again and again.
             let field = ui.add(
                 egui::TextEdit::singleline(&mut query)
-                    .desired_width(field_width)
+                    .desired_width(field_width.clamp(0.0, 240.0))
                     .hint_text(tr("スクロールバックを検索"))
                     .return_key(None),
             );
@@ -1806,17 +1820,9 @@ impl OperonApp {
             } else {
                 composing = false;
             }
-            ui.label(
-                RichText::new(if query.trim().is_empty() {
-                    String::new()
-                } else if total == 0 {
-                    tr("一致しません").into()
-                } else {
-                    tf!("{p0} / {p1}", p0 = current + 1, p1 = total)
-                })
-                .size(12.0)
-                .color(palette.text_muted),
-            );
+            if counted {
+                ui.label(RichText::new(count).size(12.0).color(palette.text_muted));
+            }
             if ui
                 .add_enabled_ui(total > 0, |ui| {
                     small_icon_button(ui, palette, ICON_PREVIOUS, tr("前の一致"))
@@ -2386,21 +2392,24 @@ impl OperonApp {
             .selected_text(session_id)
             .filter(|text| !text.is_empty());
         let mut action_taken = false;
+        let palette = self.store.theme.palette();
         let shown = egui::Window::new("terminal_context_menu")
             .id(egui::Id::unique(("terminal-context-menu", session_id)))
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
+            .frame(egui::Frame::menu(ui.style()))
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
                 if let Some(selected) = selected {
-                    if ui.button(tr("コピー")).clicked() {
+                    if menu_item(ui, palette, ICON_COPY, tr("コピー"), false).clicked() {
                         ui.ctx().copy_text(selected);
                         self.notice_briefly(tr("選択範囲をコピーしました。"));
                         action_taken = true;
                     }
                 }
-                if ui.button(tr("すべてコピー")).clicked() {
+                let copy_all = tr("表示中のログをすべてコピー");
+                if menu_item(ui, palette, ICON_COPY, copy_all, false).clicked() {
                     let text = self.pty_terminals.plain_text(session_id).or_else(|| {
                         self.terminal_layouts
                             .get(&session_id)
@@ -2414,7 +2423,7 @@ impl OperonApp {
                 }
                 if is_active
                     && self.pty_terminals.has_live(session_id)
-                    && ui.button(tr("貼り付け")).clicked()
+                    && menu_item(ui, palette, ICON_PASTE, tr("貼り付け"), false).clicked()
                 {
                     self.send_what_is_half_typed();
                     self.pty_terminals.paste_clipboard(session_id);

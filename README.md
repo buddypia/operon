@@ -15,8 +15,9 @@ Claude Code, Codex CLI, Antigravity CLI, OpenCode, Grok Build, or any custom
 agent across all of your projects. Each agent runs in its own `tmux` session, so
 the work outlives the app and stays attachable from any terminal.
 
-Operon has no telemetry, no account, and no cloud service. The interface speaks
-English, Japanese, and Korean.
+Operon has no telemetry, no account, and no cloud service. The Mac app and the
+mobile web app speak English, Japanese, and Korean. The iPhone and iPad app is in
+Japanese only.
 
 ![Operon home: sessions waiting on you, running, and idle across every project](docs/images/01-home.png)
 
@@ -48,10 +49,10 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | | |
 | --- | --- |
 | ![A Claude Code session waiting on a permission prompt, with the session column and the side panel](docs/images/02-needs-you.png) | ![Two agents of one project side by side in split tab groups](docs/images/07-split.png) |
-| **Needs you** — a waiting permission prompt is detected and the session is counted under 要対応. | **Side by side** — drag a tab to an edge to watch up to four panes at once. |
-| ![Working-tree diff with word-level highlights and per-hunk stage and discard](docs/images/04-diff.png) | ![The new-session sheet: agent, parallel run, account, model, request, and where to work](docs/images/06-new-session.png) |
+| **Needs you** — a waiting permission prompt is detected and the session is counted under Needs you. | **Side by side** — drag a tab to an edge to watch up to four panes at once. |
+| ![Uncommitted diff with word-level highlights and per-hunk stage and discard](docs/images/04-diff.png) | ![The new-session sheet: agent, parallel run, account, model, request, and where to work](docs/images/06-new-session.png) |
 | **Diff review** — every hunk can be staged or discarded on its own. | **New session** (`⌘N`) — agent, account, model, and a request built from templates, GitHub issues, or `@` context. |
-| ![A Claude Code session in its own git worktree: the live terminal beside the file tree](docs/images/03-session-claude.png) | ![Search & actions palette with every action and its key](docs/images/05-palette.png) |
+| ![A Claude Code session in its own git worktree: the live terminal beside the file tree](docs/images/03-session-claude.png) | ![Search & actions palette with the main actions and their keys](docs/images/05-palette.png) |
 | **Live session** — the real tmux terminal, with files, conversation, and changes beside it. | **Search & actions** (`⌘K`) — actions, sessions, projects, files, and symbols. |
 
 ## Requirements
@@ -60,6 +61,7 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | --- | --- |
 | macOS 12 or later | Apple Silicon or Intel |
 | Rust toolchain | Only to build from source: install with [rustup](https://rustup.rs/) |
+| CMake and Xcode Command Line Tools | Only to build from source: `brew install cmake` and `xcode-select --install` |
 | tmux | Required to launch sessions: `brew install tmux` |
 | At least one agent CLI | `claude`, `codex`, `agy`, `opencode`, or `grok` on `PATH`, or any custom command |
 | gh (optional) | For pull requests and issues |
@@ -110,13 +112,15 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 ### Sessions and supervision
 
 - **One column for everything.** Projects, project groups, and their live
-  sessions, arranged by drag and drop. Sessions that need you are pinned above
-  the projects, longest wait first, with a one-line reply field.
-- **Filters.** Three toggles in the session column's
-  header — **要対応**, **実行中**, **アイドル** — (Needs you, Running, Idle) show
-  live counts, and a segment below them narrows by CLI.
+  sessions, arranged by drag and drop. A status tile counts the sessions that
+  need you; in **History** they are pinned above the projects, longest wait
+  first, with a one-line reply field.
+- **Filters.** Three toggles in the session column's header — **要対応**, **実行中**, **アイドル** —
+  (**Needs you**, **Running**, and **Idle** in English) show live counts, and a
+  segment below them narrows by CLI.
 - **Native terminal.** Mouse selection, `⌘C`, `⌘F` search through the scrollback,
-  clickable links, and file paths that open in the editor at the right line.
+  links that open with `⌘`-click, and file paths: click one for a menu of what to
+  do with it, or `⌘`-click to open it in the editor at the right line.
 - **Launch exactly what you mean.** Pick the model, permission mode, reasoning
   effort, and switches from each CLI's own list. Options that skip permission
   checks need your explicit agreement before launch.
@@ -130,16 +134,16 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 - **Several accounts per CLI.** Keep work and personal logins apart, and bind an
   account to a project or a group. API keys stay in the macOS Keychain or an
   environment variable.
-- **Your keys.** Shortcuts live in `keybindings.json`, and `⌘K` lists every action
-  with its current key.
+- **Your keys.** Shortcuts live in `keybindings.json`, and `⌘K` lists the main
+  actions with their current keys.
 
 ### Git, review, and worktrees
 
 - **Readable diffs.** Word-level highlights, side-by-side or inline view, a revision
   picker, and per-line commit annotations.
 - **Notes to the agent.** Write on a diff line; one action sends every note in the
-  project to the running agent with file and line. It waits until that agent has
-  finished its turn.
+  project to the running agent with file and line. Nothing is sent while that
+  agent is in the middle of a turn.
 - **Commit what you ticked.** Choose files, write the message or have a local CLI
   draft it, then push. Push refuses when the remote has moved on.
 - **Worktrees end to end.** Create one from the mainline, prepare it with
@@ -167,31 +171,36 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 ### Project knowledge (opt-in)
 
 - Turns a project's conversations into short notes on decisions, causes and fixes,
-  procedures, and cautions, each linked to its source and marked verified or
-  unconfirmed.
+  procedures, cautions, and facts, each linked to its source and marked verified
+  or unconfirmed.
 - Search by meaning runs on your Mac's GPU with
   [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (one 310 MB
   download). At most 30 summary calls a day go to a CLI you already use.
-- New Claude Code and Codex sessions receive the titles of up to 10 relevant notes.
-  Agents can search the rest with `Operon knowledge search "query" --json`.
+- With status hooks on, new Claude Code and Codex sessions receive the titles of
+  up to 10 relevant notes. Agents can search the rest with
+  `"$OPERON_EXECUTABLE" knowledge search "query" --json`.
 
 ### iPhone and mobile remote (opt-in)
 
 - **Two clients.** A native [iPhone app](ios/README.md) (iOS 17 or later, built with
   Xcode) and a mobile web app served by your relay.
-- **What you can do.** Browse groups, projects, and sessions in the Mac's order,
-  answer prompts, send slash commands with one tap, and type into a live color
-  terminal. With full control you can also start and archive sessions.
+- **What you can do.** In both clients, see sessions in the Mac's tab order, answer
+  prompts and send instructions, watch the terminal live, and preview files of the
+  session folder. With full control you can also type into the terminal. The
+  iPhone app also shows groups and projects, sends slash commands with one tap,
+  draws the terminal in color, and with full control starts, stops and archives
+  sessions and restarts failed or lost ones.
 - **On iPhone and iPad**, recognize projects and groups by the icons and colors
   you chose on your Mac. Filter by status and CLI, then tap a tab to switch
   sessions. On a wide iPad, keep the list next to your conversation.
 - **How it is protected.** Your Mac only makes an outbound connection on port 443.
   Traffic is end-to-end encrypted with P-256 and AES-256-GCM, and pairing uses a
-  single-use QR code that expires after 300 seconds. API keys and tokens that match
-  known patterns are masked before they leave the Mac
+  single-use QR code that expires after 300 seconds. By default, API keys and
+  tokens that match known patterns are masked before they leave the Mac
   ([protocol](docs/REMOTE_PROTOCOL.md)).
 - **How you stay in control.** Three permission levels (read-only, chat and approve,
-  full control), per-device revocation, and an emergency stop.
+  full control), **Revoke** for each device, and **Disconnect all now**, which
+  closes every connection and turns remote access off.
 - **Your own relay.** Deploy it to Cloudflare Workers with
   `cd relay && npm install && npx cf login && npm run deploy`
   ([relay guide](relay/README.md)).
@@ -218,6 +227,12 @@ yet. These limits are guardrails, not a security boundary: an agent allowed to r
   index written by a newer version is left untouched.
 - Closing a tab leaves its agent running. Removing a session or a project never
   deletes your files.
+- By default, Operon stops sessions that have been unused for 24 hours and
+  removes the records of sessions that ended more than 7 days ago. Sessions that
+  are pinned, working, unread, running a server, in need of you, or waited for by
+  a queued session are not stopped, nor are open agent sessions that cannot be
+  resumed; conversation history, worktrees, and files are not touched (**Settings → Data and recovery →
+  Automatic session cleanup**).
 - Large inputs are capped, and the app says so: the folder picker reads at most
   5,000 directory entries of one folder, files over 128 KiB open read-only up to
   8 MiB, and long diffs are marked as truncated.
@@ -318,3 +333,5 @@ MIT License. [Phosphor Icons](https://phosphoricons.com) is under the
 [MIT License](assets/fonts/LICENSE-PHOSPHOR.txt), and
 [Sarasa Gothic](https://github.com/be5invis/Sarasa-Gothic) is under the
 [SIL Open Font License 1.1](assets/fonts/LICENSE-SARASA.txt).
+[Symbols Nerd Font](https://github.com/ryanoasis/nerd-fonts) is under the
+[licenses listed with it](assets/fonts/LICENSE-NERD-FONTS.txt).

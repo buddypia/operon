@@ -655,7 +655,7 @@ pub(crate) fn embed_golden(fixture: &Path, embedder: Option<&dyn Embedder>) -> (
     let Some(embedder) = embedder else {
         return (
             3,
-            tr("モデルが取得されていません。Operon の設定 › データ で取得してください。")
+            tr("モデルが取得されていません。Operon の設定 › データと復旧 で取得してください。")
                 .to_owned(),
         );
     };

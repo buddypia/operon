@@ -1,4 +1,4 @@
-const CACHE_NAME = "operon-remote-v4";
+const CACHE_NAME = "operon-remote-v5";
 const CACHEABLE_ASSETS = new Set([
   "/",
   "/styles.css",
@@ -6,8 +6,20 @@ const CACHEABLE_ASSETS = new Set([
   "/crypto.js",
   "/connection-watch.js",
   "/terminal-files.js",
+  "/i18n.js",
   "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
 ]);
+
+// A push carries no payload and this worker is not a module, so its one
+// sentence lives here.
+const PUSH_BODY = {
+  ja: "対応が必要なセッションがあります。",
+  en: "A session needs you.",
+  ko: "확인이 필요한 세션이 있습니다.",
+};
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -43,9 +55,11 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("push", (event) => {
+  const language = String(self.navigator.language || "").toLowerCase().split("-")[0];
   event.waitUntil(
     self.registration.showNotification("Operon", {
-      body: "An agent session needs your review or input.",
+      body: PUSH_BODY[language] || PUSH_BODY.ja,
+      icon: "/icon-192.png",
       tag: "operon-waiting",
       renotify: true,
     }),

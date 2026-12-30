@@ -81,7 +81,7 @@ impl OperonApp {
         }
         if !targets.is_empty() {
             self.notice_briefly(tf!(
-                "{p0} 件のエージェントに送信しました",
+                "{p0} 件のエージェントに送信しました。",
                 p0 = targets.len()
             ));
         }
@@ -93,19 +93,7 @@ impl OperonApp {
             return;
         };
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("broadcast-sheet-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                // Takes the click and does nothing: a stray click must not
-                // throw away what somebody was typing.
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            return;
-        }
+        let mut close = dialog_escape(ctx, "broadcast-sheet");
         let targets = self.broadcast_targets();
         // `broadcast_recipients` without a second pass over the sessions.
         let recipients: Vec<Uuid> = targets
@@ -118,134 +106,105 @@ impl OperonApp {
             .broadcast_project()
             .map(|project| project.name.clone())
             .unwrap_or_default();
-        let mut close = false;
         let mut send = false;
         // Applied after the rows are drawn, which borrow the sessions.
         let mut toggled = None;
         let mut choose_all = None;
-        const WIDTH: f32 = 460.0;
-        egui::Area::new(egui::Id::unique("broadcast-sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0 - SPACE_LG,
-                screen.top() + screen.height() * 0.18,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(SPACE_LG as i8))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        ui.label(
-                            RichText::new(tr("アイドル中のエージェントへ送信"))
-                                .size(16.0)
-                                .strong()
-                                .color(palette.text_strong),
+        dialog(ctx, palette, "broadcast-sheet", DIALOG_WIDTH, |ui| {
+            let title = tr("アイドル中のエージェントへ送信");
+            close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+            ui.add_space(SPACE_XS);
+            if targets.is_empty() {
+                ui.label(
+                    RichText::new(tr("アイドル中のエージェントはいません。"))
+                        .color(palette.text_muted),
+                );
+            } else {
+                let label = if every_chosen {
+                    tr("選択を解除")
+                } else {
+                    tr("すべて選択")
+                };
+                let pressed = title_row(
+                    ui,
+                    |ui| trailing_quiet_button(ui, palette, label).clicked(),
+                    |ui| {
+                        let count = tf!(
+                            "選択 {p0} / {p1} 件",
+                            p0 = recipients.len(),
+                            p1 = targets.len()
                         );
-                        ui.add_space(SPACE_XS);
-                        if targets.is_empty() {
-                            ui.label(
-                                RichText::new(tr("アイドル中のエージェントはいません"))
-                                    .color(palette.text_muted),
-                            );
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(tf!(
-                                        "{p0} · 選択 {p1} / {p2} 件",
-                                        p0 = project,
-                                        p1 = recipients.len(),
-                                        p2 = targets.len()
-                                    ))
-                                    .color(palette.text_muted),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let label = if every_chosen {
-                                            tr("選択を解除")
-                                        } else {
-                                            tr("すべて選択")
-                                        };
-                                        if quiet_button(ui, palette, label).clicked() {
-                                            choose_all = Some(!every_chosen);
-                                        }
-                                    },
-                                );
-                            });
+                        ui.label(RichText::new(count).color(palette.text_muted));
+                        meta_separator(ui, palette);
+                        let project = RichText::new(project).color(palette.text_muted);
+                        ui.add(egui::Label::new(project).truncate());
+                    },
+                );
+                if pressed {
+                    choose_all = Some(!every_chosen);
+                }
+            }
+            let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            dialog_body(ui, row * BROADCAST_VISIBLE_ROWS as f32, |ui| {
+                for session in targets
+                    .iter()
+                    .filter_map(|id| self.store.sessions.iter().find(|session| session.id == *id))
+                {
+                    ui.horizontal(|ui| {
+                        let mut ticked = sheet.chosen.contains(&session.id);
+                        let boxed =
+                            choice_mark(ui, palette, |ui| ui.checkbox(&mut ticked, "")).changed();
+                        agent_chip(ui, &session.agent, 12.0, palette);
+                        let title = ui
+                            .add(
+                                egui::Label::new(self.shown_title(session))
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked();
+                        if boxed || title {
+                            toggled = Some(session.id);
                         }
-                        let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-                        egui::ScrollArea::vertical()
-                            .id_salt("broadcast-recipients")
-                            .auto_shrink([false, true])
-                            .max_height(row * BROADCAST_VISIBLE_ROWS as f32)
-                            .show(ui, |ui| {
-                                for session in targets.iter().filter_map(|id| {
-                                    self.store.sessions.iter().find(|session| session.id == *id)
-                                }) {
-                                    ui.horizontal(|ui| {
-                                        let mut ticked = sheet.chosen.contains(&session.id);
-                                        let boxed = ui.checkbox(&mut ticked, "").changed();
-                                        agent_chip(ui, &session.agent, 12.0, palette);
-                                        let title = ui
-                                            .add(
-                                                egui::Label::new(session_list_title(
-                                                    session,
-                                                    self.session_prompt_turns
-                                                        .get(&session.id)
-                                                        .and_then(|turns| turns.first())
-                                                        .map(|turn| turn.prompt.as_str()),
-                                                ))
-                                                .truncate()
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .clicked();
-                                        if boxed || title {
-                                            toggled = Some(session.id);
-                                        }
-                                    });
-                                }
-                            });
-                        ui.add_space(SPACE_SM);
-                        let field = ui.add_enabled(
-                            !targets.is_empty(),
-                            egui::TextEdit::singleline(&mut sheet.text)
-                                .hint_text(tr("選んだ相手に送る内容を入力"))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if std::mem::take(&mut sheet.focus) {
-                            field.request_focus();
-                        }
-                        if field.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                        {
-                            if ui.input(|input| reply_enter_sends(&input.events)) {
-                                send = true;
-                            } else {
-                                // The Enter confirmed a conversion.
-                                field.request_focus();
-                            }
-                        }
-                        ui.add_space(SPACE_SM);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let ready = !recipients.is_empty() && !sheet.text.trim().is_empty();
-                            ui.add_enabled_ui(ready, |ui| {
-                                send |= primary_button(
-                                    ui,
-                                    palette,
-                                    ICON_START,
-                                    &tf!("{p0} 件に送信", p0 = recipients.len()),
-                                )
-                                .clicked();
-                            });
-                            close = secondary_button(ui, tr("キャンセル")).clicked();
-                        });
                     });
+                }
             });
+            ui.add_space(SPACE_SM);
+            let field = ui.add_enabled(
+                !targets.is_empty(),
+                egui::TextEdit::singleline(&mut sheet.text)
+                    .hint_text(tr("選んだ相手に送る内容を入力"))
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut sheet.focus) {
+                field.request_focus();
+            }
+            if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                if ui.input(|input| reply_enter_sends(&input.events)) {
+                    send = true;
+                } else {
+                    // The Enter confirmed a conversion.
+                    field.request_focus();
+                }
+            }
+            dialog_rule(ui, palette);
+            let ready = !recipients.is_empty() && !sheet.text.trim().is_empty();
+            let label = tf!("{p0} 件に送信", p0 = recipients.len());
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    let send = ui
+                        .add_enabled_ui(ready, |ui| {
+                            primary_button(ui, palette, ICON_START, &label).clicked()
+                        })
+                        .inner;
+                    (send, secondary_button(ui, tr("キャンセル")).clicked())
+                },
+            );
+            send |= pressed;
+            close |= cancelled;
+        });
         if close {
             return;
         }

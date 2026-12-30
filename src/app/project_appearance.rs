@@ -8,6 +8,9 @@
 //! `src/theme.rs`.
 
 use crate::*;
+
+/// About eight rows of icons; a taller window does not make the sheet taller.
+const APPEARANCE_GRID_MAX_HEIGHT: f32 = 320.0;
 use rand_core::{OsRng, RngCore};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -2145,7 +2148,7 @@ impl OperonApp {
 
     pub(crate) fn commit_project_appearance(&mut self) {
         if let Err(error) = save_project_appearance(&self.data_file, &self.appearance.store) {
-            self.notice = Some(tf!(
+            self.notice_failed(tf!(
                 "アイコンと色の保存に失敗しました: {error}",
                 error = error
             ));
@@ -2312,6 +2315,17 @@ impl OperonApp {
             .clicked()
     }
 
+    /// The project's own icon where it only names the project — Home and the
+    /// history — without the picker the column's opens.
+    pub(crate) fn ui_project_mark(&self, ui: &mut egui::Ui, palette: &Palette, project: &Project) {
+        if project.is_unsorted() {
+            ui_unsorted_icon_badge(ui, palette);
+        } else {
+            let appearance = self.item_appearance(project.id);
+            self.ui_item_icon_badge(ui, palette, &appearance, PROJECT_ICON_SIZE, false, false);
+        }
+    }
+
     /// Draws the group heading icon slot (`18×18`); returns true when clicked
     /// to open the appearance picker.
     pub(crate) fn ui_group_heading_icon(
@@ -2462,20 +2476,6 @@ impl OperonApp {
             return;
         };
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        let scrim = egui::Area::new(egui::Id::unique("appearance-picker-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-                resp
-            });
-        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if esc || scrim.inner.clicked() {
-            self.cleanup_staged_uploads(state.staged_uploads);
-            return;
-        }
 
         let mut used_icons: HashMap<ItemIcon, usize> = HashMap::new();
         let mut used_colors: HashMap<ProjectColor, usize> = HashMap::new();
@@ -2491,479 +2491,497 @@ impl OperonApp {
             }
         }
 
-        let mut close_cancel = false;
+        let mut close = dialog_escape(ctx, "appearance-picker-sheet");
         let mut apply_draft = false;
         let mut upload_clicked = false;
         let is_group = state.target_kind == AppearanceTargetKind::Group;
-        const WIDTH: f32 = 560.0;
-        let pos = egui::pos2(
-            (screen.center().x - WIDTH / 2.0 - SPACE_LG).max(screen.left() + 8.0),
-            (screen.top() + screen.height() * 0.08).max(screen.top() + 8.0),
-        );
+        let shown = dialog(
+            ctx,
+            palette,
+            "appearance-picker-sheet",
+            DIALOG_WIDTH,
+            |ui| {
+                let title = tr("アイコンと色を変更");
+                close |= dialog_title(ui, palette, DialogMark::Plain, title, |_| {});
+                ui.add_space(SPACE_SM);
+                // What the choice looks like so far
+                ui.horizontal(|ui| {
+                    let bar_rect = egui::Rect::from_min_size(
+                        ui.available_rect_before_wrap().min,
+                        egui::vec2(4.0, 40.0),
+                    );
+                    paint_heading_color_bar(ui, bar_rect, state.draft.color, palette);
+                    ui.add_space(SPACE_SM);
+                    let _ =
+                        self.ui_item_icon_badge(ui, palette, &state.draft, 40.0, is_group, false);
+                    ui.add_space(SPACE_XS);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_button(ui, tr("ランダム"))
+                            .on_hover_text(tr("未使用のアイコンと色からランダムに選びます"))
+                            .clicked()
+                        {
+                            let picked = pick_random_unused_appearance(
+                                &self.appearance.store.items,
+                                Some(state.target_id),
+                                &mut os_random_u64,
+                            );
+                            state.hex_input = picked.color.to_hex();
+                            state.tab = match &picked.icon {
+                                Some(ItemIcon::Glyph(_)) => AppearancePickerTab::Glyph,
+                                _ => AppearancePickerTab::Art,
+                            };
+                            state.draft = picked;
+                            state.error = None;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&state.target_name).color(palette.text_strong),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+                dialog_rule(ui, palette);
 
-        egui::Area::new(egui::Id::unique("appearance-picker-sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(SPACE_LG as i8))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        // Header + live preview
-                        ui.horizontal(|ui| {
-                            let preview_rect = ui.available_rect_before_wrap();
-                            let bar_rect = egui::Rect::from_min_size(
-                                preview_rect.min,
-                                egui::vec2(4.0, 40.0),
+                // What is chosen from scrolls as one when the window is short,
+                // so that the answers under it stay in sight.
+                dialog_body(ui, f32::INFINITY, |ui| {
+                    // Colour section
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr("カラー"))
+                                .size(12.5)
+                                .strong()
+                                .color(palette.text_strong),
+                        );
+                        ui.add_space(SPACE_SM);
+                        ui.label(
+                            RichText::new(state.draft.color.label())
+                                .size(12.0)
+                                .color(palette.text_muted),
+                        );
+                    });
+                    ui.add_space(SPACE_XS);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for swatch in ProjectColor::ALL_SWATCHES {
+                            let selected = state.draft.color == swatch;
+                            let in_use = !swatch.is_none()
+                                && used_colors.get(&swatch).copied().unwrap_or(0) > 0;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::Vec2::splat(CONTROL_HEIGHT_SMALL),
+                                egui::Sense::click(),
                             );
-                            paint_heading_color_bar(ui, bar_rect, state.draft.color, palette);
-                            ui.add_space(SPACE_SM);
-                            let _ = self.ui_item_icon_badge(
-                                ui,
-                                palette,
-                                &state.draft,
-                                40.0,
-                                is_group,
-                                false,
-                            );
-                            ui.add_space(SPACE_XS);
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(tr("アイコンと色を変更"))
-                                        .size(16.0)
-                                        .strong()
-                                        .color(palette.text_strong),
-                                );
-                                ui.label(
-                                    RichText::new(&state.target_name)
-                                        .size(12.5)
-                                        .color(palette.text_muted),
-                                );
+                            resp.widget_info(|| {
+                                let name = swatch.label();
+                                egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if secondary_button(ui, tr("ランダム"))
-                                        .on_hover_text(tr("未使用のアイコンと色からランダムに選びます"))
-                                        .clicked()
-                                    {
-                                        let picked = pick_random_unused_appearance(
-                                            &self.appearance.store.items,
-                                            Some(state.target_id),
-                                            &mut os_random_u64,
-                                        );
-                                        state.hex_input = picked.color.to_hex();
-                                        state.tab = match &picked.icon {
-                                            Some(ItemIcon::Glyph(_)) => AppearancePickerTab::Glyph,
-                                            _ => AppearancePickerTab::Art,
-                                        };
-                                        state.draft = picked;
-                                        state.error = None;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_MD);
-                        hairline(ui, palette);
-                        ui.add_space(SPACE_SM);
-
-                        // Colour section
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("カラー"))
-                                    .size(12.5)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            );
-                            ui.add_space(SPACE_SM);
-                            ui.label(
-                                RichText::new(state.draft.color.label())
-                                    .size(12.0)
-                                    .color(palette.text_muted),
-                            );
-                        });
-                        ui.add_space(SPACE_XS);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                            for swatch in ProjectColor::ALL_SWATCHES {
-                                let selected = state.draft.color == swatch;
-                                let in_use = !swatch.is_none()
-                                    && used_colors.get(&swatch).copied().unwrap_or(0) > 0;
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(22.0),
-                                    egui::Sense::click(),
-                                );
-                                if ui.is_rect_visible(rect) {
-                                    let center = rect.center();
-                                    let radius = 9.0;
-                                    if swatch.is_none() {
-                                        ui.painter().circle_filled(center, radius, palette.control);
-                                        ui.painter().circle_stroke(
-                                            center,
-                                            radius,
-                                            egui::Stroke::new(1.0_f32, palette.border),
-                                        );
-                                        ui.painter().line_segment(
-                                            [
-                                                egui::pos2(center.x - 5.0, center.y + 5.0),
-                                                egui::pos2(center.x + 5.0, center.y - 5.0),
-                                            ],
-                                            egui::Stroke::new(1.5_f32, palette.text_muted),
-                                        );
-                                    } else {
-                                        ui.painter().circle_filled(
-                                            center,
-                                            radius,
-                                            swatch.resolve(palette),
-                                        );
-                                    }
-                                    if selected {
-                                        ui.painter().circle_stroke(
-                                            center,
-                                            radius + 2.0,
-                                            egui::Stroke::new(1.5_f32, palette.border_strong),
-                                        );
-                                        if !swatch.is_none() {
-                                            ui.painter().text(
-                                                center,
-                                                egui::Align2::CENTER_CENTER,
-                                                ICON_AVAILABLE,
-                                                egui::FontId::proportional(11.5),
-                                                swatch.swatch_check_ink(palette),
-                                            );
-                                        }
-                                    } else if in_use {
-                                        ui.painter().circle_filled(
-                                            egui::pos2(rect.right() - 2.0, rect.top() + 2.0),
-                                            2.5,
-                                            palette.text_muted,
-                                        );
-                                    }
-                                }
-                                let resp = resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(if in_use {
-                                        tf!("{p0}（他の項目で使用中）", p0 = swatch.label())
-                                    } else {
-                                        swatch.label().to_owned()
-                                    });
-                                if resp.clicked() {
-                                    state.draft.color = swatch;
-                                    state.hex_input = swatch.to_hex();
-                                }
-                            }
-                            ui.add_space(SPACE_XS);
-                            let hex_resp = ui.add_sized(
-                                egui::vec2(88.0, CONTROL_HEIGHT_SMALL),
-                                egui::TextEdit::singleline(&mut state.hex_input)
-                                    .hint_text("#4C8DF6"),
-                            );
-                            if hex_resp.changed() {
-                                if let Some(parsed) = ProjectColor::parse_hex(&state.hex_input) {
-                                    state.draft.color = parsed;
-                                } else if state.hex_input.trim().is_empty() {
-                                    state.draft.color = ProjectColor::None;
-                                }
-                            }
-                        });
-
-                        ui.add_space(SPACE_MD);
-                        hairline(ui, palette);
-                        ui.add_space(SPACE_SM);
-
-                        // Icon tabs
-                        ui.horizontal(|ui| {
-                            if tab_item_with_count(
-                                ui,
-                                palette,
-                                tr("アート"),
-                                Some(ART_ICON_CATALOG.len()),
-                                state.tab == AppearancePickerTab::Art,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                state.tab = AppearancePickerTab::Art;
-                            }
-                            if tab_item_with_count(
-                                ui,
-                                palette,
-                                tr("記号"),
-                                Some(GLYPH_ICON_CATALOG.len()),
-                                state.tab == AppearancePickerTab::Glyph,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                state.tab = AppearancePickerTab::Glyph;
-                            }
-                            if tab_item_with_count(
-                                ui,
-                                palette,
-                                tr("アップロード"),
-                                None,
-                                state.tab == AppearancePickerTab::Upload,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                state.tab = AppearancePickerTab::Upload;
-                            }
-                        });
-                        ui.add_space(SPACE_XS);
-
-                        match state.tab {
-                            AppearancePickerTab::Art | AppearancePickerTab::Glyph => {
-                                ui.horizontal(|ui| {
-                                    ui.add_sized(
-                                        egui::vec2(220.0, CONTROL_HEIGHT_SMALL),
-                                        egui::TextEdit::singleline(&mut state.search)
-                                            .hint_text(tr("アイコンを検索")),
+                            if ui.is_rect_visible(rect) {
+                                let center = rect.center();
+                                let radius = 9.0;
+                                if swatch.is_none() {
+                                    ui.painter().circle_filled(center, radius, palette.control);
+                                    ui.painter().circle_stroke(
+                                        center,
+                                        radius,
+                                        egui::Stroke::new(1.0_f32, palette.border),
                                     );
-                                    if !state.search.is_empty()
-                                        && quiet_button(ui, palette, tr("クリア")).clicked()
-                                    {
-                                        state.search.clear();
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(center.x - 5.0, center.y + 5.0),
+                                            egui::pos2(center.x + 5.0, center.y - 5.0),
+                                        ],
+                                        egui::Stroke::new(1.5_f32, palette.text_muted),
+                                    );
+                                } else {
+                                    ui.painter().circle_filled(
+                                        center,
+                                        radius,
+                                        swatch.resolve(palette),
+                                    );
+                                }
+                                if selected {
+                                    ui.painter().circle_stroke(
+                                        center,
+                                        radius + 2.0,
+                                        egui::Stroke::new(1.5_f32, palette.border_strong),
+                                    );
+                                    if !swatch.is_none() {
+                                        ui.painter().text(
+                                            center,
+                                            egui::Align2::CENTER_CENTER,
+                                            ICON_AVAILABLE,
+                                            egui::FontId::proportional(11.5),
+                                            swatch.swatch_check_ink(palette),
+                                        );
                                     }
+                                } else if in_use {
+                                    ui.painter().circle_filled(
+                                        egui::pos2(rect.right() - 2.0, rect.top() + 2.0),
+                                        2.5,
+                                        palette.text_muted,
+                                    );
+                                }
+                            }
+                            paint_button_focus(ui, &resp, palette);
+                            let resp = resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(if in_use {
+                                    tf!("{p0}（他の項目で使用中）", p0 = swatch.label())
+                                } else {
+                                    swatch.label().to_owned()
                                 });
-                                ui.add_space(SPACE_XS);
+                            if resp.clicked() {
+                                state.draft.color = swatch;
+                                state.hex_input = swatch.to_hex();
+                            }
+                        }
+                        ui.add_space(SPACE_XS);
+                        let hex_resp = ui.add_sized(
+                            egui::vec2(88.0, CONTROL_HEIGHT_SMALL),
+                            egui::TextEdit::singleline(&mut state.hex_input).hint_text("#4C8DF6"),
+                        );
+                        if hex_resp.changed() {
+                            if let Some(parsed) = ProjectColor::parse_hex(&state.hex_input) {
+                                state.draft.color = parsed;
+                            } else if state.hex_input.trim().is_empty() {
+                                state.draft.color = ProjectColor::None;
+                            }
+                        }
+                    });
+
+                    ui.add_space(SPACE_SM);
+
+                    // Icon tabs
+                    tab_bar(ui, palette, |ui| {
+                        if tab_item_with_count(
+                            ui,
+                            palette,
+                            tr("アート"),
+                            Some(ART_ICON_CATALOG.len()),
+                            false,
+                            state.tab == AppearancePickerTab::Art,
+                        )
+                        .clicked()
+                        {
+                            state.tab = AppearancePickerTab::Art;
+                        }
+                        if tab_item_with_count(
+                            ui,
+                            palette,
+                            tr("記号"),
+                            Some(GLYPH_ICON_CATALOG.len()),
+                            false,
+                            state.tab == AppearancePickerTab::Glyph,
+                        )
+                        .clicked()
+                        {
+                            state.tab = AppearancePickerTab::Glyph;
+                        }
+                        if tab_item_with_count(
+                            ui,
+                            palette,
+                            tr("アップロード"),
+                            None,
+                            false,
+                            state.tab == AppearancePickerTab::Upload,
+                        )
+                        .clicked()
+                        {
+                            state.tab = AppearancePickerTab::Upload;
+                        }
+                    });
+
+                    match state.tab {
+                        AppearancePickerTab::Art | AppearancePickerTab::Glyph => {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    egui::vec2(220.0, CONTROL_HEIGHT_SMALL),
+                                    egui::TextEdit::singleline(&mut state.search)
+                                        .hint_text(tr("アイコンを検索")),
+                                );
+                                if !state.search.is_empty()
+                                    && quiet_button(ui, palette, tr("クリア")).clicked()
+                                {
+                                    state.search.clear();
+                                }
+                            });
+                            ui.add_space(SPACE_XS);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                let all_active = state.genre.is_none();
+                                if ui.selectable_label(all_active, tr("すべて")).clicked() {
+                                    state.genre = None;
+                                }
+                                for genre in AppearanceGenre::ALL {
+                                    let active = state.genre == Some(genre);
+                                    if ui.selectable_label(active, genre.label()).clicked() {
+                                        state.genre = Some(genre);
+                                    }
+                                }
+                            });
+                            ui.add_space(SPACE_XS);
+                            let needle = state.search.trim().to_lowercase();
+                            let grid = egui::ScrollArea::vertical()
+                                .id_salt("appearance-grid")
+                                .max_height(APPEARANCE_GRID_MAX_HEIGHT)
+                                .auto_shrink([false, true]);
+                            grid.show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                                    let all_active = state.genre.is_none();
-                                    if ui
-                                        .selectable_label(all_active, tr("すべて"))
-                                        .clicked()
-                                    {
-                                        state.genre = None;
-                                    }
-                                    for genre in AppearanceGenre::ALL {
-                                        let active = state.genre == Some(genre);
-                                        if ui
-                                            .selectable_label(active, genre.label())
-                                            .clicked()
-                                        {
-                                            state.genre = Some(genre);
-                                        }
-                                    }
-                                });
-                                ui.add_space(SPACE_XS);
-                                let needle = state.search.trim().to_lowercase();
-                                let grid_h = (screen.height() * 0.42).clamp(200.0, 320.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("appearance-icon-grid")
-                                    .max_height(grid_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                                            if state.tab == AppearancePickerTab::Art {
-                                                for entry in ART_ICON_CATALOG {
-                                                    if !entry_matches_query(
-                                                        entry.genre,
-                                                        entry.id,
-                                                        entry.keywords,
-                                                        state.genre,
-                                                        &needle,
-                                                    ) {
-                                                        continue;
-                                                    }
-                                                    let item_icon = ItemIcon::Art(entry.id.to_owned());
-                                                    let selected = state.draft.icon.as_ref() == Some(&item_icon);
-                                                    let in_use = used_icons.get(&item_icon).copied().unwrap_or(0) > 0;
-                                                    let (rect, resp) = ui.allocate_exact_size(
-                                                        egui::Vec2::splat(36.0),
-                                                        egui::Sense::click(),
+                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                    if state.tab == AppearancePickerTab::Art {
+                                        for entry in ART_ICON_CATALOG {
+                                            if !entry_matches_query(
+                                                entry.genre,
+                                                entry.id,
+                                                entry.keywords,
+                                                state.genre,
+                                                &needle,
+                                            ) {
+                                                continue;
+                                            }
+                                            let item_icon = ItemIcon::Art(entry.id.to_owned());
+                                            let selected =
+                                                state.draft.icon.as_ref() == Some(&item_icon);
+                                            let in_use =
+                                                used_icons.get(&item_icon).copied().unwrap_or(0)
+                                                    > 0;
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                egui::Vec2::splat(36.0),
+                                                egui::Sense::click(),
+                                            );
+                                            resp.widget_info(|| {
+                                                egui::WidgetInfo::selected(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    selected,
+                                                    entry.id,
+                                                )
+                                            });
+                                            if ui.is_rect_visible(rect) {
+                                                let bg = if selected {
+                                                    palette.row_selected
+                                                } else {
+                                                    palette.panel
+                                                };
+                                                let stroke_color = if selected {
+                                                    palette.selection_border
+                                                } else {
+                                                    palette.border_subtle
+                                                };
+                                                let rounding =
+                                                    egui::CornerRadius::same(RADIUS_CONTROL);
+                                                ui.painter().rect_filled(rect, rounding, bg);
+                                                if let Some(tex) =
+                                                    webp_texture(ui.ctx(), entry.id, entry.bytes)
+                                                {
+                                                    ui.painter().image(
+                                                        tex.id(),
+                                                        rect.shrink(3.0),
+                                                        egui::Rect::from_min_max(
+                                                            egui::pos2(0.0, 0.0),
+                                                            egui::pos2(1.0, 1.0),
+                                                        ),
+                                                        ProjectColor::image_tint(),
                                                     );
-                                                    if ui.is_rect_visible(rect) {
-                                                        let bg = if selected {
-                                                            palette.row_selected
-                                                        } else {
-                                                            palette.panel
-                                                        };
-                                                        let stroke_color = if selected {
-                                                            palette.accent
-                                                        } else {
-                                                            palette.border_subtle
-                                                        };
-                                                        let rounding = egui::CornerRadius::same(7);
-                                                        ui.painter().rect_filled(rect, rounding, bg);
-                                                        if let Some(tex) = webp_texture(ui.ctx(), entry.id, entry.bytes) {
-                                                            ui.painter().image(
-                                                                tex.id(),
-                                                                rect.shrink(3.0),
-                                                                egui::Rect::from_min_max(
-                                                                    egui::pos2(0.0, 0.0),
-                                                                    egui::pos2(1.0, 1.0),
-                                                                ),
-                                                                ProjectColor::image_tint(),
-                                                            );
-                                                        }
-                                                        ui.painter().rect_stroke(
-                                                            rect,
-                                                            rounding,
-                                                            egui::Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_color),
-                                                            egui::StrokeKind::Inside,
-                                                        );
-                                                        if in_use {
-                                                            ui.painter().circle_filled(
-                                                                egui::pos2(rect.right() - 4.0, rect.top() + 4.0),
-                                                                3.0,
-                                                                palette.accent,
-                                                            );
-                                                        }
-                                                    }
-                                                    let tip = if in_use {
-                                                        format!("{} · {}", entry.genre.label(), tr("他の項目で使用中"))
-                                                    } else {
-                                                        entry.genre.label().to_owned()
-                                                    };
-                                                    if resp
-                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                        .on_hover_text(tip)
-                                                        .clicked()
-                                                    {
-                                                        state.draft.icon = Some(item_icon);
-                                                    }
                                                 }
-                                            } else {
-                                                for entry in GLYPH_ICON_CATALOG {
-                                                    if !entry_matches_query(
-                                                        entry.genre,
-                                                        entry.id,
-                                                        entry.keywords,
-                                                        state.genre,
-                                                        &needle,
-                                                    ) {
-                                                        continue;
-                                                    }
-                                                    let item_icon = ItemIcon::Glyph(entry.id.to_owned());
-                                                    let selected = state.draft.icon.as_ref() == Some(&item_icon);
-                                                    let in_use = used_icons.get(&item_icon).copied().unwrap_or(0) > 0;
-                                                    let (rect, resp) = ui.allocate_exact_size(
-                                                        egui::Vec2::splat(36.0),
-                                                        egui::Sense::click(),
+                                                ui.painter().rect_stroke(
+                                                    rect,
+                                                    rounding,
+                                                    egui::Stroke::new(
+                                                        if selected { 2.0 } else { 1.0 },
+                                                        stroke_color,
+                                                    ),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                if in_use {
+                                                    ui.painter().circle_filled(
+                                                        egui::pos2(
+                                                            rect.right() - 4.0,
+                                                            rect.top() + 4.0,
+                                                        ),
+                                                        3.0,
+                                                        palette.text_muted,
                                                     );
-                                                    if ui.is_rect_visible(rect) {
-                                                        let bg = if selected {
-                                                            state.draft.color.badge_fill(palette)
-                                                        } else {
-                                                            palette.panel
-                                                        };
-                                                        let stroke_color = if selected {
-                                                            palette.accent
-                                                        } else {
-                                                            palette.border_subtle
-                                                        };
-                                                        let rounding = egui::CornerRadius::same(7);
-                                                        ui.painter().rect_filled(rect, rounding, bg);
-                                                        ui.painter().text(
-                                                            rect.center(),
-                                                            egui::Align2::CENTER_CENTER,
-                                                            entry.glyph,
-                                                            egui::FontId::proportional(20.0),
-                                                            if selected {
-                                                                state.draft.color.resolve(palette)
-                                                            } else {
-                                                                palette.text
-                                                            },
-                                                        );
-                                                        ui.painter().rect_stroke(
-                                                            rect,
-                                                            rounding,
-                                                            egui::Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_color),
-                                                            egui::StrokeKind::Inside,
-                                                        );
-                                                        if in_use {
-                                                            ui.painter().circle_filled(
-                                                                egui::pos2(rect.right() - 4.0, rect.top() + 4.0),
-                                                                3.0,
-                                                                palette.accent,
-                                                            );
-                                                        }
-                                                    }
-                                                    let tip = if in_use {
-                                                        format!("{} · {}", entry.genre.label(), tr("他の項目で使用中"))
-                                                    } else {
-                                                        entry.genre.label().to_owned()
-                                                    };
-                                                    if resp
-                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                        .on_hover_text(tip)
-                                                        .clicked()
-                                                    {
-                                                        state.draft.icon = Some(item_icon);
-                                                    }
                                                 }
                                             }
-                                        });
-                                    });
-                            }
-                            AppearancePickerTab::Upload => {
-                                ui.add_space(SPACE_SM);
-                                ui.label(
+                                            paint_button_focus(ui, &resp, palette);
+                                            let tip = if in_use {
+                                                format!(
+                                                    "{} · {}",
+                                                    entry.genre.label(),
+                                                    tr("他の項目で使用中")
+                                                )
+                                            } else {
+                                                entry.genre.label().to_owned()
+                                            };
+                                            if resp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(tip)
+                                                .clicked()
+                                            {
+                                                state.draft.icon = Some(item_icon);
+                                            }
+                                        }
+                                    } else {
+                                        for entry in GLYPH_ICON_CATALOG {
+                                            if !entry_matches_query(
+                                                entry.genre,
+                                                entry.id,
+                                                entry.keywords,
+                                                state.genre,
+                                                &needle,
+                                            ) {
+                                                continue;
+                                            }
+                                            let item_icon = ItemIcon::Glyph(entry.id.to_owned());
+                                            let selected =
+                                                state.draft.icon.as_ref() == Some(&item_icon);
+                                            let in_use =
+                                                used_icons.get(&item_icon).copied().unwrap_or(0)
+                                                    > 0;
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                egui::Vec2::splat(36.0),
+                                                egui::Sense::click(),
+                                            );
+                                            resp.widget_info(|| {
+                                                egui::WidgetInfo::selected(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    selected,
+                                                    entry.id,
+                                                )
+                                            });
+                                            if ui.is_rect_visible(rect) {
+                                                let bg = if selected {
+                                                    state.draft.color.badge_fill(palette)
+                                                } else {
+                                                    palette.panel
+                                                };
+                                                let stroke_color = if selected {
+                                                    palette.selection_border
+                                                } else {
+                                                    palette.border_subtle
+                                                };
+                                                let rounding =
+                                                    egui::CornerRadius::same(RADIUS_CONTROL);
+                                                ui.painter().rect_filled(rect, rounding, bg);
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    entry.glyph,
+                                                    egui::FontId::proportional(20.0),
+                                                    if selected {
+                                                        state.draft.color.resolve(palette)
+                                                    } else {
+                                                        palette.text
+                                                    },
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    rect,
+                                                    rounding,
+                                                    egui::Stroke::new(
+                                                        if selected { 2.0 } else { 1.0 },
+                                                        stroke_color,
+                                                    ),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                if in_use {
+                                                    ui.painter().circle_filled(
+                                                        egui::pos2(
+                                                            rect.right() - 4.0,
+                                                            rect.top() + 4.0,
+                                                        ),
+                                                        3.0,
+                                                        palette.text_muted,
+                                                    );
+                                                }
+                                            }
+                                            paint_button_focus(ui, &resp, palette);
+                                            let tip = if in_use {
+                                                format!(
+                                                    "{} · {}",
+                                                    entry.genre.label(),
+                                                    tr("他の項目で使用中")
+                                                )
+                                            } else {
+                                                entry.genre.label().to_owned()
+                                            };
+                                            if resp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(tip)
+                                                .clicked()
+                                            {
+                                                state.draft.icon = Some(item_icon);
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        AppearancePickerTab::Upload => {
+                            ui.add_space(SPACE_SM);
+                            ui.label(
                                     RichText::new(tr("PNG / JPEG / WebP / GIF（最大 10 MB）をアップロードすると、中央を正方形にトリミングして 128×128 の角丸アイコンに整えます。"))
                                         .size(12.5)
                                         .color(palette.text_muted),
                                 );
-                                ui.add_space(SPACE_SM);
-                                ui.horizontal(|ui| {
-                                    if matches!(&state.draft.icon, Some(ItemIcon::Custom(_))) {
-                                        let _ = self.ui_item_icon_badge(
-                                            ui,
-                                            palette,
-                                            &state.draft,
-                                            56.0,
-                                            is_group,
-                                            false,
-                                        );
-                                        ui.add_space(SPACE_SM);
-                                    }
-                                    if secondary_button(ui, tr("画像ファイルを選択…")).clicked() {
-                                        upload_clicked = true;
-                                    }
-                                });
-                                if let Some(err) = &state.error {
-                                    ui.add_space(SPACE_XS);
-                                    ui.label(RichText::new(err).color(palette.danger));
+                            ui.add_space(SPACE_SM);
+                            ui.horizontal(|ui| {
+                                if matches!(&state.draft.icon, Some(ItemIcon::Custom(_))) {
+                                    let _ = self.ui_item_icon_badge(
+                                        ui,
+                                        palette,
+                                        &state.draft,
+                                        56.0,
+                                        is_group,
+                                        false,
+                                    );
+                                    ui.add_space(SPACE_SM);
                                 }
-                                ui.add_space(SPACE_LG);
+                                if secondary_button(ui, tr("画像ファイルを選択…")).clicked()
+                                {
+                                    upload_clicked = true;
+                                }
+                            });
+                            if let Some(err) = &state.error {
+                                ui.add_space(SPACE_XS);
+                                banner(ui, palette, ICON_ATTENTION, palette.danger, err);
                             }
+                            ui.add_space(SPACE_LG);
                         }
+                    }
+                });
 
-                        ui.add_space(SPACE_MD);
-                        hairline(ui, palette);
-                        ui.add_space(SPACE_SM);
-
-                        // Footer actions
-                        ui.horizontal(|ui| {
-                            if quiet_button(ui, palette, tr("リセット"))
-                                .on_hover_text(tr("アイコンと色を既定に戻します"))
-                                .clicked()
-                            {
-                                state.draft = ItemAppearance::default();
-                                state.hex_input.clear();
-                                state.error = None;
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if primary_button(ui, palette, ICON_AVAILABLE, tr("適用"))
-                                        .clicked()
-                                    {
-                                        apply_draft = true;
-                                    }
-                                    if secondary_button(ui, tr("キャンセル")).clicked() {
-                                        close_cancel = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
+                dialog_rule(ui, palette);
+                let (reset, (applied, cancelled)) = dialog_buttons(
+                    ui,
+                    |ui| {
+                        quiet_button(ui, palette, tr("リセット"))
+                            .on_hover_text(tr("アイコンと色を既定に戻します"))
+                            .clicked()
+                    },
+                    |ui| {
+                        (
+                            primary_button(ui, palette, ICON_AVAILABLE, tr("適用")).clicked(),
+                            secondary_button(ui, tr("キャンセル")).clicked(),
+                        )
+                    },
+                );
+                if reset {
+                    state.draft = ItemAppearance::default();
+                    state.hex_input.clear();
+                    state.error = None;
+                }
+                apply_draft = applied;
+                close |= cancelled;
+            },
+        );
+        // The one sheet a click outside closes (change 406): it holds a choice
+        // that is made again in a moment, not typed words.
+        close |= shown.outside;
 
         if upload_clicked {
             if let Some(path) = pick_custom_icon_file() {
@@ -2985,7 +3003,7 @@ impl OperonApp {
             self.cleanup_staged_uploads(state.staged_uploads);
             return;
         }
-        if close_cancel {
+        if close {
             self.cleanup_staged_uploads(state.staged_uploads);
             return;
         }

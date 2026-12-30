@@ -76,32 +76,36 @@ impl OperonApp {
     ) {
         self.background_tasks
             .remove(&BackgroundKey::AgentSend(session_id));
-        self.notice = Some(match (sent, result) {
-            (AgentSend::DiffComments { project, count }, Ok(())) => {
+        if let Err(error) = result {
+            self.notice_failed(match sent {
+                AgentSend::DiffComments { .. } => {
+                    tf!("メモを送れませんでした: {error}", error = error)
+                }
+                AgentSend::CommitFix => {
+                    tf!("ターミナルに入力を送れませんでした: {error}", error = error)
+                }
+                AgentSend::CodeContext => {
+                    tf!("エージェントに送れませんでした: {error}", error = error)
+                }
+                AgentSend::TerminalError => {
+                    tf!("エラーを送れませんでした: {error}", error = error)
+                }
+            });
+            return;
+        }
+        let said = match sent {
+            AgentSend::DiffComments { project, count } => {
                 self.diff_annotations.mark_sent(project);
                 self.diff_comments_dirty = true;
                 self.persist_diff_comments();
-                tf!("コメント {p0} 件をエージェントに送りました。", p0 = count)
+                tf!("メモ {p0} 件をエージェントに送りました。", p0 = count)
             }
-            (AgentSend::DiffComments { .. }, Err(error)) => {
-                tf!("コメントを送れませんでした: {error}", error = error)
+            AgentSend::CommitFix => {
+                tr("コミット失敗の修正プロンプトをエージェントに送りました。").to_owned()
             }
-            (AgentSend::CommitFix, Ok(())) => {
-                tr("コミット失敗の修正プロンプトをエージェントに送りました。").into()
-            }
-            (AgentSend::CommitFix, Err(error)) => {
-                tf!("ターミナルに入力を送れませんでした: {error}", error = error)
-            }
-            (AgentSend::CodeContext, Ok(())) => tr("コード文脈をエージェントに送りました。").into(),
-            (AgentSend::CodeContext, Err(error)) => {
-                tf!("エージェントに送れませんでした: {error}", error = error)
-            }
-            (AgentSend::TerminalError, Ok(())) => {
-                tr("直近のエラーをエージェントに送りました。").into()
-            }
-            (AgentSend::TerminalError, Err(error)) => {
-                tf!("エラーを送れませんでした: {error}", error = error)
-            }
-        });
+            AgentSend::CodeContext => tr("コード文脈をエージェントに送りました。").to_owned(),
+            AgentSend::TerminalError => tr("直近のエラーをエージェントに送りました。").to_owned(),
+        };
+        self.notice_briefly(said);
     }
 }

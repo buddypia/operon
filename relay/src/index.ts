@@ -8,6 +8,7 @@ import {
   extractSessionToken,
   formatClearSessionCookie,
   formatSetSessionCookie,
+  pageLanguage,
   renderLockedHtml,
   renderLoginHtml,
   resolveOwnerAuthState,
@@ -20,6 +21,16 @@ export { ChannelRelay };
 
 const CHANNEL_ID_RE = /^[0-9a-f]{64}$/i;
 const MAX_PUSH_BODY_BYTES = 4_096;
+// What the sign-in page needs before there is a session, and the icons a phone
+// fetches without the page's cookie.
+const PUBLIC_ASSETS = new Set([
+  "/styles.css",
+  "/login.js",
+  "/i18n.js",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
+]);
 
 function securityHeaders(url?: URL): HeadersInit {
   const connectSrc = url
@@ -237,7 +248,10 @@ export default {
       }
       if ((url.pathname === "/" || url.pathname === "/login") && request.method === "GET") {
         return htmlResponse(
-          renderLockedHtml(authState.mode === "misconfigured" ? authState.reason : undefined),
+          renderLockedHtml(
+            authState.mode === "misconfigured" ? authState.reason : undefined,
+            pageLanguage(request),
+          ),
           503,
           url,
         );
@@ -366,7 +380,7 @@ export default {
 
     // Enforce owner authentication across all UI, asset, API, and client WebSocket routes when enabled.
     if (authState.mode === "enabled") {
-      if ((url.pathname === "/styles.css" || url.pathname === "/login.js") && request.method === "GET") {
+      if (PUBLIC_ASSETS.has(url.pathname) && request.method === "GET") {
         if (env.ASSETS) {
           return withSecurityHeaders(await env.ASSETS.fetch(request), { url });
         }
@@ -376,7 +390,7 @@ export default {
       const authenticated = await isRequestAuthenticated(request, url, env, authState.sessionSecret);
       if (!authenticated) {
         if ((url.pathname === "/" || url.pathname === "/login") && request.method === "GET") {
-          return htmlResponse(renderLoginHtml(), 200, url);
+          return htmlResponse(renderLoginHtml(pageLanguage(request)), 200, url);
         }
         return jsonError("Authentication required", 401, url);
       }

@@ -110,7 +110,7 @@ private struct SessionPrompts: ViewModifier {
                 if case .restart(let session) = prompt {
                     Text("「\(session.name)」を Mac 側で再起動します。")
                 } else {
-                    Text("「\(prompt.session.name)」の Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
+                    Text("「\(prompt.session.name)」の Mac 上の tmux プロセスを終了します。作業フォルダのファイルは保持されます。")
                 }
             }
     }

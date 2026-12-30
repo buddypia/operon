@@ -60,13 +60,13 @@ public enum RelayRefusal {
     public static func message(status: Int) -> String? {
         switch status {
         case 503:
-            return "Mac がリレーに接続していません"
+            return "Mac がリレーに接続していません。"
         case 429:
-            return "リレーの利用上限に達しました"
+            return "リレーの利用上限に達しました。"
         case 403:
-            return "リレーがこの端末を拒否しました"
+            return "リレーがこの端末を拒否しました。"
         case 401:
-            return "リレーへのログインが必要です"
+            return "リレーへのサインインが必要です。"
         default:
             return nil
         }

@@ -19,14 +19,14 @@ enum ConnectionPhase: Equatable {
         case .checkingAuth:
             return "認証を確認中…"
         case .connecting(let mode):
-            return mode == .pair ? "ペアリング中 (E2EE)…" : "接続中 (E2EE)…"
+            return mode == .pair ? "ペアリング中（E2EE）…" : "接続中（E2EE）…"
         case .online:
             return "E2EE 接続中"
         case .reconnecting(let attempt, let reason):
-            let label = "再接続中 (#\(attempt))…"
-            return reason.map { "\($0)。\(label)" } ?? label
-        case .revoked(let reason):
-            return "アクセス取消 (\(reason))"
+            let label = "再接続中（\(attempt) 回目）…"
+            return reason.map { "\($0)\(label)" } ?? label
+        case .revoked:
+            return "アクセス取消"
         case .error(let msg):
             return msg
         }
@@ -147,7 +147,7 @@ final class RemoteConnectionManager: ObservableObject {
         do {
             self.identity = try keychain.loadOrCreateDeviceIdentity()
         } catch {
-            self.phase = .error("Keychainの初期化に失敗しました")
+            self.phase = .error("Keychain を初期化できませんでした。")
         }
         self.pairedHost = keychain.loadPairedHost()
         self.biometricLockEnabled = keychain.loadBiometricLockEnabled()
@@ -160,7 +160,7 @@ final class RemoteConnectionManager: ObservableObject {
             biometricLockEnabled = enabled
             return true
         } catch {
-            lastCommandError = "ロック設定の保存に失敗しました"
+            lastCommandError = "ロック設定を保存できませんでした。"
             return false
         }
     }
@@ -184,7 +184,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func projectName(for projectId: String) -> String {
-        projects.first(where: { $0.id == projectId })?.name ?? "Workspace"
+        projects.first(where: { $0.id == projectId })?.name ?? "プロジェクト"
     }
 
     // MARK: - Workspace tree (change 358)
@@ -220,7 +220,7 @@ final class RemoteConnectionManager: ObservableObject {
 
     /// Sessions asking for an approval or an answer, archived ones left out.
     var waitingSessions: [RemoteSessionEntry] {
-        sessions.filter { $0.state.lowercased() == "waiting" && !archivedSessionIds.contains($0.id) }
+        sessions.filter { $0.awaitsAnswer && !archivedSessionIds.contains($0.id) }
     }
 
     /// The snapshot is already in Mac tab order, including pinned tabs.
@@ -282,11 +282,6 @@ final class RemoteConnectionManager: ObservableObject {
     func projects(inGroup groupId: String) -> [RemoteProjectEntry] {
         guard let group = group(groupId) else { return [] }
         return group.projects.compactMap { project($0) }
-    }
-
-    /// Status breakdown of the project's listed (non-archived) sessions.
-    func statusCounts(inProject projectId: String) -> SessionStatusCounts {
-        SessionStatusCounts(states: sessions(inProject: projectId).map(\.state))
     }
 
     func createSession(
@@ -362,7 +357,7 @@ final class RemoteConnectionManager: ObservableObject {
         _ make: (String) -> RemoteCommand
     ) {
         guard wsTask != nil, e2eeSession != nil else {
-            completion(.failure(RemoteActionError(message: "Mac に接続されていません")))
+            completion(.failure(RemoteActionError(message: "Mac に接続していません。")))
             return
         }
         let requestId = nextReqId()
@@ -591,12 +586,8 @@ final class RemoteConnectionManager: ObservableObject {
 
     func selectSession(_ sessionId: String) {
         selectedSessionId = sessionId
-        sessionDetail = SessionDetailState(
-            sessionId: sessionId,
-            preview: nil,
-            tail: "読み込み中…",
-            diffSummary: nil
-        )
+        // Nothing is known yet: a state without a diff would say there is none.
+        sessionDetail = nil
         sendCommand(.getSessionDetail(requestId: nextReqId(), sessionId: sessionId, tailLines: 120))
     }
 
@@ -700,7 +691,7 @@ final class RemoteConnectionManager: ObservableObject {
     ) async throws -> RemoteFileChunkPayload {
         try Task.checkCancellation()
         guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
-            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません")
+            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続していません。")
         }
         let requestId = nextReqId()
         return try await withTaskCancellationHandler {
@@ -710,7 +701,7 @@ final class RemoteConnectionManager: ObservableObject {
                     return
                 }
                 guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
-                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません"))
+                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続していません。"))
                     return
                 }
                 pendingFileReads[requestId] = continuation
@@ -753,7 +744,7 @@ final class RemoteConnectionManager: ObservableObject {
     ) async throws -> SessionFilesPayload {
         try Task.checkCancellation()
         guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
-            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません")
+            throw RemoteActionError(code: "OFFLINE", message: "Mac に接続していません。")
         }
         let requestId = nextReqId()
         return try await withTaskCancellationHandler {
@@ -763,7 +754,7 @@ final class RemoteConnectionManager: ObservableObject {
                     return
                 }
                 guard wsTask != nil, e2eeSession != nil, phase.isOnline else {
-                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続されていません"))
+                    continuation.resume(throwing: RemoteActionError(code: "OFFLINE", message: "Mac に接続していません。"))
                     return
                 }
                 pendingFileLists[requestId] = continuation
@@ -858,7 +849,7 @@ final class RemoteConnectionManager: ObservableObject {
         bearerToken: String?
     ) async {
         guard let identity else {
-            phase = .error("デバイス鍵がありません")
+            phase = .error("この端末の鍵がありません。")
             return
         }
 
@@ -879,7 +870,7 @@ final class RemoteConnectionManager: ObservableObject {
         }
 
         guard let url = URL(string: "\(wsOrigin)/ws/client/\(host.channelId)?\(query)") else {
-            phase = .error("不正なWebSocket URLです")
+            phase = .error("リレー URL が正しくありません。")
             return
         }
 
@@ -965,7 +956,7 @@ final class RemoteConnectionManager: ObservableObject {
 
                 if msgType == "relay_error" {
                     let frame = try JSONDecoder().decode(RelayErrorFrame.self, from: data)
-                    phase = .error(frame.message ?? frame.code ?? "Relay error")
+                    phase = .error(Self.relayErrorText(code: frame.code))
                     continue
                 }
 
@@ -1117,11 +1108,12 @@ final class RemoteConnectionManager: ObservableObject {
             }
 
         case .commandResult(let requestId, let ok, let code, let message, let createdId):
-            let failure = message ?? code ?? "コマンドが拒否されました"
+            let isFile = pendingFileReads[requestId] != nil || pendingFileLists[requestId] != nil
+            let failure = Self.refusalText(code: code, isFile: isFile) ?? message ?? code ?? "コマンドが拒否されました。"
             let silent = silentRequestIds.remove(requestId) != nil
             if let continuation = pendingFileReads.removeValue(forKey: requestId) {
                 if ok {
-                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイル応答が取得できませんでした"))
+                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイルを読み込めませんでした。"))
                 } else {
                     continuation.resume(throwing: RemoteActionError(code: code, message: failure))
                 }
@@ -1129,7 +1121,7 @@ final class RemoteConnectionManager: ObservableObject {
             }
             if let continuation = pendingFileLists.removeValue(forKey: requestId) {
                 if ok {
-                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイル一覧が取得できませんでした"))
+                    continuation.resume(throwing: RemoteActionError(code: "UNEXPECTED_OK", message: "ファイル一覧を読み込めませんでした。"))
                 } else {
                     continuation.resume(throwing: RemoteActionError(code: code, message: failure))
                 }
@@ -1182,7 +1174,7 @@ final class RemoteConnectionManager: ObservableObject {
 
     private func sendCommand(_ command: RemoteCommand) {
         guard let outbox, let session = e2eeSession else {
-            lastCommandError = "E2EEセッションが未確立です"
+            lastCommandError = "Mac に接続していません。"
             return
         }
         do {
@@ -1213,7 +1205,7 @@ final class RemoteConnectionManager: ObservableObject {
                     self.handleSocketEnded(
                         host: self.pairedHost ?? host,
                         task: task,
-                        reason: "Mac からの応答がありません"
+                        reason: "Mac からの応答がありません。"
                     )
                     return
                 case .fine, nil:
@@ -1247,13 +1239,43 @@ final class RemoteConnectionManager: ObservableObject {
         pendingHistoryRequestId = nil
         isLoadingTerminalHistory = false
         for completion in pending.values {
-            completion(.failure(RemoteActionError(code: "DISCONNECTED", message: "接続が切れました")))
+            completion(.failure(RemoteActionError(code: "DISCONNECTED", message: "接続が切れました。")))
         }
         for continuation in fileReads.values {
-            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました"))
+            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました。"))
         }
         for continuation in fileLists.values {
-            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました"))
+            continuation.resume(throwing: RemoteActionError(code: "DISCONNECTED", message: "接続が切れました。"))
+        }
+    }
+
+    /// The host words its refusals in English: the code picks the sentence.
+    /// A file request shares some codes with a command, so it has its own.
+    private static func refusalText(code: String?, isFile: Bool) -> String? {
+        if isFile {
+            switch code {
+            case "NOT_FOUND": return "ファイルが見つかりません。"
+            case "FORBIDDEN_PATH": return "このファイルは表示できません（作業フォルダの外にあるか、認証情報を含むファイルです）。"
+            case "FILE_TOO_LARGE": return "ファイルが大きすぎてプレビューできません。"
+            case "INVALID_INPUT", "EXECUTION_FAILED": return "ファイルを読み込めませんでした。"
+            default: break
+            }
+        }
+        switch code {
+        case "PERMISSION_DENIED": return "Mac 側の操作権限では、この操作はできません。"
+        case "SESSION_NOT_FOUND": return "セッションが見つかりません。"
+        case "RATE_LIMITED": return "操作が多すぎます。少し待ってからやり直してください。"
+        case "INVALID_INPUT": return "入力が空か、長すぎます。"
+        case "UNSUPPORTED": return "この操作には対応していません。"
+        default: return nil
+        }
+    }
+
+    private static func relayErrorText(code: String?) -> String {
+        switch code {
+        case "HOST_OFFLINE": return "Mac がリレーに接続していません。"
+        case "FRAME_TOO_LARGE": return "送信したデータが大きすぎます。"
+        default: return "リレーでエラーが発生しました。"
         }
     }
 
@@ -1281,12 +1303,12 @@ final class RemoteConnectionManager: ObservableObject {
         if RemoteDisconnect.closeEndsPairing(code: task.closeCode.rawValue, reason: task.closeReason) {
             keychain.clearPairedHost()
             pairedHost = nil
-            phase = .revoked("Mac側でアクセスが取り消されました")
+            phase = .revoked("revoked")
             return
         }
 
         guard let activeHost = pairedHost ?? (host.hostId != nil ? host : nil) else {
-            phase = .error(reason ?? error?.localizedDescription ?? "接続が切れました")
+            phase = .error(reason ?? error?.localizedDescription ?? "接続が切れました。")
             return
         }
 

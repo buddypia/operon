@@ -898,7 +898,7 @@ pub(crate) fn approval_inputs(
     }
     if choice.is_some() {
         return Err(crate::tr(
-            "その選択肢はもう画面にありません。いまの画面を確かめてください",
+            "その選択肢はもう画面にありません。いまの画面を確かめてください。",
         ));
     }
     let on_screen = || crate::read_screen_state(agent, &plain) == crate::ScreenState::Asking;
@@ -908,7 +908,7 @@ pub(crate) fn approval_inputs(
         let confirms = crate::last_paragraph(rows).contains("enter/esc confirm");
         return if action != ApprovalAction::Deny {
             Err(crate::tr(
-                "どれが承認か判断できません。画面の選択肢から選んでください",
+                "どれが承認か判断できません。画面の選択肢から選んでください。",
             ))
         } else if confirms {
             Err(crate::tr(
@@ -1018,13 +1018,13 @@ fn extract_yes_no_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
                 options: vec![
                     PromptOptionDto {
                         index: 1,
-                        label: crate::tr("承認 (y)").to_owned(),
+                        label: crate::tr("承認").to_owned(),
                         selected: true,
                         action: "approve".to_owned(),
                     },
                     PromptOptionDto {
                         index: 2,
-                        label: crate::tr("拒否 (n)").to_owned(),
+                        label: crate::tr("拒否").to_owned(),
                         selected: false,
                         action: "deny".to_owned(),
                     },

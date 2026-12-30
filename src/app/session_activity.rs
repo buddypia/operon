@@ -154,16 +154,18 @@ impl OperonApp {
             let Some(notice) = notice else {
                 continue;
             };
-            let body = activity_notification_body(notice, &session.name, &session.agent);
+            let body =
+                activity_notification_body(notice, &self.shown_title(session), &session.agent);
             self.note_session_activity_change(id);
             bodies.push((id, body));
         }
         bodies
     }
 
-    /// The identity the next launch of this session carries into its pane.
-    /// `None` while the mechanism is off, which is what stops the scripts from
-    /// posting at all: they exit as soon as the session variable is missing.
+    /// The identity the next launch of this session carries into its pane:
+    /// which session it is and which Operon started it, and only while the
+    /// status hooks are on, the token and the address its events go to. `None`
+    /// for a session that is not there.
     pub(crate) fn mint_hook_environment(&mut self, session_id: Uuid) -> Option<HookEnvironment> {
         // Every launch passes here, hooks on or off. A new process is a new
         // turn's worth of evidence: whatever the previous one last said, and
@@ -176,19 +178,20 @@ impl OperonApp {
                 ..PaneFacts::default()
             },
         );
-        if !self.hooks_enabled {
-            return None;
-        }
         let session = self
             .store
             .sessions
             .iter()
             .find(|session| session.id == session_id)?;
-        let launch_token = Uuid::new_v4().simple().to_string();
-        self.hook_launch_tokens
-            .insert(session_id, launch_token.clone());
+        let mut launch_token = String::new();
+        if self.hooks_enabled {
+            launch_token = Uuid::new_v4().simple().to_string();
+            self.hook_launch_tokens
+                .insert(session_id, launch_token.clone());
+        }
         Some(HookEnvironment {
             session: session.tmux_name.clone(),
+            reports: self.hooks_enabled,
             launch_token,
             endpoint: hook_endpoint_path(&self.data_file),
             socket: hook_socket_path(&self.data_file),
@@ -494,7 +497,7 @@ impl OperonApp {
         else {
             return;
         };
-        let body = activity_notification_body(notice, &session.name, &session.agent);
+        let body = activity_notification_body(notice, &self.shown_title(session), &session.agent);
         self.send_notification(session_id, body);
     }
 

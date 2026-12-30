@@ -96,6 +96,9 @@ function createWorkerTestHarness(extraEnv = {}, initialNow = 10_000) {
             headers: { "Content-Type": "application/manifest+json" },
           });
         }
+        if (pathname === "/i18n.js" || pathname.endsWith(".png")) {
+          return new Response("asset", { status: 200 });
+        }
         return new Response("Not Found", { status: 404 });
       },
     },
@@ -133,7 +136,9 @@ test("1. Open mode preserves OSS behavior and adds security headers to assets", 
 
 test("2. Fail-closed 503 when SITE_AUTH_LOCKED=true or partial/malformed secrets", async () => {
   const locked = createWorkerTestHarness({ SITE_AUTH_LOCKED: "true" });
-  const lockedRoot = await locked.fetch(new Request("https://relay.test/"));
+  const lockedRoot = await locked.fetch(
+    new Request("https://relay.test/", { headers: { "Accept-Language": "en" } }),
+  );
   assert.equal(lockedRoot.status, 503);
   assert.equal(lockedRoot.headers.get("Cache-Control"), "no-store");
   assert.match(await lockedRoot.text(), /Relay is locked/);
@@ -172,15 +177,19 @@ test("3-9. Owner auth gate enforces login, CSRF origin check, brute-force lockou
   });
 
   // 3. Unauthenticated GET / serves login HTML; protected assets & APIs return 401
-  const loginPage = await harness.fetch(new Request("https://relay.test/"));
+  const loginPage = await harness.fetch(
+    new Request("https://relay.test/", { headers: { "Accept-Language": "en-US,en;q=0.9" } }),
+  );
   assert.equal(loginPage.status, 200);
   assert.equal(loginPage.headers.get("Cache-Control"), "no-store");
   assert.match(await loginPage.text(), /Sign in to your relay/);
 
   const publicCss = await harness.fetch(new Request("https://relay.test/styles.css"));
   assert.equal(publicCss.status, 200);
-  const publicLoginJs = await harness.fetch(new Request("https://relay.test/login.js"));
-  assert.equal(publicLoginJs.status, 200);
+  for (const path of ["/login.js", "/i18n.js", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"]) {
+    const res = await harness.fetch(new Request(`https://relay.test${path}`));
+    assert.equal(res.status, 200, `expected ${path} to be public`);
+  }
 
   const ch = "cd".repeat(32);
   for (const path of ["/index.html", "/app.js", "/crypto.js", "/sw.js", "/manifest.webmanifest", "/api/health", "/api/push/vapid-public-key", `/ws/client/${ch}`]) {
@@ -325,7 +334,7 @@ test("3-9. Owner auth gate enforces login, CSRF origin check, brute-force lockou
   assert.equal(postLogoutCookieHealth.status, 401);
 
   const postLogoutCookieRoot = await harness.fetch(
-    new Request("https://relay.test/", { headers: { Cookie: cookieHeader } }),
+    new Request("https://relay.test/", { headers: { Cookie: cookieHeader, "Accept-Language": "en" } }),
   );
   assert.equal(postLogoutCookieRoot.status, 200);
   assert.match(await postLogoutCookieRoot.text(), /Sign in to your relay/);
@@ -526,4 +535,18 @@ test("10. Security hardening: login limits, PBKDF2 ceiling, Sec-Fetch-Site CSWSH
   assert.equal(loginRedirect.headers.get("Cache-Control"), "no-store");
   assert.equal(loginRedirect.headers.get("X-Frame-Options"), "DENY");
   assert.ok(loginRedirect.headers.get("Content-Security-Policy")?.includes("wss://relay.test"));
+});
+
+test("11. The sign-in and locked pages speak the request's language, Japanese by default", async () => {
+  const locked = createWorkerTestHarness({ SITE_AUTH_LOCKED: "true" });
+  for (const [header, lang, heading] of [
+    [undefined, "ja", "リレーはロックされています"],
+    ["fr-FR,ko;q=0.8,en;q=0.5", "ko", "릴레이가 잠겨 있습니다"],
+    ["ko;q=0.3,en;q=0.9", "en", "Relay is locked"],
+  ]) {
+    const headers = header ? { "Accept-Language": header } : {};
+    const html = await (await locked.fetch(new Request("https://relay.test/", { headers }))).text();
+    assert.ok(html.includes(`<html lang="${lang}">`), header);
+    assert.ok(html.includes(heading), header);
+  }
 });

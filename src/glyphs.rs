@@ -19,6 +19,7 @@ pub(crate) const ICON_REFRESH: &str = icons::ARROWS_CLOCKWISE;
 pub(crate) const ICON_OPEN_EXTERNAL: &str = icons::ARROW_SQUARE_OUT;
 pub(crate) const ICON_SHOW: &str = icons::TERMINAL_WINDOW;
 pub(crate) const ICON_COPY: &str = icons::COPY;
+pub(crate) const ICON_PASTE: &str = icons::CLIPBOARD;
 pub(crate) const ICON_START: &str = icons::PLAY;
 pub(crate) const ICON_STOP: &str = icons::STOP;
 pub(crate) const ICON_CLOSE: &str = icons::X;
@@ -102,6 +103,8 @@ pub(crate) const ICON_UNSAVED: &str = icons::CIRCLE;
 /// A state that needs the person: an agent stopped on a question, or work that
 /// cannot start.
 pub(crate) const ICON_ATTENTION: &str = icons::WARNING;
+/// The phones and tablets connected to this Mac.
+pub(crate) const ICON_REMOTE: &str = icons::DEVICE_MOBILE;
 pub(crate) const ICON_PENDING: &str = icons::HOURGLASS_MEDIUM;
 
 /// The marks a status chip leads with. A status is not an action, so none of
@@ -149,15 +152,21 @@ pub(crate) const ICON_KNOWLEDGE: &str = icons::LIGHTBULB;
 pub(crate) const ICON_PIN: &str = icons::PUSH_PIN;
 /// 「ピン留めを外す」 in a session's menu (change 331).
 pub(crate) const ICON_UNPIN: &str = icons::PUSH_PIN_SLASH;
+/// Marks a session unread again: a message not opened yet.
+pub(crate) const ICON_MARK_UNREAD: &str = icons::ENVELOPE_SIMPLE;
 /// 「プロジェクトへ移動」: a session going to another project (change 331).
 pub(crate) const ICON_MOVE: &str = icons::ARROW_BEND_UP_RIGHT;
+/// 「サイドパネルを表示」.
+pub(crate) const ICON_PANEL_SHOW: &str = icons::SIDEBAR;
+/// 「パネルの配置を変更」.
+pub(crate) const ICON_PANEL_PLACEMENT: &str = icons::SIDEBAR_SIMPLE;
 /// The 「未分類」 group, where sessions without a project wait (change 331).
 pub(crate) const ICON_UNSORTED: &str = icons::TRAY;
 /// 「プロジェクトを追加…」 (change 331).
 pub(crate) const ICON_ADD_PROJECT: &str = icons::FOLDER_PLUS;
 /// 「フォルダなしでプロジェクトを作成…」 (change 410).
 pub(crate) const ICON_ADD_PATHLESS_PROJECT: &str = icons::FOLDER_DASHED;
-/// 「プロジェクトを削除」, drawn in the danger colour (change 331).
+/// 「プロジェクトを削除…」, drawn in the danger colour (change 331).
 pub(crate) const ICON_DELETE: &str = icons::TRASH;
 /// A project group's heading and its 「グループへ移動」 entries (change 353).
 pub(crate) const ICON_GROUP: &str = icons::FOLDERS;
@@ -184,6 +193,7 @@ pub(crate) const ICON_LOCAL_SAFE: &str = icons::SHIELD_CHECK;
 /// from the font is a blank box at runtime and nothing at compile time.
 #[cfg(test)]
 pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
+    ("ICON_MARK_UNREAD", ICON_MARK_UNREAD),
     ("ICON_COMMENT", ICON_COMMENT),
     ("ICON_PREVIOUS", ICON_PREVIOUS),
     ("ICON_NEXT", ICON_NEXT),
@@ -191,6 +201,7 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_OPEN_EXTERNAL", ICON_OPEN_EXTERNAL),
     ("ICON_SHOW", ICON_SHOW),
     ("ICON_COPY", ICON_COPY),
+    ("ICON_PASTE", ICON_PASTE),
     ("ICON_START", ICON_START),
     ("ICON_STOP", ICON_STOP),
     ("ICON_CLOSE", ICON_CLOSE),
@@ -249,6 +260,7 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_TASK_TODO", ICON_TASK_TODO),
     ("ICON_UNSAVED", ICON_UNSAVED),
     ("ICON_ATTENTION", ICON_ATTENTION),
+    ("ICON_REMOTE", ICON_REMOTE),
     ("ICON_PENDING", ICON_PENDING),
     ("ICON_STATUS_RUNNING", ICON_STATUS_RUNNING),
     ("ICON_STATUS_IDLE", ICON_STATUS_IDLE),
@@ -267,6 +279,8 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_PIN", ICON_PIN),
     ("ICON_UNPIN", ICON_UNPIN),
     ("ICON_MOVE", ICON_MOVE),
+    ("ICON_PANEL_SHOW", ICON_PANEL_SHOW),
+    ("ICON_PANEL_PLACEMENT", ICON_PANEL_PLACEMENT),
     ("ICON_UNSORTED", ICON_UNSORTED),
     ("ICON_ADD_PROJECT", ICON_ADD_PROJECT),
     ("ICON_ADD_PATHLESS_PROJECT", ICON_ADD_PATHLESS_PROJECT),

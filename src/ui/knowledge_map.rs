@@ -132,7 +132,7 @@ pub(crate) fn point_tooltip(entry: &KnowledgeEntry, now: u64) -> (String, String
     (
         entry.title.clone(),
         tf!(
-            "{kind} ・ 鮮度 {p0}% ・ 参照 {n}",
+            "{kind} · 鮮度 {p0}% · 参照 {n}",
             kind = entry.kind.label(),
             p0 = (entry.freshness(now) * 100.0).round() as u32,
             n = entry.reference_count
@@ -590,7 +590,10 @@ pub(crate) fn draw_knowledge_map(
 pub(crate) fn knowledge_map_legend(ui: &mut egui::Ui, palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_XS;
+        // A mark and its word stay together.
+        let room = |ui: &egui::Ui, word: &str| 14.0 + SPACE_XS + text_width(ui, word, 12.0);
         for kind in KnowledgeKind::ALL {
+            keep_together(ui, room(ui, kind.label()));
             let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             paint_point_shape(
                 ui.painter(),
@@ -606,11 +609,11 @@ pub(crate) fn knowledge_map_legend(ui: &mut egui::Ui, palette: &Palette) {
             );
             ui.add_space(SPACE_SM);
         }
-        ui.label(
-            RichText::new(tr("・ 大きさ: 参照回数 ・ 濃さ: 鮮度 ・"))
-                .size(12.0)
-                .color(palette.text_muted),
-        );
+        let scales = tr("大きさ: 参照回数 · 濃さ: 鮮度");
+        keep_together(ui, text_width(ui, scales, 12.0));
+        ui.label(RichText::new(scales).size(12.0).color(palette.text_muted));
+        ui.add_space(SPACE_SM);
+        keep_together(ui, room(ui, tr("固定")));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 12.0), egui::Sense::hover());
         ui.painter()
             .circle_filled(rect.center(), 3.5, palette.accent);

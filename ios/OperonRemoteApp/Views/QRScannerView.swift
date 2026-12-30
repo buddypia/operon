@@ -37,22 +37,22 @@ struct QRScannerSheet: View {
 
                     VStack {
                         Spacer()
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: OperonRadius.card, style: .continuous)
                             .stroke(OperonPalette.accent, lineWidth: 3)
                             .frame(width: 240, height: 240)
                         Spacer()
-                        Text("Macの画面に表示されたペアリングQRコードを枠内に合わせてください")
+                        Text("Mac の画面に表示されたペアリング QR コードを枠内に合わせてください。")
                             .font(.footnote)
                             .foregroundStyle(OperonPalette.text)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .background(.black.opacity(0.75))
+                            .background(OperonPalette.scrim)
                             .clipShape(Capsule())
                             .padding(.bottom, 32)
                     }
                 }
             }
-            .navigationTitle("QRスキャン")
+            .navigationTitle("QR コードを読み取る")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -89,7 +89,7 @@ private final class ScannerController: UIViewController, AVCaptureMetadataOutput
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = UIColor(OperonPalette.bgWindow)
         checkPermissionAndConfigure()
     }
 

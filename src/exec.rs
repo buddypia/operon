@@ -257,7 +257,7 @@ pub(crate) fn complete_output(limited: LimitedCommandOutput) -> Result<Output> {
     if limited.stderr_truncated {
         output
             .stderr
-            .extend_from_slice(tr("\n... コマンドのエラー出力を切り詰めました").as_bytes());
+            .extend_from_slice(tr("\n… コマンドのエラー出力を切り詰めました").as_bytes());
     }
     Ok(output)
 }

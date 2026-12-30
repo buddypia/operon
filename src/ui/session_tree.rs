@@ -554,12 +554,23 @@ impl DockLayout {
     /// a view it shows. Drawing and the move check both read this, so what is
     /// checked is what is drawn.
     pub(crate) fn rects(&self, area: egui::Rect, views: Option<bool>) -> DockRects {
+        self.rects_beside(area, views, egui::Vec2::ZERO)
+    }
+
+    /// The same around terminals that together ask for `wanted`
+    /// (`PaneLayout::min_size`): the edges shrink for that too.
+    pub(crate) fn rects_beside(
+        &self,
+        area: egui::Rect,
+        views: Option<bool>,
+        wanted: egui::Vec2,
+    ) -> DockRects {
         let sessions = self.edge_of(DockPanel::Sessions);
         let occupied = DockEdge::ALL.map(|edge| {
             edge == sessions
                 || views.is_some_and(|has_project| self.shown_view(edge, has_project).is_some())
         });
-        dock_rects(area, occupied, self.sizes, sessions)
+        dock_rects(area, occupied, self.sizes, sessions, wanted)
     }
 
     /// Which panels `area` has room for with every view open, in
@@ -608,7 +619,7 @@ pub(crate) fn dock_drop_edge(pos: egui::Pos2, area: egui::Rect) -> Option<DockEd
 /// the greyed menu entry, and the notice after a release.
 pub(crate) fn dock_no_room(edge: DockEdge) -> String {
     tf!(
-        "ウィンドウが小さいため{edge}には置けません",
+        "ウィンドウが小さいため{edge}には置けません。",
         edge = edge.label()
     )
 }
@@ -636,8 +647,19 @@ pub(crate) fn dock_drop_hint(
 /// One "move to `to`" entry of a dock menu: greyed when the move changes
 /// nothing, or — saying why on hover — when it does not `fits`. True when
 /// clicked.
-fn dock_menu_entry(ui: &mut egui::Ui, to: DockEdge, moves: bool, fits: bool) -> bool {
-    let entry = ui.add_enabled(moves && fits, egui::Button::new(to.move_label()));
+fn dock_menu_entry(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    to: DockEdge,
+    moves: bool,
+    fits: bool,
+) -> bool {
+    let entry = ui.add_enabled(
+        moves && fits,
+        egui::Button::new(menu_item_text(ICON_MOVE, to.move_label(), palette.link))
+            .stroke(egui::Stroke::NONE)
+            .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+    );
     let entry = if moves && !fits {
         entry.on_disabled_hover_ui(|ui| {
             ui.label(dock_no_room(to));
@@ -661,12 +683,14 @@ pub(crate) struct DockRects {
 /// each edge and the centre. Each axis is fitted on its own so the centre keeps
 /// `DOCK_CENTER_MIN_W` × `DOCK_CENTER_MIN_H`: edges shrink to their minimum,
 /// then bottom and then top, right and then left, are dropped — never `keep`,
-/// the edge the session list is on.
+/// the edge the session list is on. For what the centre is `wanted` to have
+/// beyond that they shrink as well, and none is dropped.
 pub(crate) fn dock_rects(
     area: egui::Rect,
     occupied: [bool; 4],
     sizes: [f32; 4],
     keep: DockEdge,
+    wanted: egui::Vec2,
 ) -> DockRects {
     let size = |edge: DockEdge| {
         let (default, min, max) = if edge.is_horizontal() {
@@ -682,14 +706,14 @@ pub(crate) fn dock_rects(
     // the band the left and right edges and the terminal share.
     let [top, bottom] = fit_axis(
         area.height(),
-        DOCK_CENTER_MIN_H,
+        (DOCK_CENTER_MIN_H, wanted.y),
         DOCK_MIN_H,
         [size(DockEdge::Top), size(DockEdge::Bottom)],
         [keep == DockEdge::Top, keep == DockEdge::Bottom],
     );
     let [left, right] = fit_axis(
         area.width(),
-        DOCK_CENTER_MIN_W,
+        (DOCK_CENTER_MIN_W, wanted.x),
         SIDEBAR_MIN_W,
         [size(DockEdge::Left), size(DockEdge::Right)],
         [keep == DockEdge::Left, keep == DockEdge::Right],
@@ -726,16 +750,18 @@ pub(crate) fn dock_rects(
 }
 
 /// The two opposite edges of one axis, fitted around a centre that keeps
-/// `center_min` of `total`: each shrinks toward `min`, the second before the
-/// first, and while that is not enough the second and then the first is
-/// dropped — never one that `keep` marks.
+/// `center_min` of `total` and is wanted to have `center_wanted`: each shrinks
+/// toward `min`, the second before the first, and while that does not leave
+/// `center_min` the second and then the first is dropped — never one that
+/// `keep` marks.
 fn fit_axis(
     total: f32,
-    center_min: f32,
+    (center_min, center_wanted): (f32, f32),
     min: f32,
     wanted: [Option<f32>; 2],
     keep: [bool; 2],
 ) -> [Option<f32>; 2] {
+    let center_wanted = center_wanted.max(center_min);
     let mut present = wanted;
     loop {
         let mut lengths = present;
@@ -744,13 +770,15 @@ fn fit_axis(
             .flatten()
             .map(|length| length + DOCK_GAP)
             .sum();
-        let mut over = center_min - (total - used);
+        let mut over = center_wanted - (total - used);
+        let mut short = center_min - (total - used);
         for length in lengths.iter_mut().rev().flatten() {
             let cut = (*length - min).clamp(0.0, over.max(0.0));
             *length -= cut;
             over -= cut;
+            short -= cut;
         }
-        if over <= 0.0 {
+        if short <= 0.0 {
             return lengths;
         }
         match (0..2).rev().find(|&i| present[i].is_some() && !keep[i]) {
@@ -1125,13 +1153,17 @@ impl PaneLayout {
         }
     }
 
+    /// The least room for this layout without a terminal under its minimum.
+    pub(crate) fn min_size(&self) -> egui::Vec2 {
+        self.root
+            .as_ref()
+            .map_or(egui::Vec2::ZERO, PaneNode::min_size)
+    }
+
     /// Whether `area` holds this layout: at most `PANE_MAX` terminals, none
     /// under its minimum size.
     pub(crate) fn fits(&self, area: egui::Rect) -> bool {
-        let Some(root) = &self.root else {
-            return true;
-        };
-        let min = root.min_size();
+        let min = self.min_size();
         self.sessions().len() <= PANE_MAX && area.width() >= min.x && area.height() >= min.y
     }
 }
@@ -1776,11 +1808,14 @@ impl OperonApp {
             .session_prompt_turns
             .get(&session.id)
             .map_or(0, Vec::len);
-        let changes = match project_id {
-            Some(id) if !is_worktree => match self.git_changes_cache.get(&id) {
-                Some(Ok(snapshot)) => snapshot.files.len(),
-                _ => 0,
-            },
+        if let Some(project_id) = project_id {
+            if offered.contains(&Some(InspectorTab::Changes)) {
+                let listed = shown == InspectorTab::Changes;
+                self.refresh_session_changes(session, project_id, is_worktree, listed);
+            }
+        }
+        let changes = match project_id.map(|id| self.session_changes(session, id, is_worktree)) {
+            Some(Some(Ok(snapshot))) => snapshot.files.len(),
             _ => 0,
         };
         egui::Frame::default()
@@ -1790,6 +1825,11 @@ impl OperonApp {
             .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .show(ui, |ui| {
                 ui.set_width((width - 16.0).max(100.0));
+                // Less the margins and the line around it, so that the panel
+                // is as tall with one sentence in it as with a full list.
+                let inner_height = height - 18.0;
+                ui.set_min_height(inner_height);
+                let top = ui.cursor().top();
                 let tabs: Vec<(InspectorTab, String)> = offered
                     .into_iter()
                     .flatten()
@@ -1816,100 +1856,101 @@ impl OperonApp {
                         format!("{ICON_DRAG_HANDLE} {label}")
                     }
                 };
-                let tabs_width = |pad: f32| {
-                    let button = (16.0 + 2.0 * pad).max(CONTROL_HEIGHT);
-                    ui.available_width() - 2.0 * (button + SPACE_XS)
-                };
+                let tabs_width = ui.available_width() - 2.0 * (CONTROL_HEIGHT + SPACE_XS);
                 let pad = ui.spacing().button_padding.x;
                 let wanted: f32 = tabs
                     .iter()
                     .map(|(_, label)| {
-                        let text = ui.painter().layout_no_wrap(
-                            tab_text(label, false),
-                            FontId::proportional(12.5),
-                            palette.text_muted,
-                        );
-                        text.size().x + 2.0 * pad + SPACE_XS
+                        text_width(ui, &tab_text(label, false), 12.5) + 2.0 * pad + SPACE_XS
                     })
                     .sum();
-                let compact = wanted > tabs_width(pad);
+                let compact = wanted > tabs_width;
                 let pad = if compact { SPACE_XS } else { pad };
-                let tabs_width = tabs_width(pad);
-                let tab_row = ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    ui.spacing_mut().button_padding.x = pad;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(tabs_width, CONTROL_HEIGHT),
-                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                        |ui| {
-                            ui.set_width(tabs_width);
-                            ui.spacing_mut().item_spacing.y = SPACE_XS;
-                            for (which, label) in &tabs {
-                                let which = *which;
-                                let selected = shown == which;
-                                let text = RichText::new(tab_text(label, compact))
-                                    .size(12.5)
-                                    .color(if selected {
-                                        palette.text_strong
-                                    } else {
-                                        palette.text_muted
-                                    });
-                                let response = ui
-                                    .add(
-                                        egui::Button::new(text)
-                                            .truncate()
-                                            .selected(selected)
-                                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL))
-                                            .sense(egui::Sense::click_and_drag()),
-                                    )
-                                    .on_hover_text(tr("ドラッグして移動"));
-                                paint_button_focus(ui, &response, palette);
-                                if response.clicked() {
-                                    self.dock.select(which);
-                                }
-                                self.dock_grip(ui, &response, DockPanel::View(which));
-                            }
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        if icon_button(
-                            ui,
-                            palette,
-                            ICON_DISCLOSURE_CLOSED,
-                            tr("サイドパネルを畳む"),
-                        )
-                        .clicked()
-                        {
-                            self.show_session_inspector = false;
-                        }
-                        // Drawn as `icon_button` draws the fold button beside it.
-                        let placement = menu_custom_button(
-                            ui,
-                            egui::Button::new(RichText::new(ICON_RESTORE).size(16.0))
-                                .stroke(egui::Stroke::NONE)
-                                .min_size(egui::vec2(CONTROL_HEIGHT, CONTROL_HEIGHT)),
+                over_tab_rule(ui, palette, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_XS;
+                        ui.spacing_mut().button_padding.x = pad;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(tabs_width, CONTROL_HEIGHT),
+                            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                             |ui| {
-                                for to in DockEdge::ALL {
-                                    let mut after = self.dock;
-                                    let moves = after.move_views(edge, to);
-                                    if dock_menu_entry(ui, to, moves, self.dock_fits(&after)) {
-                                        self.dock_views_to(edge, to);
-                                        ui.close();
+                                ui.set_width(tabs_width);
+                                ui.spacing_mut().item_spacing.y = SPACE_SM;
+                                for (which, label) in &tabs {
+                                    let which = *which;
+                                    let selected = shown == which;
+                                    let mut text =
+                                        RichText::new(tab_text(label, compact)).size(12.5);
+                                    if selected {
+                                        text = text.color(palette.selected_ink());
                                     }
+                                    // A tab inside a page, which is also the grip
+                                    // that moves its view.
+                                    let button = egui::Button::new(text)
+                                        .truncate()
+                                        .stroke(egui::Stroke::NONE)
+                                        .min_size(egui::vec2(0.0, CONTROL_HEIGHT))
+                                        .sense(egui::Sense::click_and_drag());
+                                    let response = add_resting_in(ui, palette.text_muted, button)
+                                        .on_hover_text(tr("ドラッグして移動"));
+                                    if selected {
+                                        paint_page_tab_mark(ui, response.rect, palette);
+                                    }
+                                    paint_button_focus(ui, &response, palette);
+                                    if response.clicked() {
+                                        self.dock.select(which);
+                                    }
+                                    self.dock_grip(ui, &response, DockPanel::View(which));
                                 }
                             },
-                        )
-                        .on_hover_text(tr("パネルの配置を変更"));
-                        paint_button_focus(ui, &placement, palette);
-                    });
+                        );
+                        // As tall as the first row of tabs, on whose centre line
+                        // the two buttons stand.
+                        let rest = egui::vec2(ui.available_width(), CONTROL_HEIGHT);
+                        let from_the_right = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.allocate_ui_with_layout(rest, from_the_right, |ui| {
+                            if icon_button(
+                                ui,
+                                palette,
+                                ICON_DISCLOSURE_CLOSED,
+                                tr("サイドパネルを畳む"),
+                            )
+                            .clicked()
+                            {
+                                self.show_session_inspector = false;
+                            }
+                            // Drawn as `icon_button` draws the fold button beside it.
+                            let button =
+                                egui::Button::new(RichText::new(ICON_PANEL_PLACEMENT).size(16.0))
+                                    .stroke(egui::Stroke::NONE);
+                            let placement =
+                                icon_square(ui, CONTROL_HEIGHT, button, |ui, button| {
+                                    menu_custom_button(ui, button, |ui| {
+                                        for to in DockEdge::ALL {
+                                            let mut after = self.dock;
+                                            let moves = after.move_views(edge, to);
+                                            if dock_menu_entry(
+                                                ui,
+                                                palette,
+                                                to,
+                                                moves,
+                                                self.dock_fits(&after),
+                                            ) {
+                                                self.dock_views_to(edge, to);
+                                                ui.close();
+                                            }
+                                        }
+                                    })
+                                })
+                                .on_hover_text(tr("パネルの配置を変更"));
+                            paint_button_focus(ui, &placement, palette);
+                        });
+                    })
                 });
-                // What a wrapped tab row takes comes off the view below it.
-                let wrapped = (tab_row.response.rect.height() - CONTROL_HEIGHT).max(0.0);
                 ui.add_space(SPACE_XS);
-                hairline(ui, palette);
-                ui.add_space(SPACE_XS);
-                let body_height = (height - 56.0 - wrapped).max(100.0);
+                // The view has what the tabs left of the panel, however many
+                // rows they took.
+                let body_height = (inner_height - (ui.cursor().top() - top)).max(100.0);
                 match (shown, project_id) {
                     (InspectorTab::Files, Some(project_id)) => self.ui_session_files_tab(
                         ui,
@@ -1944,11 +1985,12 @@ impl OperonApp {
         if grip.drag_started() {
             self.dock_drag = Some(panel);
         }
+        let palette = self.store.theme.palette();
         grip.context_menu(|ui| {
             for to in DockEdge::ALL {
                 let mut after = self.dock;
                 let moves = after.move_panel(panel, to);
-                if dock_menu_entry(ui, to, moves, self.dock_fits(&after)) {
+                if dock_menu_entry(ui, palette, to, moves, self.dock_fits(&after)) {
                     self.dock_panel_to(panel, to);
                     ui.close();
                 }
@@ -1981,7 +2023,7 @@ impl OperonApp {
         let mut after = self.dock;
         if after.move_panel(panel, edge) {
             let done = tf!(
-                "{panel}を{edge}に移動しました",
+                "{panel}を{edge}に移動しました。",
                 panel = panel.label(),
                 edge = edge.label()
             );
@@ -1993,7 +2035,7 @@ impl OperonApp {
     pub(crate) fn dock_views_to(&mut self, from: DockEdge, to: DockEdge) {
         let mut after = self.dock;
         if after.move_views(from, to) {
-            let done = tf!("パネルを{edge}に移動しました", edge = to.label());
+            let done = tf!("パネルを{edge}に移動しました。", edge = to.label());
             self.dock_commit(after, to, done);
         }
     }
@@ -2018,32 +2060,34 @@ impl OperonApp {
         }) else {
             return;
         };
+        let top = ui.cursor().top();
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_XS;
+        let reread = refresh_row(ui, palette, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.session_file_filter)
                     .hint_text(tr("ファイルを絞り込む"))
-                    .desired_width((ui.available_width() - 30.0).max(60.0)),
+                    .desired_width(f32::INFINITY),
             );
-            if icon_button(ui, palette, ICON_REFRESH, tr("更新")).clicked() {
-                if is_worktree {
-                    self.session_file_cache.remove(&root);
-                    self.request_session_files(&root);
-                } else if let Some(project) = self
-                    .store
-                    .projects
-                    .iter()
-                    .find(|project| project.id == project_id)
-                    .cloned()
-                {
-                    self.file_cache.remove(&project.id);
-                    self.request_files(&project);
-                }
-                self.session_file_tree_cache = None;
-                self.session_filter_results = None;
-            }
         });
+        if reread {
+            if is_worktree {
+                self.session_file_cache.remove(&root);
+                self.request_session_files(&root);
+                self.request_worktree_changes(&root);
+            } else if let Some(project) = self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == project_id)
+                .cloned()
+            {
+                self.file_cache.remove(&project.id);
+                self.request_files(&project);
+                self.request_git_changes(&project);
+            }
+            self.session_file_tree_cache = None;
+            self.session_filter_results = None;
+        }
         ui.add_space(SPACE_XS);
 
         if is_worktree {
@@ -2128,11 +2172,19 @@ impl OperonApp {
             ));
         }
 
-        let badges = self.git_status_badge_map(if is_worktree { Uuid::nil() } else { project_id });
+        let badges = if is_worktree {
+            let marks = self.worktree_badge_cache.get(&root);
+            marks.map_or_else(Cow::default, Cow::Borrowed)
+        } else {
+            self.git_status_badge_map(project_id)
+        };
         let active_doc = self.active_document.as_ref().filter(|doc| doc.root == root);
         let mut actions = Vec::new();
         let mut toggle_hidden = false;
-        let scroll_height = (height - if scan_warning.is_some() { 64.0 } else { 40.0 }).max(80.0);
+        // The tree has what the filter and a line over it left of the view, and
+        // leaves a line for the scan's limit under it.
+        let note = if scan_warning.is_some() { 24.0 } else { 0.0 };
+        let scroll_height = (height - (ui.cursor().top() - top) - note).max(80.0);
         egui::ScrollArea::vertical()
             .id_salt(("session-file-tree-scroll", session.id))
             .auto_shrink([false, false])
@@ -2147,7 +2199,7 @@ impl OperonApp {
                         .unwrap_or(&[]);
                     if results.is_empty() {
                         ui.label(
-                            RichText::new(tr("一致するファイルはありません"))
+                            RichText::new(tr("一致するファイルはありません。"))
                                 .size(12.0)
                                 .color(palette.text_muted),
                         );
@@ -2244,7 +2296,7 @@ impl OperonApp {
             ui.label(
                 RichText::new(format!(
                     "{ICON_NOTICE} {}",
-                    tr("一部のファイルを省略しています")
+                    tr("一部のファイルを省略しています。")
                 ))
                 .size(11.5)
                 .color(palette.text_faint),
@@ -2277,8 +2329,77 @@ impl OperonApp {
         }
     }
 
-    /// The changes tab: the project's changed files, read from the cache the
-    /// Git tab fills. Git never runs in the draw path.
+    /// What Git last said has changed in the folder `session` works in: its
+    /// own worktree, or its project's folder.
+    fn session_changes(
+        &self,
+        session: &Session,
+        project_id: Uuid,
+        is_worktree: bool,
+    ) -> Option<&UiResult<GitChangesSnapshot>> {
+        match session.worktree_path.as_ref().filter(|_| is_worktree) {
+            Some(root) => self
+                .worktree_changes_cache
+                .get(root)
+                .map(|(_, changes)| changes),
+            None => self.git_changes_cache.get(&project_id),
+        }
+    }
+
+    pub(crate) fn request_worktree_changes(&mut self, root: &Path) {
+        let path = root.to_path_buf();
+        self.spawn_background(BackgroundKey::WorktreeChanges(path.clone()), move || {
+            BackgroundResult::WorktreeChanges {
+                result: read_git_changes(&path),
+                root: path,
+            }
+        });
+    }
+
+    /// Asks Git what has changed in the folder `session` works in, off the
+    /// frame. The figure on the tab is there before the list is opened, so that
+    /// the row of tabs does not change its shape under the click; until then it
+    /// is asked for a fifth as often as the list (change 430).
+    fn refresh_session_changes(
+        &mut self,
+        session: &Session,
+        project_id: Uuid,
+        is_worktree: bool,
+        listed: bool,
+    ) {
+        let every = Duration::from_secs(if listed { 2 } else { 10 });
+        if let Some(root) = session.worktree_path.as_ref().filter(|_| is_worktree) {
+            let due = self
+                .worktree_changes_cache
+                .get(root)
+                .is_none_or(|(read, _)| read.elapsed() >= every);
+            if due {
+                self.request_worktree_changes(root);
+            }
+            return;
+        }
+        let fresh = self.git_changes_cache.contains_key(&project_id)
+            && self
+                .last_editor_git_refresh
+                .get(&project_id)
+                .is_some_and(|asked| asked.elapsed() < every);
+        if fresh {
+            return;
+        }
+        let project = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id && project.has_folder())
+            .cloned();
+        if let Some(project) = project {
+            self.refresh_editor_git_views(&project);
+        }
+    }
+
+    /// The changes tab: the files changed in the folder the session works in.
+    /// Git never runs in the draw path; it is asked again every two seconds
+    /// while the list is on screen, as the 「ファイル」 page asks (change 430).
     pub(crate) fn ui_session_changes_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -2288,29 +2409,18 @@ impl OperonApp {
         is_worktree: bool,
         height: f32,
     ) {
-        if is_worktree {
-            ui.label(
-                RichText::new(tr(
-                    "worktree の変更はプロジェクトの「変更」タブで確認できます。",
-                ))
-                .size(12.0)
-                .color(palette.text_muted),
-            );
+        let Some(project) = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id && project.has_folder())
+            .cloned()
+        else {
             return;
-        }
-        if !self.git_changes_cache.contains_key(&project_id) {
-            if let Some(project) = self
-                .store
-                .projects
-                .iter()
-                .find(|project| project.id == project_id)
-                .cloned()
-            {
-                self.request_git_changes(&project);
-            }
-        }
+        };
+        let worktree = session.worktree_path.clone().filter(|_| is_worktree);
         let mut open = None;
-        match self.git_changes_cache.get(&project_id) {
+        match self.session_changes(session, project_id, is_worktree) {
             None => {
                 ui.label(
                     RichText::new(tr("変更を読み込んでいます…"))
@@ -2327,7 +2437,7 @@ impl OperonApp {
             }
             Some(Ok(snapshot)) if snapshot.files.is_empty() => {
                 ui.label(
-                    RichText::new(tr("変更はありません"))
+                    RichText::new(tr("変更はありません。"))
                         .size(12.0)
                         .color(palette.text_muted),
                 );
@@ -2344,12 +2454,11 @@ impl OperonApp {
                                 ui.spacing_mut().item_spacing.x = SPACE_XS;
                                 let (mark, colour) = git_status_badge(&file.status, palette);
                                 ui.label(RichText::new(mark).size(11.5).color(colour));
+                                let name = path_label(ui, palette, &file.path, false);
                                 let row = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&file.path).size(12.5).color(palette.text),
-                                    )
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
+                                    egui::Label::new(name)
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
                                 );
                                 if row.clicked() {
                                     open = Some(PathBuf::from(&file.path));
@@ -2360,16 +2469,8 @@ impl OperonApp {
             }
         }
         if let Some(path) = open {
-            if let Some(project) = self
-                .store
-                .projects
-                .iter()
-                .find(|project| project.id == project_id && project.has_folder())
-                .cloned()
-            {
-                let root = project.path.clone();
-                self.navigate_to_file(&project, root, path, None);
-            }
+            let root = worktree.unwrap_or_else(|| project.path.clone());
+            self.navigate_to_file(&project, root, path, None);
         }
     }
 }
@@ -2388,14 +2489,11 @@ fn path_row(ui: &mut egui::Ui, path: &Path, palette: &Palette) -> egui::Response
                 .size(13.5)
                 .color(palette.text_muted),
         );
+        let label = path_label(ui, palette, &path.to_string_lossy(), false);
         ui.add(
-            egui::Label::new(
-                RichText::new(path.to_string_lossy())
-                    .size(12.5)
-                    .color(palette.text),
-            )
-            .truncate()
-            .sense(egui::Sense::click()),
+            egui::Label::new(label)
+                .truncate()
+                .sense(egui::Sense::click()),
         )
     })
     .inner

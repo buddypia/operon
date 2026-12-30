@@ -67,7 +67,7 @@ impl OperonApp {
             Ok(RegisteredProject::New(project_id)) => project_id,
             Ok(RegisteredProject::Existing(existing_id)) => {
                 self.open_project_detail(existing_id);
-                self.notice = Some(tr("そのプロジェクトは追加済みのため、開きました。").into());
+                self.notice_briefly(tr("そのプロジェクトは追加済みのため、開きました。"));
                 return ProjectAddition::Declined;
             }
             Err(declined) => return declined,
@@ -75,7 +75,7 @@ impl OperonApp {
         self.open_project_detail(project_id);
         self.project_tab = ProjectTab::Overview;
         self.show_added_project(project_id);
-        self.notice = Some(tr("プロジェクトを追加しました。").into());
+        self.notice_briefly(tr("プロジェクトを追加しました。"));
         ProjectAddition::Added
     }
 
@@ -100,14 +100,15 @@ impl OperonApp {
             // The column lists what was added; there is no list page to land on
             // (change 329).
             self.page = Page::Sessions;
-            self.notice = Some(if let Some(error) = save_error {
-                tf!(
+            if let Some(error) = save_error {
+                self.notice_failed(tf!(
                     "{added} 件のプロジェクトフォルダを追加しました。{error}",
                     added = added,
                     error = error
-                )
+                ));
             } else {
-                tf!(
+                let left_out = duplicates_or_failed > 0 || rejected_count > 0;
+                let said = tf!(
                     "{added} 件のプロジェクトフォルダを追加しました。{duplicates}{rejected}",
                     added = added,
                     duplicates = if duplicates_or_failed > 0 {
@@ -123,19 +124,21 @@ impl OperonApp {
                     } else {
                         String::new()
                     }
-                )
-            });
+                );
+                // What was left out is there to be read.
+                if left_out {
+                    self.notice = Some(said);
+                } else {
+                    self.notice_briefly(said);
+                }
+            }
         }
     }
 
     /// Opens the pathless-project creation sheet, closing the folder picker if
     /// it was showing.
     pub(crate) fn open_pathless_project_sheet(&mut self, target: PathlessProjectTarget) {
-        let launching = self
-            .launch_progress
-            .as_ref()
-            .is_some_and(|progress| !progress.dismissed);
-        if launching || self.restore_progress.is_some() {
+        if self.launch_failed() || self.restore_progress.is_some() {
             return;
         }
         if self.command_palette_open {
@@ -281,14 +284,6 @@ impl OperonApp {
             return;
         };
         let palette = self.store.theme.palette();
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("pathless-project-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, palette.scrim);
-            });
         let (step, composing) = ctx.input(|input| find_bar_step(&input.events, sheet.composing));
         let conversion = sheet.composing
             || composing
@@ -299,14 +294,13 @@ impl OperonApp {
                     .any(|event| matches!(event, egui::Event::Ime(_)))
             });
         sheet.composing = composing;
-        let escape = ctx.input_mut(|input| {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            if conversion {
-                return false;
-            }
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-        });
-        let enter = !conversion && step == Some(true);
+        let front = dialog_in_front(ctx, "pathless-project-sheet");
+        let escape = front
+            && ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                !conversion && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            });
+        let enter = front && !conversion && step == Some(true);
         if conversion && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             sheet.focus_field = true;
         }
@@ -318,88 +312,53 @@ impl OperonApp {
             None
         };
         let field_id = egui::Id::unique("pathless-project-name");
-        const WIDTH: f32 = 440.0;
-        egui::Area::new(egui::Id::unique("pathless-project-sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0 - SPACE_LG,
-                screen.top() + screen.height() * 0.2,
-            ))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(palette.raised)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_WINDOW))
-                    .inner_margin(egui::Margin::same(SPACE_LG as i8))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("フォルダなしでプロジェクトを作成"))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(palette.text_strong),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if small_icon_button(ui, palette, ICON_CLOSE, tr("閉じる"))
-                                        .clicked()
-                                    {
-                                        act = Some(PathlessSheetAct::Cancel);
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_XS);
-                        ui.label(
-                            RichText::new(tr(
-                                "セッションはホームフォルダ (~) で実行されます。フォルダは後から関連付けられます。",
-                            ))
-                            .small()
-                            .color(palette.text_muted),
-                        );
-                        ui.add_space(SPACE_SM);
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut sheet.name_input)
-                                .id(field_id)
-                                .char_limit(80)
-                                .hint_text(tr("例: リサーチ・デザイン・チーム共通"))
-                                .desired_width(f32::INFINITY)
-                                .lock_focus(true),
-                        );
-                        if sheet.focus_field {
-                            sheet.focus_field = false;
-                            field.request_focus();
+        dialog(ctx, palette, "pathless-project-sheet", DIALOG_WIDTH, |ui| {
+            let title = tr("フォルダなしでプロジェクトを作成");
+            if dialog_title(ui, palette, DialogMark::Plain, title, |_| {}) {
+                act = Some(PathlessSheetAct::Cancel);
+            }
+            ui.add_space(SPACE_SM);
+            ui.label(tr(
+                "セッションはホームフォルダ（~）で実行されます。フォルダは後から関連付けられます。",
+            ));
+            ui.add_space(SPACE_SM);
+            ui.label(tr("プロジェクト名"));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut sheet.name_input)
+                    .id(field_id)
+                    .char_limit(80)
+                    .hint_text(tr("例: リサーチ・デザイン・チーム共通"))
+                    .desired_width(f32::INFINITY)
+                    .lock_focus(true),
+            );
+            if sheet.focus_field {
+                sheet.focus_field = false;
+                field.request_focus();
+            }
+            if field.changed() && sheet.error.is_some() && !sheet.name_input.trim().is_empty() {
+                sheet.error = None;
+            }
+            if let Some(error) = &sheet.error {
+                ui.add_space(SPACE_XS);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, error);
+            }
+            dialog_rule(ui, palette);
+            let ready = !sheet.name_input.trim().is_empty();
+            dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    ui.add_enabled_ui(ready, |ui| {
+                        if primary_button(ui, palette, ICON_ADD, tr("作成")).clicked() {
+                            act = Some(PathlessSheetAct::Submit);
                         }
-                        if field.changed() && sheet.error.is_some() && !sheet.name_input.trim().is_empty() {
-                            sheet.error = None;
-                        }
-                        if let Some(error) = &sheet.error {
-                            ui.add_space(SPACE_XS);
-                            ui.label(RichText::new(error).small().color(palette.danger));
-                        }
-                        ui.add_space(SPACE_MD);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let ready = !sheet.name_input.trim().is_empty();
-                                    ui.add_enabled_ui(ready, |ui| {
-                                        if primary_button(ui, palette, ICON_ADD, tr("作成")).clicked()
-                                        {
-                                            act = Some(PathlessSheetAct::Submit);
-                                        }
-                                    });
-                                    if secondary_button(ui, tr("キャンセル")).clicked() {
-                                        act = Some(PathlessSheetAct::Cancel);
-                                    }
-                                },
-                            );
-                        });
                     });
-            });
+                    if secondary_button(ui, tr("キャンセル")).clicked() {
+                        act = Some(PathlessSheetAct::Cancel);
+                    }
+                },
+            );
+        });
         self.pathless_project_sheet = Some(sheet);
         match act {
             Some(PathlessSheetAct::Cancel) => self.close_pathless_project_sheet(),
@@ -412,9 +371,7 @@ impl OperonApp {
     /// count, start button, and recent sessions.
     pub(crate) fn ui_pathless_overview(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        ui.add_space(SPACE_MD);
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+        wide_card(ui, palette, |ui| {
             ui.label(
                 RichText::new(tr("このプロジェクトにはフォルダが関連付けられていません。"))
                     .strong()
@@ -422,13 +379,13 @@ impl OperonApp {
             );
             ui.label(
                 RichText::new(tr(
-                    "セッションはホームフォルダ (~) で実行されます。Git・ファイル・ナレッジを使うにはフォルダを関連付けてください。",
+                    "セッションはホームフォルダ（~）で実行されます。Git・ファイル・ナレッジを使うにはフォルダを関連付けてください。",
                 ))
                 .size(12.5)
                 .color(palette.text_muted),
             );
             ui.add_space(SPACE_SM);
-            if primary_button(ui, palette, ICON_FOLDER_OPEN, tr("フォルダを関連付け…")).clicked()
+            if icon_text_button(ui, ICON_FOLDER_OPEN, tr("フォルダを関連付け…")).clicked()
             {
                 self.open_folder_picker(FolderPickerTarget::LinkProject(project.id));
             }
@@ -440,18 +397,19 @@ impl OperonApp {
             .iter()
             .filter(|session| session.project_id == project.id)
             .count();
-        screens::overview_tile(ui, palette, tr("セッション"), &session_count.to_string());
+        number_tile(
+            ui,
+            palette,
+            tr("セッション"),
+            Some(session_count),
+            palette.text_strong,
+        );
         ui.add_space(SPACE_MD);
         if icon_text_button(ui, ICON_ADD, tr("新しいセッション")).clicked() {
             self.open_project_session_setup(project.id);
         }
         ui.add_space(SPACE_LG);
-        ui.label(
-            RichText::new(tr("このプロジェクトのセッション"))
-                .size(15.0)
-                .strong()
-                .color(palette.text_strong),
-        );
+        section_title(ui, palette, tr("このプロジェクトのセッション"));
         ui.add_space(SPACE_SM);
         let mut sessions: Vec<&Session> = self
             .store
@@ -462,7 +420,7 @@ impl OperonApp {
         sessions.sort_by_key(|session| std::cmp::Reverse(session.created_at));
         let sessions: Vec<Session> = sessions.into_iter().take(8).cloned().collect();
         if sessions.is_empty() {
-            ui.label(RichText::new(tr("セッションはまだありません。")).weak());
+            empty_state(ui, palette, ICON_SHOW, tr("セッションはまだありません。"));
         }
         for session in &sessions {
             self.home_session_row(ui, session, "project");
@@ -481,12 +439,7 @@ impl OperonApp {
         ui.vertical_centered(|ui| {
             card_frame(palette).show(ui, |ui| {
                 ui.set_max_width(420.0);
-                ui.label(
-                    RichText::new(tab.label())
-                        .size(15.0)
-                        .strong()
-                        .color(palette.text_strong),
-                );
+                section_title(ui, palette, tab.label());
                 ui.add_space(SPACE_XS);
                 ui.label(
                     RichText::new(tr(
@@ -495,8 +448,7 @@ impl OperonApp {
                     .color(palette.text_muted),
                 );
                 ui.add_space(SPACE_SM);
-                if primary_button(ui, palette, ICON_FOLDER_OPEN, tr("フォルダを関連付け…"))
-                    .clicked()
+                if icon_text_button(ui, ICON_FOLDER_OPEN, tr("フォルダを関連付け…")).clicked()
                 {
                     self.open_folder_picker(FolderPickerTarget::LinkProject(project.id));
                 }
@@ -511,19 +463,18 @@ impl OperonApp {
         palette: &Palette,
         project: &Project,
     ) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("作業場所"))
-                    .strong()
-                    .color(palette.text_strong),
-            );
+        launch_field(ui, tr("作業場所"), |ui| {
             if !project.has_folder() {
-                ui.label(RichText::new(tr("ホームフォルダ (~)")).color(palette.accent_text));
+                ui.label(tr("ホームフォルダ（~）"));
                 ui.label(
                     RichText::new(tr("フォルダ未設定"))
                         .small()
                         .color(palette.text_muted),
                 );
+                return;
+            }
+            if !self.arena_launch_agents().is_empty() {
+                ui.label(tr("エージェントごとの新しい worktree"));
                 return;
             }
             let worktree_active = !self.session_path_input.trim().is_empty();
@@ -550,12 +501,12 @@ impl OperonApp {
                 if branch.is_empty() {
                     "worktree".to_owned()
                 } else {
-                    tf!("ワークツリー: {branch}", branch = branch)
+                    tf!("worktree: {branch}", branch = branch)
                 }
             } else {
                 tr("プロジェクト直下").to_owned()
             };
-            ui.label(RichText::new(folder_chip).color(palette.accent_text));
+            ui.label(folder_chip);
             if worktree_active && secondary_button(ui, tr("プロジェクト直下に戻す")).clicked()
             {
                 self.session_path_input.clear();
@@ -564,7 +515,7 @@ impl OperonApp {
             if small_icon_button(
                 ui,
                 palette,
-                ICON_OPEN_EXTERNAL,
+                ICON_FOLDER_OPEN,
                 tr("作業フォルダを Finder で表示"),
             )
             .clicked()

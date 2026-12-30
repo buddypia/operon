@@ -45,15 +45,6 @@ impl Language {
         }
     }
 
-    /// Picker detail line, resolved through the catalog like any other copy.
-    pub(crate) fn detail(self) -> &'static str {
-        match self {
-            Self::En => tr("英語（English）"),
-            Self::Ja => tr("日本語"),
-            Self::Ko => tr("韓国語（한국어）"),
-        }
-    }
-
     pub(crate) fn all() -> [Self; 3] {
         [Self::En, Self::Ja, Self::Ko]
     }
@@ -264,7 +255,7 @@ fn preferred_language_from_defaults(listing: &str) -> Option<Language> {
 /// language first, then rendered with named arguments.
 ///
 /// ```ignore
-/// tf!("{} を保存しました。", name = file_name)
+/// tf!("{p0} を保存しました。", p0 = file_name)
 /// ```
 ///
 /// Placeholders are always named — including ones `format!` would have

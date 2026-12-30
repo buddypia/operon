@@ -417,14 +417,14 @@ pub(crate) fn terminal_file_kind(path: &Path) -> TerminalFileKind {
 pub(crate) fn file_scan_warning(scan: &FileScanSnapshot) -> Option<String> {
     (scan.truncated || scan.unreadable_directories > 0).then(|| {
         tf!(
-            "スキャンの上限内で見つかったプロジェクトを表示しています。{truncated}{unreadable}",
+            "スキャンの上限内で見つかったファイルを表示しています。{truncated}{unreadable}",
             truncated = if scan.truncated {
                 tr(" 一部のファイルは省略されています。フォルダで絞り込むか、外部エディタを使ってください。")
             } else {
                 ""
             },
             unreadable = if scan.unreadable_directories > 0 {
-                tf!(" {unreadable_directories} 件のディレクトリを読み取れませんでした。", unreadable_directories = scan.unreadable_directories)
+                tf!(" {unreadable_directories} 件のフォルダを読み取れませんでした。", unreadable_directories = scan.unreadable_directories)
             } else {
                 String::new()
             }
@@ -593,7 +593,7 @@ pub(crate) fn rank_context_mentions(
                 ContextMentionCandidate {
                     label: token.clone(),
                     token,
-                    detail: tr("プロジェクト知識").to_string(),
+                    detail: tr("ナレッジ").to_string(),
                 },
             ));
         }

@@ -195,7 +195,7 @@ struct SessionView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(OperonPalette.bgElevated, in: Capsule())
+                .background(OperonPalette.control, in: Capsule())
                 .foregroundStyle(OperonPalette.text)
                 .padding(.top, 52)
                 .allowsHitTesting(false)
@@ -265,7 +265,7 @@ struct SessionView: View {
                     UIApplication.shared.open(url)
                 }
                 Button("URL をコピー") {
-                    copyExpiring(url.absoluteString, label: "URL をコピーしました（60秒後に自動消去）")
+                    copyExpiring(url.absoluteString, label: "URL をコピーしました（60 秒後に自動消去）。")
                 }
                 Button("キャンセル", role: .cancel) {}
             } message: { url in
@@ -490,38 +490,38 @@ struct SessionView: View {
     private func fileActionButtons(for target: FileActionTarget) -> some View {
         switch target.fileKind {
         case .html:
-            Button("アプリ内で表示") {
+            Button("プレビュー") {
                 openPreview(for: target, mode: .preview)
             }
-            Button("ソースを見る") {
+            Button("ソースを表示") {
                 openPreview(for: target, mode: .source)
             }
             Button("共有 / Safari") {
                 openPreview(for: target, mode: .share)
             }
         case .video, .audio:
-            Button("アプリ内で再生") {
+            Button("再生") {
                 openPreview(for: target, mode: .preview)
             }
             Button("共有 / 外部アプリ") {
                 openPreview(for: target, mode: .share)
             }
         case .image:
-            Button("画像を表示") {
+            Button("プレビュー") {
                 openPreview(for: target, mode: .preview)
             }
             Button("共有 / 保存") {
                 openPreview(for: target, mode: .share)
             }
         case .pdf:
-            Button("PDF を表示") {
+            Button("プレビュー") {
                 openPreview(for: target, mode: .preview)
             }
             Button("共有 / 外部アプリ") {
                 openPreview(for: target, mode: .share)
             }
         case .markdown, .code, .other:
-            Button("ファイルを表示") {
+            Button("プレビュー") {
                 openPreview(for: target, mode: .preview)
             }
             Button("共有") {
@@ -529,14 +529,14 @@ struct SessionView: View {
             }
         }
         Button("パスをコピー") {
-            copyExpiring(target.path, label: "パスをコピーしました（60秒後に自動消去）")
+            copyExpiring(target.path, label: "パスをコピーしました（60 秒後に自動消去）。")
         }
         Button("キャンセル", role: .cancel) {}
     }
 
     /// Copies text to iOS clipboard with a 60-second expiration and local-only
     /// flag so sensitive terminal output is never synced over Handoff.
-    private func copyExpiring(_ text: String, label: String = "コピーしました（60秒後に自動消去）") {
+    private func copyExpiring(_ text: String, label: String = "コピーしました（60 秒後に自動消去）。") {
         OperonClipboard.copyExpiring(text)
         copiedToast = label
     }
@@ -573,30 +573,26 @@ struct SessionView: View {
                 } label: {
                     Label("ファイル", systemImage: "folder")
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 34)
+                        .pillLabel()
                 }
-                .buttonStyle(.bordered)
-                .tint(OperonPalette.textMuted)
+                .buttonStyle(.plain)
                 .disabled(!manager.phase.isOnline)
                 .accessibilityLabel("セッションファイル一覧")
             }
-
 
             if !isPlainTerminal && digest?.pendingPrompt != nil && activeViewMode == .terminal {
                 Button {
                     viewMode.wrappedValue = .agent
                 } label: {
-                    Label("承認", systemImage: "exclamationmark.circle.fill")
-                        .font(.caption.weight(.bold))
+                    Label("承認", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .pillLabel(fill: OperonPalette.warning, ink: OperonPalette.onAccent)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(OperonPalette.warning)
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10)
-        .frame(minHeight: 38)
+        .frame(minHeight: 44)
         .background(OperonPalette.bgCard)
     }
 
@@ -658,7 +654,7 @@ struct SessionView: View {
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(OperonPalette.info.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
                         }
 
                         let messages = digest?.messages ?? []
@@ -732,10 +728,11 @@ struct SessionView: View {
                 } label: {
                     Label("最新へ", systemImage: "arrow.down.to.line")
                         .font(.caption.weight(.semibold))
+                        .pillLabel()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.accent)
-                .padding(10)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -786,13 +783,10 @@ struct SessionView: View {
                 Label("ターミナル表示に切り替え", systemImage: "terminal")
                     .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.bordered)
-            .tint(OperonPalette.accent)
+            .buttonStyle(.target)
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(OperonPalette.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .operonCard()
     }
 
     private func messageBubble(_ message: AgentMessage, id: String) -> some View {
@@ -800,18 +794,7 @@ struct SessionView: View {
         let fileMentions = TerminalLinks.uniqueFileMentions(in: message.text)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if isUser {
-                    Label("あなた", systemImage: "person.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(OperonPalette.accent)
-                } else {
-                    HStack(spacing: 5) {
-                        AgentMark(agent: session?.agent ?? "", size: 16)
-                        Text(agentLabel(session?.agent ?? "agent"))
-                    }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(OperonPalette.info)
-                }
+                SpeakerLabel(agent: isUser ? nil : session?.agent ?? "agent")
                 Spacer()
                 Button {
                     copyExpiring(message.text)
@@ -819,6 +802,8 @@ struct SessionView: View {
                     Image(systemName: "doc.on.doc")
                         .font(.caption2)
                         .foregroundStyle(OperonPalette.textMuted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("メッセージをコピー")
@@ -853,12 +838,14 @@ struct SessionView: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(OperonPalette.bgElevated, in: Capsule())
+                                .background(OperonPalette.control, in: Capsule())
                                 .overlay(
                                     Capsule()
-                                        .stroke(OperonPalette.border, lineWidth: 1)
+                                        .stroke(OperonPalette.borderSubtle, lineWidth: 1)
                                 )
                                 .foregroundStyle(OperonPalette.accent)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -870,13 +857,13 @@ struct SessionView: View {
         .padding(12)
         .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: OperonRadius.card)
                 .stroke(
-                    isUser ? OperonPalette.accent.opacity(0.3) : OperonPalette.bgElevated,
+                    isUser ? OperonPalette.accent.opacity(0.3) : OperonPalette.borderSubtle,
                     lineWidth: 1
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
     }
 
     private func pendingPromptCard(_ prompt: PendingPrompt) -> some View {
@@ -908,7 +895,7 @@ struct SessionView: View {
                 ScrollView(.horizontal, showsIndicators: true) {
                     SelectableInlineText(
                         text: detail,
-                        font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+                        font: .monospaced(.caption1),
                         color: UIColor(OperonPalette.fgTerminal),
                         wraps: false,
                         onCopy: { copyExpiring($0) },
@@ -919,7 +906,7 @@ struct SessionView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(OperonPalette.bgTerminal)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: OperonRadius.control))
             }
 
             if manager.permissionMode.allowsChatAndApprove {
@@ -942,11 +929,9 @@ struct SessionView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(promptOptionTint(option))
-                        .disabled(!manager.phase.isOnline)
+                        .buttonStyle(.answer(option))
+                        .disabled(!manager.phase.isOnline || option.approvalAction == nil)
                     }
                 }
             } else {
@@ -958,10 +943,10 @@ struct SessionView: View {
         .padding(12)
         .background(OperonPalette.warning.opacity(0.08))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: OperonRadius.card)
                 .stroke(OperonPalette.warning.opacity(0.45), lineWidth: 1.5)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
     }
 
     private func compactPromptBanner(_ prompt: PendingPrompt) -> some View {
@@ -984,29 +969,21 @@ struct SessionView: View {
                                 manager.sendPromptOption(option, sessionId: sessionId)
                             }
                             .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .tint(promptOptionTint(option))
-                            .disabled(!manager.phase.isOnline)
+                            .buttonStyle(.answer(option))
+                            .disabled(!manager.phase.isOnline || option.approvalAction == nil)
                         }
                     }
                 }
+            }
+            if !manager.permissionMode.allowsChatAndApprove {
+                Text("応答するには Mac 側で「対話と承認」以上の権限が必要です。")
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(OperonPalette.warning.opacity(0.12))
-    }
-
-    private func promptOptionTint(_ option: PromptOption) -> Color {
-        let lower = option.label.lowercased()
-        if lower.hasPrefix("no") || lower.contains("拒否") || lower.contains("deny") || lower.contains("cancel") {
-            return OperonPalette.danger
-        }
-        if option.index == 1 || option.selected {
-            return OperonPalette.success
-        }
-        return OperonPalette.accent
     }
 
     // MARK: Floating Tool Cards (opened from Radial Fan Menu)
@@ -1066,6 +1043,8 @@ struct SessionView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.body)
                                 .foregroundStyle(OperonPalette.textMuted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("キー一覧を閉じる")
@@ -1084,7 +1063,7 @@ struct SessionView: View {
                 .padding(10)
                 .background(OperonPalette.bgCard)
                 .overlay(alignment: .top) {
-                    Rectangle().fill(OperonPalette.bgElevated).frame(height: 1)
+                    Rectangle().fill(OperonPalette.borderSubtle).frame(height: 1)
                 }
 
             case .display:
@@ -1108,22 +1087,23 @@ struct SessionView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    approval("Space", .space, OperonPalette.accent)
-                    approval("Esc", .escape, OperonPalette.textMuted)
-                    approval("中断 (^C)", .ctrlC, OperonPalette.danger)
-                    approval("モード切替 (⇧Tab)", .backTab, OperonPalette.accent)
-                    approval("Tab", .tab, OperonPalette.textMuted)
+                    approval("Space", .space)
+                    approval("Esc", .escape)
+                    approval("中断（^C）", .ctrlC, OperonPalette.danger)
+                    approval("モード切替（⇧Tab）", .backTab)
+                    approval("Tab", .tab)
                 }
                 HStack(spacing: 6) {
                     Button {
                         activeToolCard = nil
                         showingDetail = true
                     } label: {
-                        Label("差分", systemImage: "doc.text.magnifyingglass")
+                        Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                             .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.bordered)
-                    .tint(OperonPalette.info)
+                    .buttonStyle(.target)
+                    // A Label beside text buttons is otherwise cut short in this strip.
+                    .fixedSize()
 
                     ForEach(quickPresets, id: \.title) { preset in
                         Button(preset.title) {
@@ -1131,8 +1111,7 @@ struct SessionView: View {
                             manager.sendPrompt(preset.prompt, sessionId: sessionId)
                         }
                         .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(OperonPalette.textMuted)
+                        .buttonStyle(.target)
                     }
                 }
             }
@@ -1147,13 +1126,13 @@ struct SessionView: View {
                 HStack(spacing: 6) {
                     approval("承認", .approve, OperonPalette.success)
                     approval("拒否", .deny, OperonPalette.danger)
-                    approval("Space", .space, OperonPalette.accent)
+                    approval("Space", .space)
                 }
                 HStack(spacing: 6) {
-                    approval("Esc", .escape, OperonPalette.textMuted)
-                    approval("Tab", .tab, OperonPalette.textMuted)
-                    approval("⇧Tab", .backTab, OperonPalette.textMuted)
-                    approval("Ctrl+C", .ctrlC, OperonPalette.danger)
+                    approval("Esc", .escape)
+                    approval("Tab", .tab)
+                    approval("⇧Tab", .backTab)
+                    approval("中断（^C）", .ctrlC, OperonPalette.danger)
                 }
             }
         }
@@ -1172,10 +1151,8 @@ struct SessionView: View {
                 } label: {
                     Text("/")
                         .font(.body.monospaced().weight(.bold))
-                        .frame(width: 36, height: 36)
                 }
-                .buttonStyle(.bordered)
-                .tint(OperonPalette.accent)
+                .buttonStyle(.target)
                 .accessibilityLabel("スラッシュコマンド一覧")
                 .disabled(!manager.phase.isOnline)
             } else if sendsRaw {
@@ -1184,10 +1161,8 @@ struct SessionView: View {
                     keyboardActive = true
                 } label: {
                     Image(systemName: "keyboard")
-                        .frame(width: 36, height: 36)
                 }
-                .buttonStyle(.bordered)
-                .tint(OperonPalette.textMuted)
+                .buttonStyle(.target)
                 .accessibilityLabel("直接入力キーボード")
                 .disabled(!manager.phase.isOnline)
             }
@@ -1198,6 +1173,7 @@ struct SessionView: View {
                     .lineLimit(1...(heightClass == .compact ? 2 : 4))
                     .textInputAutocapitalization(sendsRaw ? .never : .sentences)
                     .autocorrectionDisabled(sendsRaw)
+                    .padding(.vertical, 6)
                     .onChange(of: composerFocused) { _, focused in
                         if focused { keyboardActive = false }
                     }
@@ -1215,21 +1191,21 @@ struct SessionView: View {
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 15, weight: .semibold))
                         .frame(width: 32, height: 32)
-                        .foregroundStyle(canSend ? OperonPalette.bgWindow : OperonPalette.textMuted)
-                        .background(canSend ? OperonPalette.accent : OperonPalette.bgElevated, in: Circle())
+                        .foregroundStyle(canSend ? OperonPalette.onAccent : OperonPalette.text)
+                        .background(canSend ? OperonPalette.accent : OperonPalette.control, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel(sendsRaw ? "送信して Enter" : "指示を送信")
             }
             .padding(.leading, 10)
-            .padding(.trailing, 6)
-            .padding(.vertical, 6)
             .frame(minHeight: 44)
             .background(OperonPalette.bgWindow, in: RoundedRectangle(cornerRadius: 22))
             .overlay {
                 RoundedRectangle(cornerRadius: 22)
-                    .strokeBorder(composerFocused ? OperonPalette.accent.opacity(0.6) : OperonPalette.bgElevated, lineWidth: 1)
+                    .strokeBorder(composerFocused ? OperonPalette.accent.opacity(0.6) : OperonPalette.border, lineWidth: 1)
             }
 
             if !anyKeyboardActive {
@@ -1269,7 +1245,7 @@ struct SessionView: View {
         SelectableTerminalOutputView(
             sessionId: sessionId,
             lines: lines,
-            placeholder: session == nil ? "セッションを準備しています…" : "(出力待機中…)",
+            placeholder: session == nil ? "セッションを準備しています…" : "（出力待機中…）",
             fontSize: fontSize,
             wrapLines: wrapLines,
             allowsFullControl: manager.permissionMode.allowsFullControl,
@@ -1313,14 +1289,11 @@ struct SessionView: View {
             if twoFingerScrollActive {
                 let label = twoFingerScrollDirection > 0
                     ? "履歴スクロール中 ↑"
-                    : (twoFingerScrollDirection < 0 ? "履歴スクロール中 ↓" : "2本指スクロール")
+                    : (twoFingerScrollDirection < 0 ? "履歴スクロール中 ↓" : "2 本指スクロール")
                 Text(label)
                     .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(OperonPalette.accent.opacity(0.92), in: Capsule())
-                    .foregroundStyle(OperonPalette.bgWindow)
-                    .padding(.top, 8)
+                    .pillLabel()
+                    .padding(.top, 4)
                     .allowsHitTesting(false)
             } else if showAltScrollHint && isAlternateScreen {
                 Button {
@@ -1332,17 +1305,13 @@ struct SessionView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.draw")
-                            .font(.caption.weight(.semibold))
-                        Text(canRemoteScroll ? "2本指で上下スクロール · 1本指で画面移動" : "1本指で画面移動 · ピンチで文字サイズ")
-                            .font(.caption.weight(.medium))
+                        Text(canRemoteScroll ? "2 本指で上下スクロール · 1 本指で画面移動" : "1 本指で画面移動 · ピンチで文字サイズ")
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(OperonPalette.bgElevated.opacity(0.94), in: Capsule())
-                    .foregroundStyle(OperonPalette.text)
+                    .font(.caption.weight(.semibold))
+                    .pillLabel()
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 8)
+                .padding(.top, 4)
                 .transition(.opacity)
             } else if !isAlternateScreen
                         && !follow
@@ -1361,14 +1330,11 @@ struct SessionView: View {
                         }
                     }
                     .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(OperonPalette.bgElevated.opacity(0.95), in: Capsule())
-                    .foregroundStyle(OperonPalette.text)
+                    .pillLabel()
                 }
                 .buttonStyle(.plain)
                 .disabled(manager.isLoadingTerminalHistory || !manager.phase.isOnline)
-                .padding(.top, 8)
+                .padding(.top, 4)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -1378,13 +1344,11 @@ struct SessionView: View {
                 } label: {
                     Label("選択中 · 解除", systemImage: "xmark.circle.fill")
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(OperonPalette.bgElevated.opacity(0.95), in: Capsule())
-                        .foregroundStyle(OperonPalette.text)
+                        .pillLabel()
                 }
                 .buttonStyle(.plain)
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -1398,11 +1362,11 @@ struct SessionView: View {
                 } label: {
                     Label("最新へ", systemImage: "arrow.down.to.line")
                         .font(.caption.weight(.semibold))
+                        .pillLabel()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.accent)
-                .padding(.trailing, 12)
-                .padding(.bottom, 10)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -1417,11 +1381,17 @@ struct SessionView: View {
                     key("Tab", TerminalKeys.tab)
                     key("⇧Tab", TerminalKeys.backTab)
                     key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
+                        .accessibilityLabel("中断（Ctrl+C）")
                     key("↑", TerminalKeys.up, repeats: true)
+                        .accessibilityLabel("上")
                     key("↓", TerminalKeys.down, repeats: true)
+                        .accessibilityLabel("下")
                     key("←", TerminalKeys.left, repeats: true)
+                        .accessibilityLabel("左")
                     key("→", TerminalKeys.right, repeats: true)
-                    key("⏎", TerminalKeys.enter, tint: OperonPalette.accent)
+                        .accessibilityLabel("右")
+                    key("⏎", TerminalKeys.enter)
+                        .accessibilityLabel("Enter")
                     key("Space", TerminalKeys.space)
                     toggleKey("Ctrl", isOn: $ctrl)
                     toggleKey("Alt", isOn: $alt)
@@ -1432,13 +1402,11 @@ struct SessionView: View {
             } label: {
                 Image(systemName: "keyboard.chevron.compact.down")
                     .font(.body.weight(.semibold))
-                    .frame(width: 38, height: 34)
             }
-            .buttonStyle(.bordered)
-            .tint(OperonPalette.textMuted)
+            .buttonStyle(.target)
             .accessibilityLabel("キーボードを閉じる")
         }
-        .frame(height: 40)
+        .frame(minHeight: 44)
         .sensoryFeedback(.impact(weight: .light), trigger: keyTaps)
         .disabled(!manager.phase.isOnline)
     }
@@ -1494,12 +1462,8 @@ struct SessionView: View {
                         Text("/")
                             .font(.caption.monospaced().weight(.bold))
                     }
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 34)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.bgElevated)
-                .foregroundStyle(OperonPalette.text)
+                .buttonStyle(.target)
                 .accessibilityLabel("コマンドを検索")
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1513,12 +1477,10 @@ struct SessionView: View {
                                     Text(command.takesArgument ? "\(command.command)…" : command.command)
                                         .font(.caption.monospaced().weight(.semibold))
                                     Text(command.label)
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(OperonPalette.textMuted)
+                                        .font(.caption2)
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .tint(command.confirms ? OperonPalette.warning : (command.cliSpecific ? OperonPalette.accent : OperonPalette.info))
+                            .buttonStyle(command.confirms ? .target(OperonPalette.warning) : .target)
                             .accessibilityLabel("\(command.label)（\(command.command)）")
                         }
                     }
@@ -1554,7 +1516,7 @@ struct SessionView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    key("Space", TerminalKeys.space, tint: OperonPalette.accent)
+                    key("Space", TerminalKeys.space)
                         .accessibilityLabel("スペース")
                     key("Esc", TerminalKeys.escape)
                     key("Tab", TerminalKeys.tab)
@@ -1571,7 +1533,9 @@ struct SessionView: View {
                 HStack(spacing: 6) {
                     toggleKey("Ctrl", isOn: $ctrl)
                     key("^C", TerminalKeys.ctrlC, tint: OperonPalette.danger)
+                        .accessibilityLabel("中断（Ctrl+C）")
                     key("⌫", TerminalKeys.backspace, repeats: true)
+                        .accessibilityLabel("後ろを削除（Backspace）")
                     PasteButton(payloadType: String.self) { strings in
                         let text = strings.joined(separator: "\n")
                         DispatchQueue.main.async { paste(text) }
@@ -1579,7 +1543,7 @@ struct SessionView: View {
                     .labelStyle(.iconOnly)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .tint(OperonPalette.bgElevated)
+                    .tint(OperonPalette.control)
                     .accessibilityLabel("クリップボードから貼り付け")
                     toggleKey("Alt", isOn: $alt)
                     key("^O", TerminalKeys.ctrlO)
@@ -1666,8 +1630,7 @@ struct SessionView: View {
         }
         .buttonRepeatBehavior(repeats ? .enabled : .disabled)
         .font(.caption.monospaced().weight(.semibold))
-        .buttonStyle(.bordered)
-        .tint(tint)
+        .buttonStyle(.target(tint))
     }
 
     private func toggleKey(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -1676,19 +1639,21 @@ struct SessionView: View {
             isOn.wrappedValue.toggle()
         }
         .font(.caption.monospaced().weight(.semibold))
-        .buttonStyle(.borderedProminent)
-        .tint(isOn.wrappedValue ? OperonPalette.accent : OperonPalette.bgElevated)
+        .buttonStyle(.target(selected: isOn.wrappedValue))
     }
 
-    private func approval(_ title: String, _ action: ApprovalAction, _ tint: Color) -> some View {
+    private func approval(
+        _ title: String,
+        _ action: ApprovalAction,
+        _ tint: Color = OperonPalette.textMuted
+    ) -> some View {
         Button(title) {
             keyTaps += 1
             follow = true
             manager.sendApproval(action, sessionId: sessionId)
         }
         .font(.caption.weight(.semibold))
-        .buttonStyle(.bordered)
-        .tint(tint)
+        .buttonStyle(.target(tint))
     }
 
     // MARK: Toolbar
@@ -1712,14 +1677,14 @@ struct SessionView: View {
                         HStack(spacing: 5) {
                             Text(session?.name ?? "セッション")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(OperonPalette.text)
+                                .foregroundStyle(OperonPalette.textStrong)
                             if let session {
                                 Circle()
-                                    .fill(OperonPalette.bucketColor(session.bucket))
+                                    .fill(OperonPalette.stateColor(session.state))
                                     .frame(width: 6, height: 6)
                                 Text(session.stateLabel)
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(OperonPalette.bucketColor(session.bucket))
+                                    .foregroundStyle(OperonPalette.stateColor(session.state))
                             }
                         }
                     }
@@ -1731,7 +1696,10 @@ struct SessionView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("セッションを切り替え")
-            .accessibilityValue(breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name ?? "")
+            .accessibilityValue(
+                [breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name, session?.stateLabel]
+                    .compactMap { $0 }
+                    .joined(separator: "、"))
         }
         if composerFocused || (keyboardActive && compactKeyboard) {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1750,7 +1718,7 @@ struct SessionView: View {
                 Button {
                     showingFilesSheet = true
                 } label: {
-                    Label("ファイル一覧", systemImage: "folder")
+                    Label("ファイル", systemImage: "folder")
                 }
                 .disabled(!manager.phase.isOnline)
                 if !manager.permissionMode.allowsChatAndApprove {
@@ -1763,7 +1731,7 @@ struct SessionView: View {
                     Button {
                         copyExpiring(TerminalText.plain(lines))
                     } label: {
-                        Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
+                        Label("出力をコピー（60 秒消去）", systemImage: "doc.on.doc")
                     }
                     .disabled(lines.isEmpty)
                     Toggle(isOn: $wrapLines) {
@@ -1780,6 +1748,7 @@ struct SessionView: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
+            .accessibilityLabel("セッションの操作")
         }
     }
 
@@ -1852,12 +1821,33 @@ private struct SessionTabs: View {
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: tabWidth, minHeight: 44)
-        .foregroundStyle(selected ? OperonPalette.text : OperonPalette.textMuted)
+        .foregroundStyle(selected ? OperonPalette.textStrong : OperonPalette.textMuted)
         .background(selected ? OperonPalette.rowSelected : .clear)
         .overlay(alignment: .bottom) {
             if selected { Rectangle().fill(OperonPalette.accent).frame(height: 2) }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// Who said a message: the person, or the agent named.
+private struct SpeakerLabel: View {
+    let agent: String?
+
+    var body: some View {
+        Group {
+            if let agent {
+                HStack(spacing: 5) {
+                    AgentMark(agent: agent, size: 16)
+                    Text(agentLabel(agent))
+                }
+                .foregroundStyle(OperonPalette.text)
+            } else {
+                Label("あなた", systemImage: "person.fill")
+                    .foregroundStyle(OperonPalette.accent)
+            }
+        }
+        .font(.caption.weight(.bold))
     }
 }
 
@@ -1876,35 +1866,19 @@ struct SessionDetailSheet: View {
                     let detail = manager.sessionDetail?.sessionId == sessionId ? manager.sessionDetail : nil
                     if let preview = detail?.preview {
                         if let user = preview.user, !user.isEmpty {
-                            SelectableInlineText(
-                                text: "User: \(user)",
-                                font: .preferredFont(forTextStyle: .callout),
-                                color: UIColor(OperonPalette.info),
-                                wraps: true,
-                                linkify: false,
-                                onCopy: { copyExpiring($0) }
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            said(by: nil, user)
                         }
                         if let assistant = preview.assistant, !assistant.isEmpty {
-                            SelectableInlineText(
-                                text: "Assistant: \(assistant)",
-                                font: .preferredFont(forTextStyle: .callout),
-                                color: UIColor(OperonPalette.text),
-                                wraps: true,
-                                linkify: false,
-                                onCopy: { copyExpiring($0) }
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            said(by: manager.session(sessionId)?.agent ?? "agent", assistant)
                         }
                     }
                     if let diff = detail?.diffSummary, !diff.isEmpty {
-                        Text("Git diff")
+                        Text("Git の差分")
                             .font(.headline)
                         ScrollView(.horizontal) {
                             SelectableInlineText(
                                 text: diff,
-                                font: .monospacedSystemFont(ofSize: 11, weight: .regular),
+                                font: .monospaced(.caption2),
                                 color: UIColor(OperonPalette.fgTerminal),
                                 wraps: false,
                                 linkify: false,
@@ -1913,9 +1887,9 @@ struct SessionDetailSheet: View {
                         }
                         .padding(8)
                         .background(OperonPalette.bgTerminal)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.control))
                     } else if detail != nil {
-                        Text("作業ツリーに差分はありません。")
+                        Text("未コミットの変更はありません。")
                             .foregroundStyle(OperonPalette.textMuted)
                     } else {
                         ProgressView()
@@ -1933,7 +1907,7 @@ struct SessionDetailSheet: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(OperonPalette.bgElevated, in: Capsule())
+                        .background(OperonPalette.control, in: Capsule())
                         .foregroundStyle(OperonPalette.text)
                         .padding(.top, 12)
                         .allowsHitTesting(false)
@@ -1950,12 +1924,30 @@ struct SessionDetailSheet: View {
                 }
             }
         }
-        .onAppear { manager.selectSession(sessionId) }
+        // Asked again once the Mac is back: a request made while it is away is lost.
+        .task(id: manager.phase.isOnline) {
+            if manager.phase.isOnline { manager.selectSession(sessionId) }
+        }
+    }
+
+    private func said(by agent: String?, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SpeakerLabel(agent: agent)
+            SelectableInlineText(
+                text: text,
+                font: .preferredFont(forTextStyle: .callout),
+                color: UIColor(OperonPalette.text),
+                wraps: true,
+                linkify: false,
+                onCopy: { copyExpiring($0) }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func copyExpiring(_ text: String) {
         OperonClipboard.copyExpiring(text)
-        copiedToast = "コピーしました（60秒後に自動消去）"
+        copiedToast = "コピーしました（60 秒後に自動消去）。"
     }
 }
 
@@ -1993,7 +1985,7 @@ private struct SessionFilesSheet: View {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.title2)
-                            .foregroundStyle(OperonPalette.warning)
+                            .foregroundStyle(OperonPalette.danger)
                         Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(OperonPalette.textMuted)
@@ -2002,8 +1994,7 @@ private struct SessionFilesSheet: View {
                         Button("再試行") {
                             reloadTrigger &+= 1
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(OperonPalette.accent)
+                        .buttonStyle(.prominentTarget)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if files.isEmpty {
@@ -2046,12 +2037,7 @@ private struct SessionFilesSheet: View {
                                     }
                                     Spacer(minLength: 8)
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        Text(kind.displayBadge)
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(OperonPalette.bgElevated, in: Capsule())
-                                            .foregroundStyle(OperonPalette.textMuted)
+                                        RowBadge(title: kind.displayBadge)
                                         if let size = entry.sizeBytes {
                                             Text(TerminalLinks.formatByteCount(size))
                                                 .font(.caption2.monospacedDigit())
@@ -2074,10 +2060,7 @@ private struct SessionFilesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "パスで絞り込み")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         reloadTrigger &+= 1
                     } label: {
@@ -2085,6 +2068,9 @@ private struct SessionFilesSheet: View {
                     }
                     .disabled(isLoading)
                     .accessibilityLabel("再読み込み")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
                 }
             }
         }

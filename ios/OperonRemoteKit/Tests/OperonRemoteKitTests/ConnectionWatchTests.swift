@@ -46,7 +46,7 @@ final class ConnectionWatchTests: XCTestCase {
     }
 
     func testARefusalSaysWhy() {
-        XCTAssertEqual(RelayRefusal.message(status: 503), "Mac がリレーに接続していません")
+        XCTAssertEqual(RelayRefusal.message(status: 503), "Mac がリレーに接続していません。")
         XCTAssertNotNil(RelayRefusal.message(status: 429))
         XCTAssertNil(RelayRefusal.message(status: 101))
     }

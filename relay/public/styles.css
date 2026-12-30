@@ -1,16 +1,31 @@
+/* The dark theme of DESIGN.md, its tokens under the same names. */
 :root {
+  color-scheme: dark;
   --bg-window: #1B1B1B;
   --bg-card: #1E1E1E;
   --bg-terminal: #0A0C10;
   --fg-terminal: #CED4DE;
-  --border: #2C2E33;
-  --text: #ECEFF4;
-  --text-muted: #9BA3B0;
+  --terminal-border: #2D313A;
+  --inset: #0A0A0A;
+  --control: #3C3C3C;
+  --row-selected: #383838;
+  --selection-border: #DCDCDC;
+  --border-subtle: #3C3C3C;
+  --border: #767676;
+  --scrim: #000000DC;
+  --text-strong: #F2F2F2;
+  --text: #CDCDCD;
+  --text-muted: #A0A0A0;
+  --text-faint: #999999;
+  --link: #5AAAFF;
   --accent: #FF9438;
+  --on-accent: #1A1004;
   --success: #37D2A1;
   --info: #78AFFF;
+  --calm: #7EC4B0;
   --warning: #F6BB37;
   --danger: #EE6666;
+  --sand: #B49678;
 }
 
 * {
@@ -30,7 +45,8 @@ html, body {
 .app-shell {
   max-width: 560px;
   margin: 0 auto;
-  padding: 12px 14px 40px;
+  padding: calc(12px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right))
+    calc(26px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -43,7 +59,7 @@ html, body {
   gap: 8px;
   padding: 10px 12px;
   background: var(--bg-card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
 }
 
@@ -51,6 +67,11 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+/* A long host name is cut short instead of pushing into the actions. */
+.brand > div {
   min-width: 0;
 }
 
@@ -65,6 +86,10 @@ html, body {
 .brand-dot[data-state="online"] { background: var(--success); }
 .brand-dot[data-state="connecting"] { background: var(--warning); }
 .brand-dot[data-state="error"] { background: var(--danger); }
+
+.brand-title, h1, h2, .session-card-title {
+  color: var(--text-strong);
+}
 
 .brand-title {
   font-weight: 600;
@@ -87,13 +112,24 @@ html, body {
 }
 
 .mode-badge {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 4px 8px;
   border-radius: 999px;
-  background: rgba(55, 210, 161, 0.14);
-  color: var(--success);
-  border: 1px solid rgba(55, 210, 161, 0.35);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.mode-badge.warning {
+  background: rgba(246, 187, 55, 0.15);
+  color: var(--warning);
+  border-color: rgba(246, 187, 55, 0.45);
+}
+
+.mode-badge.locked {
+  background: rgba(238, 102, 102, 0.1);
+  color: var(--danger);
+  border-color: rgba(238, 102, 102, 0.45);
 }
 
 .stack {
@@ -104,9 +140,9 @@ html, body {
 
 .card {
   background: var(--bg-card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 14px;
+  padding: 12px;
 }
 
 h1, h2 {
@@ -116,7 +152,7 @@ h1, h2 {
 
 .muted {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   margin: 0;
 }
 
@@ -130,13 +166,18 @@ h1, h2 {
 
 input, textarea {
   width: 100%;
-  background: var(--bg-terminal);
+  min-height: 44px;
+  background: var(--inset);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 10px;
+  border-radius: 6px;
+  padding: 8px 10px;
   font: inherit;
   font-size: 14px;
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
 }
 
 input:focus, textarea:focus {
@@ -145,15 +186,23 @@ input:focus, textarea:focus {
 }
 
 button {
+  min-width: 44px;
+  min-height: 44px;
   cursor: pointer;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
   padding: 8px 12px;
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
-  background: #262930;
+  background: var(--control);
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 button:disabled {
@@ -163,51 +212,58 @@ button:disabled {
 
 .btn-primary {
   background: var(--accent);
-  color: #141414;
+  color: var(--on-accent);
   border-color: transparent;
 }
 
-.btn-secondary { background: #262930; }
+.btn-secondary { background: var(--control); }
 .btn-success {
   background: rgba(55, 210, 161, 0.18);
   color: var(--success);
   border-color: rgba(55, 210, 161, 0.4);
 }
+/* Outlined, as every destructive action is on the Mac. */
 .btn-danger {
-  background: rgba(238, 102, 102, 0.18);
+  background: transparent;
   color: var(--danger);
-  border-color: rgba(238, 102, 102, 0.4);
+  border-color: var(--danger);
 }
 .btn-ghost {
   background: transparent;
   color: var(--text-muted);
-  padding: 6px 10px;
+  padding: 4px 10px;
 }
 
+/* Tabs are a line under the open one, on the rule below them. */
 .tab-bar {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 8px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .tab-btn {
-  flex: 1;
-  background: var(--bg-card);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
   color: var(--text-muted);
 }
 
 .tab-btn.active {
-  background: rgba(255, 148, 56, 0.16);
-  color: var(--accent);
-  border-color: rgba(255, 148, 56, 0.45);
+  color: var(--text-strong);
+  border-bottom-color: var(--accent);
 }
 
-.btn-refresh { flex-shrink: 0; }
+.btn-refresh {
+  flex-shrink: 0;
+  margin: 4px 0 4px auto;
+}
 
 .attention-banner, .error-banner {
   padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: 6px;
+  font-size: 12.5px;
   margin: 0;
 }
 
@@ -218,9 +274,17 @@ button:disabled {
 }
 
 .error-banner {
-  background: rgba(238, 102, 102, 0.15);
+  background: rgba(238, 102, 102, 0.1);
   border: 1px solid rgba(238, 102, 102, 0.45);
   color: var(--danger);
+}
+
+/* A refusal stays on screen wherever the reader pressed the button. */
+#command-error {
+  position: sticky;
+  top: calc(8px + env(safe-area-inset-top));
+  z-index: 10;
+  background: linear-gradient(rgba(238, 102, 102, 0.1), rgba(238, 102, 102, 0.1)), var(--bg-card);
 }
 
 .session-list {
@@ -231,9 +295,10 @@ button:disabled {
 
 .session-card {
   width: 100%;
+  font-weight: 400;
   text-align: left;
   background: var(--bg-card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
   padding: 12px;
   display: flex;
@@ -242,8 +307,16 @@ button:disabled {
   gap: 10px;
 }
 
+/* The fill of a selected row, with the line of where the reader is. Muted and
+   coloured words do not read on it. */
 .session-card.selected {
-  border-color: var(--accent);
+  background: var(--row-selected);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.session-card.selected .session-card-meta,
+.session-card.selected .state-pill {
+  color: var(--text);
 }
 
 .session-card-title {
@@ -256,19 +329,58 @@ button:disabled {
   color: var(--text-muted);
 }
 
-.state-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  text-transform: uppercase;
-  flex-shrink: 0;
+.unread-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--accent);
 }
 
-.state-pill[data-state="waiting"] { background: rgba(246, 187, 55, 0.2); color: var(--warning); }
-.state-pill[data-state="working"] { background: rgba(55, 210, 161, 0.18); color: var(--success); }
-.state-pill[data-state="failed"] { background: rgba(238, 102, 102, 0.2); color: var(--danger); }
-.state-pill[data-state="done"] { background: rgba(120, 175, 255, 0.18); color: var(--info); }
+/* Asked under the button it answers for, as on the Mac. */
+.question {
+  padding: 12px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+}
+
+.question-title {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-strong);
+}
+
+.state-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  /* A state this page does not know reads as the Mac's "checking". */
+  background: rgba(153, 153, 153, 0.1);
+  color: var(--text-faint);
+}
+
+.state-pill:is([data-state="waiting"], [data-state="blocked"], [data-state="queued"], [data-state="stopping"]) {
+  background: rgba(246, 187, 55, 0.18);
+  color: var(--warning);
+}
+.state-pill:is([data-state="working"], [data-state="running"]) {
+  background: rgba(55, 210, 161, 0.18);
+  color: var(--success);
+}
+.state-pill:is([data-state="starting"], [data-state="ready"]) {
+  background: rgba(120, 175, 255, 0.18);
+  color: var(--info);
+}
+.state-pill:is([data-state="idle"], [data-state="not-started"], [data-state="at-prompt"]) {
+  background: rgba(126, 196, 176, 0.18);
+  color: var(--calm);
+}
+.state-pill[data-state="failed"] { background: rgba(238, 102, 102, 0.1); color: var(--danger); }
+.state-pill[data-state="lost"] { background: rgba(180, 150, 120, 0.1); color: var(--sand); }
 
 .detail-head {
   display: flex;
@@ -277,12 +389,25 @@ button:disabled {
   gap: 8px;
 }
 
+.detail-head > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* A name or branch with no break point wraps inside its card. */
+.session-card > div,
+.detail-head > div:first-child,
+#term-session-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .preview-box {
   background: rgba(120, 175, 255, 0.08);
   border: 1px solid rgba(120, 175, 255, 0.25);
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 10px;
-  font-size: 13px;
+  font-size: 12.5px;
   white-space: pre-wrap;
   word-break: break-word;
   -webkit-user-select: text;
@@ -293,8 +418,8 @@ button:disabled {
   margin: 0;
   background: var(--bg-terminal);
   color: var(--fg-terminal);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 6px;
   padding: 10px;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 12px;
@@ -312,7 +437,7 @@ button:disabled {
 .quick-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .composer {
@@ -334,7 +459,7 @@ button:disabled {
 .kv-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
 }
 
@@ -342,7 +467,7 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 4px;
 }
 
@@ -358,23 +483,26 @@ button:disabled {
 .detail-head-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
+/* A link inside the terminal's own lines keeps the line's height. */
 .terminal-file-link {
   display: inline;
+  min-width: 0;
+  min-height: 0;
   padding: 0 2px;
   margin: 0;
   border: 0;
-  border-radius: 3px;
-  background: rgba(120, 175, 255, 0.12);
-  color: var(--info);
+  border-radius: 6px;
+  background: rgba(90, 170, 255, 0.12);
+  color: var(--link);
   font: inherit;
   font-weight: 500;
   text-align: left;
   text-decoration: underline;
-  text-decoration-color: rgba(120, 175, 255, 0.55);
+  text-decoration-color: rgba(90, 170, 255, 0.55);
   text-underline-offset: 2px;
   word-break: break-word;
   cursor: pointer;
@@ -387,8 +515,16 @@ button:disabled {
   text-decoration-color: var(--accent);
 }
 
+/* While the Mac is away it is output like the rest, and stays readable. */
+.terminal-file-link:disabled {
+  opacity: 1;
+  background: none;
+  color: inherit;
+  text-decoration: none;
+}
+
 .terminal-url-link {
-  color: var(--success);
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: 2px;
   word-break: break-all;
@@ -398,19 +534,19 @@ button:disabled {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(8, 10, 14, 0.78);
+  background: var(--scrim);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 12px 10px calc(14px + env(safe-area-inset-bottom));
+  padding: 12px 10px calc(12px + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 640px) {
   .modal-backdrop {
     align-items: center;
-    padding: 20px;
+    padding: 18px;
   }
 }
 
@@ -432,7 +568,7 @@ button:disabled {
 .file-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   overflow-y: auto;
   max-height: 55vh;
   padding-right: 2px;
@@ -440,11 +576,12 @@ button:disabled {
 
 .file-row {
   width: 100%;
+  font-weight: 400;
   text-align: left;
-  background: var(--bg-terminal);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 10px;
+  background: var(--inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -452,7 +589,7 @@ button:disabled {
 }
 
 .file-row:hover {
-  border-color: var(--accent);
+  border-color: var(--border);
 }
 
 .file-row-main {
@@ -473,7 +610,7 @@ button:disabled {
 }
 
 .file-row-size {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -481,48 +618,13 @@ button:disabled {
 .file-kind-pill {
   display: inline-flex;
   align-items: center;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: rgba(155, 163, 176, 0.16);
   color: var(--text-muted);
-  border: 1px solid rgba(155, 163, 176, 0.35);
-}
-
-.file-kind-pill[data-kind="html"] {
-  background: rgba(255, 148, 56, 0.16);
-  color: var(--accent);
-  border-color: rgba(255, 148, 56, 0.4);
-}
-.file-kind-pill[data-kind="video"] {
-  background: rgba(238, 102, 102, 0.16);
-  color: var(--danger);
-  border-color: rgba(238, 102, 102, 0.4);
-}
-.file-kind-pill[data-kind="audio"] {
-  background: rgba(246, 187, 55, 0.16);
-  color: var(--warning);
-  border-color: rgba(246, 187, 55, 0.4);
-}
-.file-kind-pill[data-kind="image"] {
-  background: rgba(55, 210, 161, 0.16);
-  color: var(--success);
-  border-color: rgba(55, 210, 161, 0.4);
-}
-.file-kind-pill[data-kind="pdf"] {
-  background: rgba(238, 102, 102, 0.18);
-  color: #FF8A8A;
-  border-color: rgba(238, 102, 102, 0.45);
-}
-.file-kind-pill[data-kind="markdown"],
-.file-kind-pill[data-kind="code"] {
-  background: rgba(120, 175, 255, 0.16);
-  color: var(--info);
-  border-color: rgba(120, 175, 255, 0.4);
+  border: 1px solid var(--border-subtle);
 }
 
 .file-preview-title-wrap {
@@ -545,15 +647,15 @@ button:disabled {
 
 .file-preview-path {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 11.5px;
   word-break: break-all;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .preview-actions-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .btn-compact {
@@ -561,10 +663,17 @@ button:disabled {
   font-size: 12px;
 }
 
+/* The one of several views that is on, as on the Mac. */
+.btn-compact.selected {
+  background: var(--row-selected);
+  border-color: var(--selection-border);
+  color: var(--text-strong);
+}
+
 .progress-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .progress-row {
@@ -576,10 +685,10 @@ button:disabled {
 
 .progress-track {
   width: 100%;
-  height: 6px;
+  height: 8px;
   border-radius: 999px;
   background: var(--bg-terminal);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   overflow: hidden;
 }
 
@@ -602,17 +711,17 @@ button:disabled {
 .preview-iframe {
   width: 100%;
   min-height: 56vh;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
   background: #ffffff;
 }
 
 .preview-video {
   width: 100%;
   max-height: 62vh;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #000000;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
 }
 
 .preview-audio {
@@ -623,8 +732,8 @@ button:disabled {
   max-width: 100%;
   max-height: 65vh;
   object-fit: contain;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
   background: var(--bg-terminal);
   align-self: center;
 }
@@ -633,8 +742,8 @@ button:disabled {
   margin: 0;
   background: var(--bg-terminal);
   color: var(--fg-terminal);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
   padding: 10px;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 12px;
@@ -661,13 +770,25 @@ button:disabled {
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
   background: var(--bg-terminal);
 }
 
 .preview-fallback-link {
   align-self: flex-start;
   text-decoration: none;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A link drawn as a button, which the button rule does not reach. */
+a.preview-fallback-link {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
 }

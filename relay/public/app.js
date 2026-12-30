@@ -10,18 +10,41 @@ import {
   startClientHandshake,
   toBase64Url,
 } from "/crypto.js";
-import { ConnectionWatch, closeEndsPairing } from "/connection-watch.js";
+import { ConnectionWatch, closeEndsPairing, eventEndsPairing } from "/connection-watch.js";
+import { errorText, t, translatePage } from "/i18n.js";
 import {
   FileChunkAssembler,
   actionsForFileKind,
   classifyFileKind,
   fileKindLabel,
   formatBytes,
-  formatRemoteFileError,
   tokenizeTerminalText,
 } from "/terminal-files.js";
 
 const $ = (id) => document.getElementById(id);
+
+// The Mac's grouping and words for a session's state (SessionStatusKind).
+const NEEDS_YOU = new Set(["waiting", "blocked", "failed", "lost"]);
+const STATE_IDS = { idle: "stateIdle", "not-started": "stateNotStarted", "at-prompt": "stateIdle" };
+const stateLabel = (token) => t(NEEDS_YOU.has(token) ? "stateNeedsYou" : STATE_IDS[token] || "stateRunning");
+// Output nobody has read asks for its reader too, whatever the session does now.
+const needsYou = (s) => s.unread || NEEDS_YOU.has(s.state);
+
+const MODE_IDS = { read_only: "modeReadOnly", chat_and_approve: "modeChat", full_control: "modeFull" };
+const modeLabel = (mode) => (MODE_IDS[mode] ? t(MODE_IDS[mode]) : mode);
+
+// The Mac's names for the CLIs (agent_short_label).
+const AGENT_NAMES = { codex: "Codex", claude: "Claude", gemini: "Antigravity", opencode: "OpenCode", grok: "Grok" };
+const AGENT_IDS = { terminal: "terminal", "existing terminal": "recoveredTerminal", custom: "customCli" };
+const agentLabel = (agent) => AGENT_NAMES[agent] || (AGENT_IDS[agent] ? t(AGENT_IDS[agent]) : agent);
+
+// The host keeps the terminal's escape sequences; textContent would show them.
+const plainText = (s) =>
+  s
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b[ -\/]*[0-~]/g, "")
+    .replace(/[\x0e\x0f]/g, "");
 
 const ui = {
   hostTitle: $("host-title"),
@@ -53,9 +76,9 @@ const ui = {
   quickActions: $("quick-actions"),
   promptForm: $("prompt-form"),
   promptInput: $("prompt-input"),
+  commandError: $("command-error"),
   readonlyNote: $("readonly-note"),
   termSessionLabel: $("term-session-label"),
-  btnResizeTerm: $("btn-resize-term"),
   liveTerminal: $("live-terminal"),
   fullControlBar: $("full-control-bar"),
   rawForm: $("raw-form"),
@@ -67,6 +90,9 @@ const ui = {
   btnEnablePush: $("btn-enable-push"),
   btnLogout: $("btn-logout"),
   btnForgetHost: $("btn-forget-host"),
+  forgetQuestion: $("forget-question"),
+  btnForgetCancel: $("btn-forget-cancel"),
+  btnForgetConfirm: $("btn-forget-confirm"),
   settingsStatus: $("settings-status"),
   modalFiles: $("modal-files"),
   filesSessionLabel: $("files-session-label"),
@@ -212,10 +238,20 @@ function showConnected() {
   ui.viewConnected.classList.remove("hidden");
 }
 
+// What asks something of the Mac when it is pressed.
+const ASKS_THE_MAC =
+  "#btn-refresh, #btn-open-files, #control-actions button, #full-control-bar button, .terminal-file-link";
+
+const macIsThere = () => Boolean(state.session) && state.ws?.readyState === WebSocket.OPEN;
+
 function updateModeControls() {
   const mode = state.permissionMode;
-  ui.modeBadge.textContent =
-    mode === "full_control" ? "Full Control" : mode === "chat_and_approve" ? "Chat & Approve" : "Read-only";
+  ui.modeBadge.textContent = modeLabel(mode);
+
+  // While the page connects again nothing pressed here would arrive, so nothing
+  // can be pressed (the iPhone app's rule). What was typed stays in its field.
+  const away = !macIsThere();
+  for (const button of document.querySelectorAll(ASKS_THE_MAC)) button.disabled = away;
 
   const canChat = mode === "chat_and_approve" || mode === "full_control";
   ui.controlActions.classList.toggle("hidden", !canChat);
@@ -228,14 +264,14 @@ function updateModeControls() {
 
 function projectNameById(projectId) {
   const found = state.projects.find((p) => p.id === projectId);
-  return found ? found.name : "Workspace";
+  return found ? found.name : t("workspace");
 }
 
 function renderSessions() {
   ui.sessionList.textContent = "";
-  const waiting = state.sessions.filter((s) => s.state === "waiting");
+  const waiting = state.sessions.filter(needsYou);
   if (waiting.length > 0) {
-    ui.attentionBanner.textContent = `${waiting.length} session(s) waiting for your approval or prompt.`;
+    ui.attentionBanner.textContent = t("needsYouBanner", { n: waiting.length });
     ui.attentionBanner.classList.remove("hidden");
   } else {
     ui.attentionBanner.classList.add("hidden");
@@ -249,7 +285,11 @@ function renderSessions() {
     state.pendingTerminalOutput = null;
     state.lastLiveTerminalText = "";
     ui.liveTerminal.textContent = "";
-    ui.termSessionLabel.textContent = "Select a session from Sessions tab";
+    // Emptied so the next snapshot asks for the newly selected session's detail.
+    ui.detailTail.textContent = "";
+    ui.detailPreview.textContent = "";
+    ui.detailPreview.classList.add("hidden");
+    ui.termSessionLabel.textContent = t("chooseSession");
     if (!ui.panelTerminal.classList.contains("hidden")) {
       void showSessionsTab();
     }
@@ -261,12 +301,16 @@ function renderSessions() {
     state.selectedSessionId = null;
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = "No running agent sessions reported by Operon.";
+    empty.textContent = t("noOpenSessions");
     ui.sessionList.appendChild(empty);
     ui.detailCard.classList.add("hidden");
     return;
   }
 
+  // Before the rows, so that the one picked here is drawn as selected.
+  if (!state.selectedSessionId || !state.sessions.some((s) => s.id === state.selectedSessionId)) {
+    state.selectedSessionId = (waiting[0] || state.sessions[0]).id;
+  }
   for (const s of state.sessions) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -276,38 +320,40 @@ function renderSessions() {
     const title = document.createElement("div");
     title.className = "session-card-title";
     title.textContent = s.name;
+    if (s.unread) {
+      const dot = document.createElement("span");
+      dot.className = "unread-dot";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", t("unread"));
+      title.prepend(dot);
+    }
     const meta = document.createElement("div");
     meta.className = "session-card-meta";
-    const pct = typeof s.context_percent === "number" ? ` · ctx ${s.context_percent}%` : "";
-    meta.textContent = `${projectNameById(s.project_id)} · ${s.agent}${s.branch ? ` (${s.branch})` : ""}${pct}`;
+    const pct = typeof s.context_percent === "number" ? ` · ${t("contextUsed", { n: s.context_percent })}` : "";
+    meta.textContent = `${projectNameById(s.project_id)} · ${agentLabel(s.agent)}${s.branch ? ` (${s.branch})` : ""}${pct}`;
     left.append(title, meta);
 
     const pill = document.createElement("span");
     pill.className = "state-pill";
     pill.dataset.state = s.state;
-    pill.textContent = s.state;
+    pill.textContent = stateLabel(s.state);
 
     btn.append(left, pill);
     btn.addEventListener("click", () => selectSession(s.id));
     ui.sessionList.appendChild(btn);
   }
 
-  if (!state.selectedSessionId || !state.sessions.some((s) => s.id === state.selectedSessionId)) {
-    state.selectedSessionId = (waiting[0] || state.sessions[0]).id;
-  }
   const active = state.sessions.find((s) => s.id === state.selectedSessionId);
   if (active) {
     ui.detailCard.classList.remove("hidden");
     ui.detailName.textContent = active.name;
-    ui.detailMeta.textContent = `${active.agent} · ${active.state}${active.branch ? ` · ${active.branch}` : ""}`;
-    ui.termSessionLabel.textContent = `${active.name} (${active.agent})`;
+    ui.detailMeta.textContent = `${agentLabel(active.agent)} · ${stateLabel(active.state)}${active.branch ? ` · ${active.branch}` : ""}`;
+    ui.termSessionLabel.textContent = `${active.name} (${agentLabel(active.agent)})`;
   }
 }
 
 async function sendEncryptedCommand(cmd) {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.session) {
-    return;
-  }
+  if (!macIsThere()) return;
   const env = await state.session.encryptJson(cmd);
   state.ws.send(JSON.stringify(env));
 }
@@ -344,6 +390,8 @@ function renderLinkifiedTerminal(container, text) {
       btn.dataset.filePath = tok.path;
       if (tok.line) btn.dataset.fileLine = String(tok.line);
       btn.dataset.fileKind = tok.fileKind;
+      // Output held back during a selection can be drawn after the Mac has gone.
+      btn.disabled = !macIsThere();
       btn.addEventListener("click", (e) => {
         if (hasSelectionIn(container)) return;
         e.preventDefault();
@@ -371,6 +419,7 @@ function flushPendingTerminalOutput() {
 }
 
 async function selectSession(sessionId) {
+  hideCommandError();
   if (state.selectedSessionId !== sessionId) {
     closeFilePreviewModal();
     closeFilesModal();
@@ -381,7 +430,7 @@ async function selectSession(sessionId) {
   renderSessions();
   ui.detailPreview.classList.add("hidden");
   ui.detailPreview.textContent = "";
-  ui.detailTail.textContent = "Loading…";
+  ui.detailTail.textContent = t("loading");
   await sendEncryptedCommand({
     type: "get_session_detail",
     request_id: nextReqId(),
@@ -393,11 +442,25 @@ async function selectSession(sessionId) {
   }
 }
 
+function hideCommandError() {
+  ui.commandError.classList.add("hidden");
+  ui.commandError.textContent = "";
+}
+
+function selectTab(tab) {
+  hideCommandError();
+  for (const [button, panel] of [
+    [ui.tabSessions, ui.panelSessions],
+    [ui.tabTerminal, ui.panelTerminal],
+  ]) {
+    button.classList.toggle("active", button === tab);
+    button.setAttribute("aria-selected", String(button === tab));
+    panel.classList.toggle("hidden", button !== tab);
+  }
+}
+
 async function showSessionsTab() {
-  ui.tabSessions.classList.add("active");
-  ui.tabTerminal.classList.remove("active");
-  ui.panelSessions.classList.remove("hidden");
-  ui.panelTerminal.classList.add("hidden");
+  selectTab(ui.tabSessions);
   if (state.subscribedSessionId) {
     const sid = state.subscribedSessionId;
     state.subscribedSessionId = null;
@@ -424,7 +487,7 @@ async function subscribeTerminal(sessionId) {
 async function openFilesModal() {
   if (!state.selectedSessionId) return;
   const active = state.sessions.find((s) => s.id === state.selectedSessionId);
-  ui.filesSessionLabel.textContent = active ? `${active.name} (${active.agent})` : "";
+  ui.filesSessionLabel.textContent = active ? `${active.name} (${agentLabel(active.agent)})` : "";
   ui.filesSearchInput.value = "";
   ui.filesList.textContent = "";
   ui.filesError.classList.add("hidden");
@@ -436,14 +499,14 @@ async function requestSessionFiles(query) {
   if (!state.selectedSessionId) return;
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.session) {
     ui.filesStatus.classList.add("hidden");
-    ui.filesError.textContent = "Not connected to Mac host.";
+    ui.filesError.textContent = t("notConnected");
     ui.filesError.classList.remove("hidden");
     return;
   }
   const reqId = nextReqId();
   state.activeFilesRequestId = reqId;
   ui.filesError.classList.add("hidden");
-  ui.filesStatus.textContent = "Loading workspace files…";
+  ui.filesStatus.textContent = t("loading");
   ui.filesStatus.classList.remove("hidden");
   const trimmed = String(query || "").trim();
   const cmd = {
@@ -459,13 +522,11 @@ function renderSessionFiles(files, truncated) {
   ui.filesList.textContent = "";
   const list = Array.isArray(files) ? files : [];
   if (list.length === 0) {
-    ui.filesStatus.textContent = "No matching files found in session workspace.";
+    ui.filesStatus.textContent = t("noMatchingFiles");
     ui.filesStatus.classList.remove("hidden");
     return;
   }
-  ui.filesStatus.textContent = truncated
-    ? `Showing ${list.length} files (truncated — use search to narrow results).`
-    : `${list.length} file(s)`;
+  ui.filesStatus.textContent = t(truncated ? "filesCut" : "fileCount", { n: list.length });
   ui.filesStatus.classList.remove("hidden");
 
   const frag = document.createDocumentFragment();
@@ -479,7 +540,6 @@ function renderSessionFiles(files, truncated) {
     main.className = "file-row-main";
     const pill = document.createElement("span");
     pill.className = "file-kind-pill";
-    pill.dataset.kind = kind;
     pill.textContent = fileKindLabel(kind);
     const pathEl = document.createElement("span");
     pathEl.className = "file-row-path";
@@ -553,7 +613,10 @@ function renderFileActionMenu(load) {
     btn.type = "button";
     const isActiveMode =
       (act.id === "preview_render" || act.id === "preview_source") && load.mode === act.id;
-    btn.className = isActiveMode ? "btn-primary btn-compact" : "btn-secondary btn-compact";
+    btn.className = isActiveMode ? "btn-secondary btn-compact selected" : "btn-secondary btn-compact";
+    if (act.id === "preview_render" || act.id === "preview_source") {
+      btn.setAttribute("aria-pressed", String(isActiveMode));
+    }
     btn.textContent = act.label;
 
     if ((act.id === "copy_text" || act.id === "download") && !load.loaded && load.loading) {
@@ -582,10 +645,10 @@ function renderFileActionMenu(load) {
         if (load.loaded?.text != null && navigator.clipboard?.writeText) {
           try {
             await navigator.clipboard.writeText(load.loaded.text);
-            ui.filePreviewStatus.textContent = "Copied file contents to clipboard.";
+            ui.filePreviewStatus.textContent = t("contentsCopied");
             ui.filePreviewStatus.classList.remove("hidden");
           } catch {
-            ui.filePreviewError.textContent = "Clipboard write permission denied.";
+            ui.filePreviewError.textContent = t("clipboardDenied");
             ui.filePreviewError.classList.remove("hidden");
           }
         }
@@ -594,10 +657,10 @@ function renderFileActionMenu(load) {
         if (navigator.clipboard?.writeText) {
           try {
             await navigator.clipboard.writeText(textToCopy);
-            ui.filePreviewStatus.textContent = "Copied path to clipboard.";
+            ui.filePreviewStatus.textContent = t("pathCopied");
             ui.filePreviewStatus.classList.remove("hidden");
           } catch {
-            ui.filePreviewError.textContent = "Clipboard write permission denied.";
+            ui.filePreviewError.textContent = t("clipboardDenied");
             ui.filePreviewError.classList.remove("hidden");
           }
         }
@@ -629,7 +692,7 @@ function renderFilePreview(load) {
     }
     const note = document.createElement("p");
     note.className = "muted";
-    note.textContent = "Sandboxed HTML preview (scripts and external requests blocked).";
+    note.textContent = t("htmlPreviewNote");
     const iframe = document.createElement("iframe");
     iframe.className = "preview-iframe";
     iframe.setAttribute("sandbox", "");
@@ -675,14 +738,14 @@ function renderFilePreview(load) {
     fallback.className = "preview-fallback-box";
     const note = document.createElement("p");
     note.className = "muted";
-    note.textContent = "If mobile Safari only shows the first PDF page inline, use Open / Download PDF.";
+    note.textContent = t("pdfNote");
     const link = document.createElement("a");
     link.className = "btn-secondary preview-fallback-link";
     link.href = load.blobUrl;
     link.download = loaded.name || "document.pdf";
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = "Open / Download PDF";
+    link.textContent = t("openPdf");
     fallback.append(note, link);
 
     const iframe = document.createElement("iframe");
@@ -704,11 +767,14 @@ function renderFilePreview(load) {
   box.className = "preview-fallback-box";
   const info = document.createElement("p");
   info.className = "muted";
-  info.textContent = `Binary file (${loaded.mimeType || "application/octet-stream"}, ${formatBytes(loaded.totalBytes)}).`;
+  info.textContent = t("binaryFile", {
+    type: loaded.mimeType || "application/octet-stream",
+    size: formatBytes(loaded.totalBytes),
+  });
   const dlBtn = document.createElement("button");
   dlBtn.type = "button";
   dlBtn.className = "btn-primary preview-fallback-link";
-  dlBtn.textContent = "Download File";
+  dlBtn.textContent = t("download");
   dlBtn.addEventListener("click", () => triggerBlobDownload(load));
   box.append(info, dlBtn);
   ui.filePreviewStage.appendChild(box);
@@ -720,7 +786,7 @@ async function requestNextFileChunk(load, offset) {
     load.loading = false;
     load.activeRequestId = null;
     ui.filePreviewProgressBox.classList.add("hidden");
-    ui.filePreviewError.textContent = "Not connected to Mac host.";
+    ui.filePreviewError.textContent = t("notConnected");
     ui.filePreviewError.classList.remove("hidden");
     renderFileActionMenu(load);
     return;
@@ -750,7 +816,7 @@ async function restartFileChunkLoad(load) {
   ui.filePreviewError.classList.add("hidden");
   ui.filePreviewStatus.classList.add("hidden");
   ui.filePreviewProgressFill.style.width = "0%";
-  ui.filePreviewProgressText.textContent = "Requesting file…";
+  ui.filePreviewProgressText.textContent = t("loading");
   ui.filePreviewProgressBox.classList.remove("hidden");
   renderFileActionMenu(load);
   await requestNextFileChunk(load, 0);
@@ -768,7 +834,6 @@ async function openFileActionModal({ path, line = null, fileKind = null }) {
   const kind = classifyFileKind(path, fileKind);
   const baseName = path.split("/").pop() || path;
   ui.filePreviewKind.textContent = fileKindLabel(kind);
-  ui.filePreviewKind.dataset.kind = kind;
   ui.filePreviewName.textContent = baseName;
   ui.filePreviewPath.textContent = line ? `${path}:${line}` : path;
 
@@ -793,7 +858,7 @@ async function openFileActionModal({ path, line = null, fileKind = null }) {
   ui.filePreviewStatus.classList.add("hidden");
   ui.filePreviewStatus.textContent = "";
   ui.filePreviewProgressFill.style.width = "0%";
-  ui.filePreviewProgressText.textContent = "Requesting file…";
+  ui.filePreviewProgressText.textContent = t("loading");
   ui.filePreviewProgressBox.classList.remove("hidden");
   renderFileActionMenu(load);
   ui.modalFilePreview.classList.remove("hidden");
@@ -812,18 +877,22 @@ async function handleRemoteEvent(ev) {
       ui.hostTitle.textContent = ev.host_name || "Operon";
       state.permissionMode = ev.permission_mode;
       updateModeControls();
-      setStatus("online", "E2EE Connected");
+      setStatus("online", t("connected"));
       showConnected();
       renderSettingsInfo();
+      // The Mac forgets who was reading a terminal when the connection ends.
+      if (state.subscribedSessionId) await subscribeTerminal(state.subscribedSessionId);
       break;
     }
     case "snapshot": {
       state.permissionMode = ev.permission_mode;
       state.projects = ev.projects || [];
-      state.sessions = ev.sessions || [];
+      // A tab closed on the Mac is archived; the Mac no longer shows it either.
+      state.sessions = (ev.sessions || []).filter((s) => !s.archived);
       updateModeControls();
       renderSessions();
-      if (state.selectedSessionId && ui.detailTail.textContent === "") {
+      // A request the lost connection took with it still says it is loading.
+      if (state.selectedSessionId && ["", t("loading")].includes(ui.detailTail.textContent)) {
         await sendEncryptedCommand({
           type: "get_session_detail",
           request_id: nextReqId(),
@@ -836,20 +905,20 @@ async function handleRemoteEvent(ev) {
     case "session_detail": {
       if (ev.session_id !== state.selectedSessionId) break;
       const parts = [];
-      if (ev.preview?.user) parts.push(`User: ${ev.preview.user}`);
-      if (ev.preview?.assistant) parts.push(`Assistant: ${ev.preview.assistant}`);
+      if (ev.preview?.user) parts.push(`${t("user")}: ${plainText(ev.preview.user)}`);
+      if (ev.preview?.assistant) parts.push(`${t("assistant")}: ${plainText(ev.preview.assistant)}`);
       if (parts.length > 0) {
         ui.detailPreview.textContent = parts.join("\n\n");
         ui.detailPreview.classList.remove("hidden");
       } else {
         ui.detailPreview.classList.add("hidden");
       }
-      renderLinkifiedTerminal(ui.detailTail, ev.tail || "(no output yet)");
+      renderLinkifiedTerminal(ui.detailTail, plainText(ev.tail || "") || t("noOutput"));
       break;
     }
     case "terminal_frame": {
       if (ev.session_id === state.selectedSessionId) {
-        const next = ev.output || "";
+        const next = plainText(ev.output || "");
         if (hasSelectionIn(ui.liveTerminal)) {
           state.pendingTerminalOutput = next;
         } else if (next !== state.lastLiveTerminalText || state.pendingTerminalOutput !== null) {
@@ -882,7 +951,6 @@ async function handleRemoteEvent(ev) {
       load.path = load.assembler.path || load.path;
       load.fileKind = load.assembler.fileKind;
       ui.filePreviewKind.textContent = fileKindLabel(load.fileKind);
-      ui.filePreviewKind.dataset.kind = load.fileKind;
       ui.filePreviewName.textContent = load.assembler.name || load.path.split("/").pop() || load.path;
       ui.filePreviewPath.textContent = load.line ? `${load.path}:${load.line}` : load.path;
       if (load.fileKind !== prevKind) {
@@ -891,7 +959,11 @@ async function handleRemoteEvent(ev) {
 
       const pct = Math.round(progress.progressRatio * 100);
       ui.filePreviewProgressFill.style.width = `${pct}%`;
-      ui.filePreviewProgressText.textContent = `Loading ${formatBytes(progress.receivedBytes)} / ${formatBytes(progress.totalBytes)} (${pct}%)`;
+      ui.filePreviewProgressText.textContent = t("loadingProgress", {
+        received: formatBytes(progress.receivedBytes),
+        total: formatBytes(progress.totalBytes),
+        percent: pct,
+      });
 
       if (!progress.done && ev.next_offset !== null && ev.next_offset !== undefined) {
         await requestNextFileChunk(load, ev.next_offset);
@@ -901,7 +973,7 @@ async function handleRemoteEvent(ev) {
         load.loaded = load.assembler.finalize();
         ui.filePreviewProgressBox.classList.add("hidden");
         if (load.loaded.truncated) {
-          ui.filePreviewStatus.textContent = "Note: file preview was truncated by host limits.";
+          ui.filePreviewStatus.textContent = t("previewCut");
           ui.filePreviewStatus.classList.remove("hidden");
         }
         if (
@@ -927,35 +999,33 @@ async function handleRemoteEvent(ev) {
       break;
     }
     case "command_result": {
-      if (!ev.ok) {
+      if (ev.ok) {
+        hideCommandError();
+      } else {
         if (ev.request_id && state.activeFileLoad?.activeRequestId === ev.request_id) {
           const load = state.activeFileLoad;
           load.loading = false;
           load.activeRequestId = null;
           load.pendingDownload = false;
           ui.filePreviewProgressBox.classList.add("hidden");
-          ui.filePreviewError.textContent = formatRemoteFileError(ev.code, ev.message);
+          ui.filePreviewError.textContent = errorText(ev.code, ev.message, "fileFailed");
           ui.filePreviewError.classList.remove("hidden");
           renderFileActionMenu(load);
         } else if (ev.request_id && state.activeFilesRequestId === ev.request_id) {
           state.activeFilesRequestId = null;
           ui.filesStatus.classList.add("hidden");
-          ui.filesError.textContent = formatRemoteFileError(ev.code, ev.message);
+          ui.filesError.textContent = errorText(ev.code, ev.message, "fileFailed");
           ui.filesError.classList.remove("hidden");
         } else {
-          ui.settingsStatus.textContent = ev.message || ev.code || "Command rejected";
+          ui.commandError.textContent = errorText(ev.code, ev.message, "commandRejected");
+          ui.commandError.classList.remove("hidden");
         }
       }
       break;
     }
     case "revoked": {
-      closeFilePreviewModal();
-      closeFilesModal();
-      setStatus("error", `Disconnected (${ev.reason || "revoked"})`);
-      await clearPairedHost();
-      state.host = null;
-      state.session = null;
-      showUnpaired(`Host revoked access (${ev.reason || "revoked"}). Scan a fresh QR code to pair again.`);
+      // Other reasons only close this connection; the relay's close reconnects.
+      if (eventEndsPairing(ev.reason)) await endPairing(t("revoked"));
       break;
     }
     default:
@@ -978,7 +1048,8 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
   }
 
   state.session = null;
-  setStatus("connecting", mode === "pair" ? "Pairing (E2EE)…" : "Connecting (E2EE)…");
+  updateModeControls();
+  setStatus("connecting", t(mode === "pair" ? "pairing" : "connecting"));
 
   const relayOrigin = hostRecord.relayOrigin;
   const wsBase = relayOrigin.startsWith("https://")
@@ -1009,8 +1080,8 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
       });
       state.handshake = hs;
       ws.send(JSON.stringify(hs.hello));
-    } catch (err) {
-      setStatus("error", err.message);
+    } catch {
+      setStatus("error", t("e2eeFailed"));
       ws.close(1008);
     }
   });
@@ -1024,7 +1095,7 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
     }
     try {
       if (msg.type === "relay_error") {
-        setStatus("error", msg.message || msg.code || "Relay error");
+        setStatus("error", t(msg.code === "HOST_OFFLINE" ? "hostOffline" : "relayError"));
         return;
       }
       if (msg.type === "server_hello" && state.handshake && !state.session) {
@@ -1042,8 +1113,8 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
         if (state.ws === ws) state.watch.heardFromMac(Date.now());
         await handleRemoteEvent(ev);
       }
-    } catch (err) {
-      setStatus("error", err.message || "E2EE verification failed");
+    } catch {
+      setStatus("error", t("e2eeFailed"));
       ws.close(1008);
     }
   });
@@ -1066,13 +1137,45 @@ async function watchConnection(verdict) {
   }
 }
 
+/** Drops the pairing, on the Mac's word or the reader's, and shows the pairing view. */
+async function endPairing(message) {
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  const ws = state.ws;
+  // Nulled first, so the socket's close event is not taken for a lost connection.
+  state.ws = null;
+  ws?.close(1000, "unpaired");
+  state.session = null;
+  state.host = null;
+  state.sessions = [];
+  state.subscribedSessionId = null;
+  // Nothing typed or shown for this Mac may reach the next one.
+  state.projects = [];
+  state.permissionMode = "read_only";
+  updateModeControls();
+  hideCommandError();
+  ui.settingsStatus.textContent = "";
+  ui.promptInput.value = "";
+  ui.rawInput.value = "";
+  renderSessions();
+  // The top bar must not go on naming the Mac that was dropped.
+  ui.hostTitle.textContent = "Operon Remote";
+  ui.modeBadge.textContent = "E2EE";
+  await clearPairedHost();
+  ui.modalSettings.classList.add("hidden");
+  setStatus("offline", t("notPaired"));
+  showUnpaired(message);
+}
+
 async function connectionEnded(code, reason) {
   state.ws = null;
   state.session = null;
+  updateModeControls();
   closeFilePreviewModal();
   closeFilesModal();
+  hideCommandError();
   if (closeEndsPairing(code, reason)) {
-    setStatus("error", "Access revoked by Mac");
+    await endPairing(t("revoked"));
     return;
   }
   try {
@@ -1087,7 +1190,7 @@ async function connectionEnded(code, reason) {
   } catch {
     // Ignore offline check failures and fall through to reconnect.
   }
-  setStatus("offline", "Reconnecting…");
+  setStatus("offline", t("reconnecting"));
   if (state.host) {
     state.reconnectTimer = setTimeout(() => {
       if (state.host && !state.destroyed) {
@@ -1132,11 +1235,11 @@ async function beginPairingFromUri(uri, deviceName) {
 function renderSettingsInfo() {
   ui.settingsInfo.textContent = "";
   const rows = [
-    ["Client ID", state.identity?.clientId || "-"],
-    ["Key Allow Hash", state.identity?.allowHash || "-"],
-    ["Host Relay", state.host?.relayOrigin || "Not paired"],
-    ["Channel", state.host?.channelId ? `${state.host.channelId.slice(0, 16)}…` : "-"],
-    ["Permission", state.permissionMode],
+    [t("deviceId"), state.identity?.clientId || "-"],
+    [t("allowHash"), state.identity?.allowHash || "-"],
+    [t("relayUrl"), state.host?.relayOrigin || t("notPaired")],
+    [t("channelId"), state.host?.channelId ? `${state.host.channelId.slice(0, 16)}…` : "-"],
+    [t("permissionMode"), state.host ? modeLabel(state.permissionMode) : "-"],
   ];
   for (const [k, v] of rows) {
     const row = document.createElement("div");
@@ -1152,18 +1255,18 @@ function renderSettingsInfo() {
 
 async function enableWebPush() {
   if (!state.host || !("serviceWorker" in navigator) || !("PushManager" in window)) {
-    ui.settingsStatus.textContent = "Web Push is unavailable in this browser context.";
+    ui.settingsStatus.textContent = t("pushUnavailable");
     return;
   }
   const keyResp = await fetch(`${state.host.relayOrigin}/api/push/vapid-public-key`);
   const { publicKey } = await keyResp.json();
   if (!publicKey) {
-    ui.settingsStatus.textContent = "VAPID keys are not configured on this relay.";
+    ui.settingsStatus.textContent = t("noVapid");
     return;
   }
   const perm = await Notification.requestPermission();
   if (perm !== "granted") {
-    ui.settingsStatus.textContent = "Notification permission denied.";
+    ui.settingsStatus.textContent = t("pushDenied");
     return;
   }
   const reg = await navigator.serviceWorker.ready;
@@ -1181,8 +1284,8 @@ async function enableWebPush() {
     }),
   });
   ui.settingsStatus.textContent = res.ok
-    ? "Zero-payload waiting alerts enabled."
-    : `Failed to register push (${res.status}).`;
+    ? t("pushOn")
+    : t("pushFailed", { status: res.status });
 }
 
 function wireEvents() {
@@ -1191,8 +1294,8 @@ function wireEvents() {
     ui.pairError.classList.add("hidden");
     try {
       await beginPairingFromUri(ui.pairUriInput.value.trim(), ui.deviceNameInput.value.trim());
-    } catch (err) {
-      showUnpaired(err.message || "Invalid pairing URI");
+    } catch {
+      showUnpaired(t("badPairLink"));
     }
   });
 
@@ -1201,10 +1304,7 @@ function wireEvents() {
   });
 
   const openTerminalTab = async () => {
-    ui.tabTerminal.classList.add("active");
-    ui.tabSessions.classList.remove("active");
-    ui.panelTerminal.classList.remove("hidden");
-    ui.panelSessions.classList.add("hidden");
+    selectTab(ui.tabTerminal);
     if (state.selectedSessionId) {
       await subscribeTerminal(state.selectedSessionId);
     }
@@ -1245,7 +1345,7 @@ function wireEvents() {
       state.activeFileLoad.activeRequestId = null;
       state.activeFileLoad.pendingDownload = false;
       ui.filePreviewProgressBox.classList.add("hidden");
-      ui.filePreviewStatus.textContent = "Download cancelled.";
+      ui.filePreviewStatus.textContent = t("loadCancelled");
       ui.filePreviewStatus.classList.remove("hidden");
       renderFileActionMenu(state.activeFileLoad);
     }
@@ -1313,19 +1413,9 @@ function wireEvents() {
     ui.rawInput.value = "";
   });
 
-  ui.btnResizeTerm.addEventListener("click", async () => {
-    if (!state.selectedSessionId) return;
-    await sendEncryptedCommand({
-      type: "resize_terminal",
-      request_id: nextReqId(),
-      session_id: state.selectedSessionId,
-      cols: 80,
-      rows: 24,
-    });
-  });
-
   ui.btnSettings.addEventListener("click", () => {
     renderSettingsInfo();
+    ui.forgetQuestion.classList.add("hidden");
     ui.modalSettings.classList.toggle("hidden");
   });
   ui.btnCloseSettings.addEventListener("click", () => {
@@ -1360,21 +1450,23 @@ function wireEvents() {
       location.reload();
     });
   }
-  ui.btnForgetHost.addEventListener("click", async () => {
-    closeFilePreviewModal();
-    closeFilesModal();
-    await clearPairedHost();
-    state.host = null;
-    if (state.ws) state.ws.close(1000, "forgotten");
-    ui.modalSettings.classList.add("hidden");
-    showUnpaired("");
-    setStatus("offline", "Not paired");
+  ui.btnForgetHost.addEventListener("click", () => {
+    ui.forgetQuestion.classList.remove("hidden");
+    ui.btnForgetCancel.focus();
+  });
+  ui.btnForgetCancel.addEventListener("click", () => {
+    ui.forgetQuestion.classList.add("hidden");
+    ui.btnForgetHost.focus();
+  });
+  ui.btnForgetConfirm.addEventListener("click", () => {
+    void endPairing("");
   });
 
   document.addEventListener("selectionchange", flushPendingTerminalOutput);
 }
 
 async function boot() {
+  translatePage(document, navigator.languages);
   const fragmentUri = stripPairFragmentIfPresent();
   wireEvents();
   setInterval(() => {
@@ -1419,8 +1511,8 @@ async function boot() {
     try {
       await beginPairingFromUri(fragmentUri, ui.deviceNameInput.value.trim());
       return;
-    } catch (err) {
-      showUnpaired(err.message || "Could not pair from link");
+    } catch {
+      showUnpaired(t("badPairLink"));
       return;
     }
   }
@@ -1440,6 +1532,6 @@ async function boot() {
   }
 }
 
-boot().catch((err) => {
-  showUnpaired(err?.message || "Failed to initialize Operon Remote");
+boot().catch(() => {
+  showUnpaired(t("startFailed"));
 });

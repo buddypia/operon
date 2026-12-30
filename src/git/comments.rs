@@ -187,6 +187,9 @@ pub(crate) struct DiffAnnotations {
     /// it. A note is as tall as what it holds, which is only known once drawn.
     /// Keyed by file first, so a frame looks a path up without copying it.
     pub(crate) note_heights: HashMap<String, HashMap<(Uuid, usize), f32>>,
+    /// The project whose notes are all about to be cleared, while the footer
+    /// asks whether to (change 430).
+    pub(crate) confirm_clear: Option<Uuid>,
 }
 
 impl DiffAnnotations {
