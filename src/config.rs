@@ -657,7 +657,7 @@ pub(crate) const STATUSLINE_MARKER_PREFIX: &str = "claude-statusline-";
 pub(crate) const STATUSLINE_MARKER_SUFFIX: &str = ".installed";
 /// The longest run of characters after a dot that will still be read as a file
 /// extension. Past this it is a sentence, not a name.
-pub(crate) const TERMINAL_PATH_MAX_EXTENSION: usize = 12;
+pub(crate) const TERMINAL_PATH_MAX_EXTENSION: usize = 24;
 /// How many unresolved paths one frame may hand to the prober. The rows on
 /// screen are the only ones asked about, so this is a ceiling on a number that
 /// is already small.
