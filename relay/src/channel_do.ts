@@ -10,6 +10,8 @@ export interface Env {
   SITE_AUTH_PASSWORD_HASH?: string;
   SITE_AUTH_SESSION_SECRET?: string;
   SITE_AUTH_LOCKED?: string;
+  /** Local development only: serve without owner authentication when no SITE_AUTH_* secrets exist. */
+  SITE_AUTH_ALLOW_OPEN?: string;
   SITE_AUTH_SESSION_TTL_SEC?: string;
 }
 

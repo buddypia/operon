@@ -11,8 +11,11 @@ const REMOTE_SETTINGS_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RemotePermissionMode {
-    ReadOnly,
+    /// The default: a lost or stolen phone that is still paired can read, but
+    /// cannot type into an agent or approve anything until the person raises
+    /// the mode at this Mac. Settings that already name a mode keep it.
     #[default]
+    ReadOnly,
     ChatAndApprove,
     FullControl,
 }

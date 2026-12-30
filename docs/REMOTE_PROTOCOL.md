@@ -302,9 +302,9 @@ All host (`src/tests.rs::remote_350_e2ee_cross_language_test_vectors`), WebCrypt
 
 ## 8. Optional Owner Authentication Gate (`v1`)
 
-To protect personal self-hosted deployments from public access to the PWA or relay routes while preserving OSS zero-config defaults (`mode: "open"` when no `SITE_AUTH_*` secrets exist):
+To protect personal self-hosted deployments from public access to the PWA or relay routes. Without `SITE_AUTH_*` secrets the relay fails closed; `SITE_AUTH_ALLOW_OPEN=true` restores `mode: "open"` for local development only:
 
-- **Lock / Misconfiguration fail-closed**: `SITE_AUTH_LOCKED=true` or invalid/partial `SITE_AUTH_*` returns `503` on all UI/API routes (but `GET /api/auth/status` and `/styles.css`) and `403` on `/ws/host/*`.
+- **Lock / Misconfiguration fail-closed**: `SITE_AUTH_LOCKED=true` or missing/invalid/partial `SITE_AUTH_*` returns `503` on all UI/API routes (but `GET /api/auth/status` and `/styles.css`) and `403` on `/ws/host/*`.
 - **Owner Login Gate (`SITE_AUTH_PASSWORD_HASH` + `SITE_AUTH_SESSION_SECRET`)**:
   - Password verification uses PBKDF2-SHA256 (exactly `100,000` iterations) with a random salt of at least 16 bytes and constant-time digest check.
   - Durable Object `__auth_gate__` tracks per-IP (max 5 failures / 15m) and global (max 20 failures / 15m) rate limits, which lock for 15m and return `429` + `Retry-After`.

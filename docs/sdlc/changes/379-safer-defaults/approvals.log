@@ -1,0 +1,4 @@
+2026-12-21T12:56:00Z person intent intent.md 67fb9e1249d63779 approve user 2026-12-21: 「승인해」 — asked to approve after the four approval lines (intent, spec, plan, store) were shown to them with these digests
+2026-12-21T12:56:00Z person spec spec.md bb2ec4693edd7d19 approve user 2026-12-21: 「승인해」 — the same answer
+2026-12-21T12:56:00Z person plan plan.md b0d2e897638b6129 approve user 2026-12-21: 「승인해」 — the same answer
+2026-12-21T12:56:00Z person store plan.md b0d2e897638b6129 approve user 2026-12-21: 「승인해」 — the same answer, for the paused store surface (default off, the new remote_added_projects field)

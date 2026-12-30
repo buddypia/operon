@@ -1,3 +1,4 @@
+use crate::remote::agent_view::redact_remote_secrets;
 use crate::*;
 
 #[cfg(test)]
@@ -556,6 +557,15 @@ pub(crate) fn build_compact_handoff_bundle(
     archive_path: &Path,
     note: &str,
 ) -> (String, usize) {
+    // The bundle is read by another vendor's CLI, so what looks like a secret
+    // is masked before anything is chosen or cut: masking after a cut could
+    // miss a token the cut split, and could push the bundle past its budget.
+    let redacted = turns
+        .iter()
+        .map(|(role, text)| (*role, redact_remote_secrets(text)))
+        .collect::<Vec<_>>();
+    let turns = redacted.as_slice();
+    let note = redact_remote_secrets(note);
     let mut filtered_turns = turns
         .iter()
         .filter_map(|(role, text)| {
@@ -579,7 +589,7 @@ pub(crate) fn build_compact_handoff_bundle(
         .or_else(|| turns.first().map(|(_, text)| text.as_str()))
         .unwrap_or("Continue the previous CLI session.");
     let task = shorten_for_handoff(
-        original_task_from_session_goal(task_raw).trim(),
+        redact_remote_secrets(&original_task_from_session_goal(task_raw)).trim(),
         HANDOFF_BUNDLE_TURN_MAX_CHARS,
     );
     let task = if task.is_empty() {
