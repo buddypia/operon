@@ -49594,6 +49594,38 @@ fn resume_sanitizes_truncated_trailing_transcript_line() {
 }
 
 #[test]
+/// Change 436: a transcript cut inside a character is a truncated line too. It
+/// read as holding no conversation, and the session would have started over.
+/// Bytes that are no text at all are still not repaired.
+fn resume_repairs_a_transcript_cut_inside_a_character() {
+    let root = temporary_directory("resume-cut-436");
+    let transcript = root.join("cut.jsonl");
+    let whole = "{\"type\":\"user\",\"message\":\"こんにちは\"}\n";
+    let mut content = format!("{whole}{{\"type\":\"agent\",\"message\":\"返事").into_bytes();
+    content.pop();
+    fs::write(&transcript, &content).unwrap();
+    assert!(matches!(
+        check_transcript_resume_readiness(&transcript),
+        TranscriptResumeReadiness::Sanitized { .. }
+    ));
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), whole);
+    assert_eq!(
+        fs::read(transcript.with_extension("jsonl.bak")).unwrap(),
+        content
+    );
+
+    let mut broken = whole.as_bytes().to_vec();
+    broken.extend(b"\xff\xff{}\n");
+    fs::write(&transcript, &broken).unwrap();
+    assert_eq!(
+        check_transcript_resume_readiness(&transcript),
+        TranscriptResumeReadiness::EmptyOrMissing
+    );
+    assert_eq!(fs::read(&transcript).unwrap(), broken);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn prompt_timeline_records_turns_and_sets_scroll_target() {
     let mut app = OperonApp::new();
     let session_id = Uuid::new_v4();
@@ -85836,16 +85868,17 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
         relaunch_270_find(app, fixture.alive).status,
         SessionStatus::Active
     );
+    // Its conversation was never written, so its CLI starts on a new one
+    // (change 436).
     assert_eq!(
         relaunch_270_find(app, fixture.no_transcript).status,
-        SessionStatus::Lost
+        SessionStatus::Starting
     );
     for id in [
         fixture.claude_without_id,
         fixture.exited,
         fixture.lost_before,
         fixture.alive,
-        fixture.no_transcript,
     ] {
         assert!(!app
             .background_tasks
@@ -85913,6 +85946,7 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
         fixture.resumable,
         fixture.crashed,
         fixture.quit_cleanly,
+        fixture.no_transcript,
     ] {
         wait_for_background_task(
             &mut fixture.app,
@@ -85934,9 +85968,10 @@ pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
     fixture.app.store.projects[0].path = fixture.root.join("gone");
     fixture.app.store.notifications_enabled = true;
     // The clean exit is announced as finished, which is right and is not what
-    // this asks; only the crash about to be undone must stay quiet.
+    // this asks; only the crash about to be undone must stay quiet. A session
+    // started on a new conversation has a toast of its own (change 436).
     let mut states = relaunch_270_first_look(&fixture);
-    states.retain(|(id, _)| *id != fixture.quit_cleanly);
+    states.retain(|(id, _)| ![fixture.quit_cleanly, fixture.no_transcript].contains(id));
     fixture
         .app
         .apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
@@ -86018,6 +86053,11 @@ pub(crate) fn resuming_a_session_with_no_transcript_starts_it_fresh_once() {
     let mut session = relaunch_270_session(project.id, "codex", SessionStatus::Lost, None);
     session.native_session_id = Some(Uuid::new_v4().to_string());
     session.worktree_path = Some(root.join("gone"));
+    // A resume that would only be refused again (change 436).
+    session.agent_command = format!(
+        "codex resume {}",
+        session.native_session_id.as_deref().unwrap()
+    );
     let id = session.id;
     let mut store = Store::default();
     store.projects.push(project);
@@ -86030,6 +86070,7 @@ pub(crate) fn resuming_a_session_with_no_transcript_starts_it_fresh_once() {
     let mut app = OperonApp::from_state(root.join("store-v2.json"), store, tools, None);
     app.start_session(id);
     assert_eq!(app.store.sessions.len(), 1);
+    assert_eq!(app.store.sessions[0].agent_command, "codex");
     assert!(app
         .background_tasks
         .contains(&BackgroundKey::SessionStart(id)));
@@ -92080,7 +92121,8 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
     assert_eq!(fixture.app.notice, None);
 
     // 3. Multiple sessions killed in one poll (`terminal` + `crashed`) show the
-    //    count toast, while `no_transcript` does not count or loop.
+    //    count toast; `no_transcript` starts on a new conversation and says so
+    //    (change 436).
     fixture.app.apply_session_poll(
         vec![
             (
@@ -92095,13 +92137,6 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
                 TmuxObservation {
                     state: TmuxState::Dead,
                     exit_status: Some(1),
-                },
-            ),
-            (
-                fixture.no_transcript,
-                TmuxObservation {
-                    state: TmuxState::Gone,
-                    exit_status: None,
                 },
             ),
         ],
@@ -92119,11 +92154,27 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
             .as_str()
         )
     );
+    fixture.app.apply_session_poll(
+        vec![(
+            fixture.no_transcript,
+            TmuxObservation {
+                state: TmuxState::Gone,
+                exit_status: None,
+            },
+        )],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        fixture.app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: s")
+    );
     assert_eq!(
         relaunch_270_find(&fixture.app, fixture.no_transcript).status,
-        SessionStatus::Lost
+        SessionStatus::Starting
     );
-    for id in [fixture.terminal, fixture.crashed] {
+    for id in [fixture.terminal, fixture.crashed, fixture.no_transcript] {
         wait_for_background_task(
             &mut fixture.app,
             &BackgroundKey::SessionStart(id),
@@ -99986,10 +100037,6 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                             || (cfg.kind == Pane303CaseKind::ResumableMissingAcct
                                 && !state.agent_is_terminal)
                             || (cfg.kind == Pane303CaseKind::HasDep && !state.agent_is_terminal)
-                            // Change 305: an unresumable CLI settles where it
-                            // is, with nothing to persist.
-                            || (cfg.kind == Pane303CaseKind::Unresumable
-                                && !state.agent_is_terminal)
                             || cfg.kind == Pane303CaseKind::SetupSession
                     } else {
                         true
@@ -100053,6 +100100,21 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                     "missing-account resumable CLI wiped into terminal or launched".into()
                 });
             }
+            // Change 436: an open CLI tab with no conversation is not left on
+            // the word that its terminal ended.
+            if cfg.kind == Pane303CaseKind::Unresumable
+                && cfg.has_tab
+                && !state.cancel_pending
+                && !state.cooldown
+                && !launch_inflight_before
+                && matches!(ev, Pane303ModelEvent::PollGone { persist_ok: true })
+                && (state.status == Pane303Status::Active || state.lost_on_load)
+                && after_status != Pane303Status::Starting
+            {
+                violation.get_or_insert_with(|| {
+                    "open CLI tab with no conversation stayed on an ended terminal".into()
+                });
+            }
             // Change 305: a CLI tab is never turned into a plain terminal.
             if !state.agent_is_terminal && after.agent == "terminal" {
                 violation.get_or_insert_with(|| "CLI session converted to terminal".into());
@@ -100068,7 +100130,7 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                 wait_for_background_task(
                     &mut app,
                     &BackgroundKey::SessionStart(id),
-                    Duration::from_secs(5),
+                    Duration::from_secs(30),
                 );
             }
             let after_is_terminal = relaunch_270_find(&app, id).agent == "terminal";
@@ -100097,8 +100159,10 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
     );
     fs::remove_dir_all(&root).ok();
     // 305 before change 305: the five states of an unresumable CLI turned
-    // into a terminal are no longer reachable.
-    assert_eq!(coverage.states, 300, "unexpected state space: {coverage:?}");
+    // into a terminal are no longer reachable. 300 before change 436: a poll
+    // that finds the pane gone now marks it so, and the states of a session
+    // stopped on a pane nobody knew was missing are gone with it.
+    assert_eq!(coverage.states, 221, "unexpected state space: {coverage:?}");
 }
 
 fn project_id_of(store: &Store) -> Uuid {
@@ -100692,10 +100756,10 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
 
 #[test]
 /// Change 305: an open CLI tab whose conversation cannot be resumed keeps its
-/// CLI — kind, saved conversation, mark and state dot — and stays stopped with
-/// 「再試行」 instead of being reopened as a plain shell. Only a tab with no
-/// CLI behind it falls back to a shell. 303 turned every such Claude tab into
-/// a terminal at a relaunch, for good.
+/// CLI — kind, saved conversation, mark and state dot — instead of being
+/// reopened as a plain shell. Only a tab with no CLI behind it falls back to a
+/// shell. 303 turned every such Claude tab into a terminal at a relaunch, for
+/// good. Since change 436 the CLI starts again rather than staying stopped.
 pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
     let root = temporary_directory("cli-305-keeps-kind");
     let data_file = root.join("store.json");
@@ -100772,17 +100836,17 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
 
     let typed = relaunch_270_find(&app, typed_id);
     assert_eq!(typed.agent, "claude");
-    assert_eq!(typed.status, SessionStatus::Lost);
+    assert_eq!(typed.status, SessionStatus::Starting);
     let unwritten = relaunch_270_find(&app, unwritten_id);
     assert_eq!(unwritten.agent, "codex");
-    assert_eq!(unwritten.status, SessionStatus::Failed);
+    assert_eq!(unwritten.status, SessionStatus::Starting);
     assert_eq!(
         unwritten.native_session_id.as_deref(),
         Some(saved_id.as_str())
     );
     assert!(unwritten.native_session_path.is_some());
     for id in [typed_id, unwritten_id] {
-        assert!(!app
+        assert!(app
             .background_tasks
             .contains(&BackgroundKey::SessionStart(id)));
     }
@@ -100795,13 +100859,15 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
     assert_eq!(relaunch_270_find(&app, custom_id).agent, "terminal");
     assert_eq!(
         app.notice.as_deref(),
-        Some("会話を復元できなかったため、ターミナルとして開き直しました: custom-tab")
+        Some("再開できる会話がなかったため、2 件を新しい会話で開き直しました。")
     );
-    wait_for_background_task(
-        &mut app,
-        &BackgroundKey::SessionStart(custom_id),
-        Duration::from_secs(15),
-    );
+    for id in [typed_id, unwritten_id, custom_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(15),
+        );
+    }
     end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
 }
@@ -147166,4 +147232,306 @@ fn remote_429_ios_mobile_ux_wiring() {
             "missing `{expected}` in SelectableTextViews.swift"
         );
     }
+}
+
+fn relaunch_436_observation(state: TmuxState, exit_status: Option<i32>) -> TmuxObservation {
+    TmuxObservation { state, exit_status }
+}
+
+/// An app as it starts after macOS itself went down: `sessions` stored as they
+/// were running, the ids in `open` still tabs of the saved workspace, and no
+/// conversation to be found for any of them.
+fn relaunch_436_app(root: &Path, sessions: Vec<Session>, open: &[Uuid]) -> OperonApp {
+    let data_file = root.join("store-v2.json");
+    let project = Project {
+        id: sessions[0].project_id,
+        path: root.join("workspace"),
+        name: "p".to_owned(),
+        added_at: now(),
+    };
+    fs::create_dir_all(&project.path).unwrap();
+    let mut tabs = WorkspaceTabs::default();
+    for id in open {
+        tabs.open(WorkspaceTab::Session(*id));
+    }
+    save_workspace_layout(
+        &data_file,
+        &WorkspaceLayout {
+            project: Some(project.id),
+            workspaces: vec![tabs.to_saved(project.id, open.first().copied())],
+            placed: sessions.iter().map(|session| session.id).collect(),
+        },
+    )
+    .unwrap();
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.extend(sessions);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        codex: true,
+        antigravity: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(data_file, store, tools, None);
+    app.cli_recovery_roots = Some(CliRecoveryRoots::default());
+    app
+}
+
+fn relaunch_436_poll(app: &mut OperonApp, states: Vec<(Uuid, TmuxObservation)>) {
+    app.apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
+}
+
+#[test]
+/// Change 436: after macOS was forced down, an open CLI tab whose conversation
+/// was never written — a CLI just opened, or typed into a terminal — came back
+/// as 「このセッションのターミナルは終了しているため…」 and stayed that way.
+/// Its CLI starts again in the same tab on a new conversation, with the options
+/// it had and without sending its first request a second time.
+pub(crate) fn relaunch_436_a_cli_tab_with_no_conversation_comes_back_live() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary_directory("relaunch-436-live");
+    let project = Uuid::new_v4();
+    // Not a CLI of this machine: a stand-in that records what it was given.
+    let cli = root.join("claude");
+    let given = root.join("claude.args");
+    fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\necho \"$*\" > '{}'\nexec /bin/cat\n",
+            given.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut launched = relaunch_270_session(project, "claude", SessionStatus::Active, None);
+    let conversation = Uuid::new_v4().to_string();
+    launched.name = "launched".into();
+    launched.goal = "first-request-436".into();
+    launched.agent_command = format!("{} --session-id {conversation}", cli.display());
+    launched.native_session_id = Some(conversation.clone());
+    let mut typed = relaunch_270_session(
+        project,
+        "codex",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    typed.agent_command.clear();
+    let (launched_id, typed_id) = (launched.id, typed.id);
+
+    let mut app = relaunch_436_app(&root, vec![launched, typed], &[launched_id, typed_id]);
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+    relaunch_436_poll(&mut app, vec![(launched_id, gone), (typed_id, gone)]);
+
+    for (id, agent) in [(launched_id, "claude"), (typed_id, "codex")] {
+        let session = relaunch_270_find(&app, id);
+        assert_eq!(session.agent, agent, "CLI の種類が失われました");
+        assert_eq!(session.status, SessionStatus::Starting, "{agent}");
+        assert!(
+            !app.terminal_capture_missing.contains(&id),
+            "{agent} のタブが終了したターミナルのままです"
+        );
+    }
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、2 件を新しい会話で開き直しました。")
+    );
+    for id in [launched_id, typed_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+    let session = relaunch_270_find(&app, launched_id);
+    assert_eq!(session.status, SessionStatus::Active, "{:?}", app.notice);
+    assert_eq!(
+        session.goal, "first-request-436",
+        "依頼の記録が失われました"
+    );
+    // Claude refuses an ID that already has a file, even an empty one.
+    let new_conversation = session.native_session_id.clone().unwrap();
+    assert_ne!(new_conversation, conversation, "同じ会話 ID で起動しました");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while fs::read_to_string(&given).unwrap_or_default().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::read_to_string(&given).unwrap().trim(),
+        format!("--session-id {new_conversation}"),
+        "最初の依頼がもう一度送られました"
+    );
+    end_app_sessions(&app);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: what is left as it was. A dead pane still shows what its CLI
+/// said last; a closed tab has nowhere to come back to; a session others wait
+/// on must not look finished later; a CLI that is not installed cannot start.
+pub(crate) fn relaunch_436_only_an_open_tab_with_nothing_to_show_starts_over() {
+    let root = temporary_directory("relaunch-436-left");
+    let project = Uuid::new_v4();
+    let make = |agent: &str| relaunch_270_session(project, agent, SessionStatus::Active, None);
+    let (failed, killed, closed, awaited, absent) = (
+        make("claude"),
+        make("claude"),
+        make("claude"),
+        make("codex"),
+        make("grok"),
+    );
+    let mut waiting = make("codex");
+    waiting.status = SessionStatus::Queued;
+    waiting.depends_on = vec![awaited.id];
+    let ids = [failed.id, killed.id, closed.id, awaited.id, absent.id];
+    let open = [failed.id, killed.id, awaited.id, absent.id];
+    let mut app = relaunch_436_app(
+        &root,
+        vec![failed, killed, closed, awaited, absent, waiting],
+        &open,
+    );
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+    relaunch_436_poll(
+        &mut app,
+        vec![
+            (ids[0], relaunch_436_observation(TmuxState::Dead, Some(1))),
+            (ids[1], relaunch_436_observation(TmuxState::Dead, None)),
+            (ids[2], gone),
+            (ids[3], gone),
+            (ids[4], gone),
+        ],
+    );
+    for (id, why) in ids.into_iter().zip([
+        "失敗した CLI の画面",
+        "強制終了された CLI の画面",
+        "閉じたタブ",
+        "ほかのセッションが待つもの",
+        "入っていない CLI",
+    ]) {
+        assert!(
+            !app.background_tasks
+                .contains(&BackgroundKey::SessionStart(id)),
+            "{why} が起動し直されました"
+        );
+        assert!(
+            matches!(
+                relaunch_270_find(&app, id).status,
+                SessionStatus::Lost | SessionStatus::Failed
+            ),
+            "{why}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: a terminal taken away while Operon runs, and one ended because
+/// its CLI hung, come back the same way, under the pause that bounds a crash
+/// loop (change 326).
+pub(crate) fn relaunch_436_a_terminal_lost_midrun_starts_over_within_its_pause() {
+    let root = temporary_directory("relaunch-436-midrun");
+    let project = Uuid::new_v4();
+    let mut lost = relaunch_270_session(project, "claude", SessionStatus::Active, None);
+    lost.name = "lost-tab".into();
+    let mut hung = relaunch_270_session(project, "codex", SessionStatus::Active, None);
+    hung.name = "hung-tab".into();
+    let (lost_id, hung_id) = (lost.id, hung.id);
+    let mut app = relaunch_436_app(&root, vec![lost, hung], &[lost_id, hung_id]);
+    app.relaunch_candidates.clear();
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+
+    relaunch_436_poll(&mut app, vec![(lost_id, gone)]);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: lost-tab")
+    );
+    app.restore_hung_sessions(vec![(hung_id, "hung-tab".into())], Instant::now());
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: hung-tab")
+    );
+    for id in [lost_id, hung_id] {
+        assert_eq!(relaunch_270_find(&app, id).status, SessionStatus::Starting);
+    }
+    for id in [lost_id, hung_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+
+    // Gone again at once: it waits for its pause instead of starting over.
+    relaunch_270_find_mut(&mut app, lost_id).status = SessionStatus::Active;
+    relaunch_436_poll(&mut app, vec![(lost_id, gone)]);
+    assert_eq!(relaunch_270_find(&app, lost_id).status, SessionStatus::Lost);
+    assert!(app.scheduled_auto_restore.contains_key(&lost_id));
+    app.run_scheduled_auto_restores(Instant::now() + AUTO_RESTORE_COOLDOWN);
+    assert_eq!(
+        relaunch_270_find(&app, lost_id).status,
+        SessionStatus::Starting,
+        "間を置いたあとも起動し直されませんでした"
+    );
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::SessionStart(lost_id),
+        Duration::from_secs(30),
+    );
+    end_app_sessions(&app);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: a new conversation takes the launch options along and leaves
+/// the conversation behind, and a CLI typed into a terminal runs by its own
+/// name, which for Antigravity is not its kind.
+pub(crate) fn relaunch_436_a_new_conversation_keeps_the_launch_options() {
+    let id = "0b9d3c1e-8a52-4d39-9a30-3a4a5b6c7d8e";
+    let new = Uuid::new_v4();
+    for (agent, command, fresh, allocated) in [
+        (
+            "claude",
+            format!("claude --dangerously-skip-permissions --model opus --resume {id}"),
+            format!("claude --dangerously-skip-permissions --model opus --session-id {new}"),
+            Some(new.to_string()),
+        ),
+        (
+            "codex",
+            format!("codex resume --dangerously-bypass-approvals-and-sandbox {id}"),
+            "codex --dangerously-bypass-approvals-and-sandbox".to_owned(),
+            None,
+        ),
+        (
+            "gemini",
+            format!("agy --dangerously-skip-permissions --conversation {id}"),
+            "agy --dangerously-skip-permissions".to_owned(),
+            None,
+        ),
+        // An ID that has a file, even an empty one, is refused by Claude.
+        (
+            "claude",
+            format!("claude --model opus --session-id {id}"),
+            format!("claude --model opus --session-id {new}"),
+            Some(new.to_string()),
+        ),
+        ("codex", String::new(), String::new(), None),
+    ] {
+        assert_eq!(
+            fresh_launch_command(agent, &command, new),
+            (fresh, allocated),
+            "{command}"
+        );
+    }
+    let mut typed = relaunch_270_session(
+        Uuid::new_v4(),
+        "gemini",
+        SessionStatus::Lost,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    typed.agent_command.clear();
+    assert_eq!(
+        stored_launch_command(&typed, Path::new("/")).unwrap(),
+        "agy"
+    );
 }

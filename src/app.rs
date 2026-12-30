@@ -4316,6 +4316,9 @@ impl OperonApp {
             }) else {
                 continue;
             };
+            if observation.state == TmuxState::Gone {
+                self.record_terminal_capture_missing(id);
+            }
             if self.exited_tabs_on_load.contains(&id) {
                 if self.store.sessions[idx].status != SessionStatus::Exited
                     || !self.session_has_a_tab(id)
@@ -6890,6 +6893,17 @@ impl OperonApp {
         session_id: Uuid,
         focus: LaunchFocus,
     ) -> RelaunchAttempt {
+        self.launch_session_record_with(session_id, focus, LaunchRequest::Send)
+    }
+
+    /// `launch_session_record_attempt`, told what to do with the session's
+    /// request. The record keeps it either way.
+    pub(crate) fn launch_session_record_with(
+        &mut self,
+        session_id: Uuid,
+        focus: LaunchFocus,
+        request: LaunchRequest,
+    ) -> RelaunchAttempt {
         if self.session_launch_running(session_id) {
             return RelaunchAttempt::LaunchRefused;
         }
@@ -6960,6 +6974,9 @@ impl OperonApp {
                 stored.launched_at = previous_launched_at;
             }
             return RelaunchAttempt::PersistFailed;
+        }
+        if request == LaunchRequest::Withhold {
+            session.goal.clear();
         }
         self.terminal_capture_missing.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);

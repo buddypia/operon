@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
 
 ### Fixed
+- After macOS is forced to restart, a CLI tab with no conversation to resume opens again on a new conversation instead of staying on 「このセッションのターミナルは終了しているため、表示できる出力はありません。」 (change 436). It keeps its launch options, and your first request is not sent again. A conversation whose last line was cut in the middle of a character can be resumed as well.
 - **iPhone and iPad** — With line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
 - Switching to a session's tab puts the keyboard in its terminal, so you can type straight away (change 412). This covers a click on the tab, ⇧⌘] / ⇧⌘[, ⌃Tab, closing or reopening a tab, and opening a session from Home, the history or the command palette. Until now the terminal had to be clicked first.
 - Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
