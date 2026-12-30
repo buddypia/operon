@@ -376,9 +376,10 @@ terminal (fold it with its arrow or ⌥⌘B, reopen with **Show side panel** or
 and **Changes** show the session's own folder: for a session in a worktree, that
 worktree's files and uncommitted changes, re-read every 2 seconds while
 **Changes** is on screen, and every 10 seconds for the count on its tab otherwise.
-**Conversation** lists the requests you have sent by turn: the one still open carries
-the session's state, finished ones read **Done**, and clicking one jumps the terminal to
-it. The session list stays on the left. Each tab has a grip (⠿): drag it to the left,
+**Conversation** lists by turn the requests you have sent and the AI's last reply to
+each (the requests alone for OpenCode and Grok Build): the turn still open carries the
+session's state, finished ones read **Done**, and clicking a request or a reply jumps the
+terminal to it. The session list stays on the left. Each tab has a grip (⠿): drag it to the left,
 right, top, or bottom edge of the workspace to dock that panel there on its own, or
 right-click the tab to choose an edge; the **Change panel placement** button moves the
 tabs on one edge together. Releasing in the middle or on the panel's own edge, or

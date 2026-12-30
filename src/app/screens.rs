@@ -8703,6 +8703,7 @@ impl OperonApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = SPACE_SM;
+                let mut chosen = None;
                 for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
                     let is_selected = active_turn == Some(turn.turn);
@@ -8780,6 +8781,10 @@ impl OperonApp {
                                 )
                                 .truncate(),
                             );
+                            let reply = turn.reply.as_deref().map(reply_excerpt);
+                            reply
+                                .filter(|reply| !reply.is_empty())
+                                .map(|reply| prompt_reply_row(ui, palette, reply, is_selected))
                         });
 
                     let card_interact = ui.interact(
@@ -8791,9 +8796,31 @@ impl OperonApp {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if card_interact.clicked() {
-                        self.show_prompt_turn(session_id, index);
-                        ui.ctx().request_repaint();
+                        chosen = Some((index, false));
                     }
+                    // After the card, so that a click on the reply is the reply's.
+                    if let Some((row, behind)) = card_response.inner {
+                        let id = ui.make_persistent_id(("turn-reply", session_id, turn.turn));
+                        let reply = ui.interact(row, id, egui::Sense::click());
+                        if reply.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            let radius = egui::CornerRadius::same(RADIUS_CONTROL);
+                            let hover =
+                                egui::Shape::rect_filled(row, radius, palette.control_hovered);
+                            ui.painter().set(behind, hover);
+                        }
+                        if reply.clicked() {
+                            chosen = Some((index, true));
+                        }
+                    }
+                }
+                if let Some((index, is_reply)) = chosen {
+                    if is_reply {
+                        self.show_prompt_reply(session_id, index);
+                    } else {
+                        self.show_prompt_turn(session_id, index);
+                    }
+                    ui.ctx().request_repaint();
                 }
             });
     }
@@ -8812,6 +8839,39 @@ fn turn_is_open(kind: SessionStatusKind, completed: bool) -> bool {
         | SessionStatusKind::Checking => !completed,
         _ => true,
     }
+}
+
+/// The agent's reply in a card of the 会話 panel: where it is, and the shape
+/// behind it to fill while the pointer is over it.
+fn prompt_reply_row(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    reply: String,
+    is_selected: bool,
+) -> (egui::Rect, egui::layers::ShapeIdx) {
+    let name_ink = if is_selected {
+        palette.selected_secondary_ink()
+    } else {
+        palette.text_muted
+    };
+    ui.add_space(SPACE_XS);
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let row = egui::Frame::default()
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new("AI").size(11.5).color(name_ink));
+            let mut job = egui::text::LayoutJob::simple(
+                reply,
+                egui::FontId::proportional(12.0),
+                palette.text,
+                ui.available_width(),
+            );
+            job.wrap.max_rows = 3;
+            ui.add(egui::Label::new(job));
+        });
+    (row.response.rect, behind)
 }
 
 /// The terminal line where a prompt turn's text shows, the one closest to

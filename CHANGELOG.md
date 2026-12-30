@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster drawing of the terminal, syntax highlighting, Markdown, diffs and the knowledge map (change 415).
 
 ### Fixed
+- **Mac**: the Conversation panel lists what you asked and, under each request, the agent's last reply, instead of every tool result (change 438). A click on either goes to it in the terminal, and sessions with a very long transcript are listed too.
+- **Mac**: in the terminal, files such as `.gitignore`, `Makefile` or `bin/mytool` can be clicked like any other, and a file that no app opens is shown in Finder (change 439).
 - **iPhone and iPad**: with line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
 - **iPhone and iPad**: a phone can start an agent whose permission-skipping options you already agreed to on the Mac with 「理解したうえで起動する」, and the + menu starts it without asking again (change 437). Until now only the options pinned with 「この設定を毎回使う」 counted, and those are for one agent. A different mode, switch or argument is still asked about on the Mac.
 - A git command that Operon stops, because it took too long or wrote too much, no longer leaves a lock file such as `index.lock` in your repository, where it made every later git command fail with “File exists” (change 435). Operon's status checks also stop taking that lock, and its commits and merges no longer wait for git's automatic maintenance.

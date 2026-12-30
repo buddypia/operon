@@ -82,14 +82,18 @@ pub(crate) struct TerminalSearch {
     pub(crate) scroll_to: Option<usize>,
 }
 
-/// How much of a prompt a `PromptTurn` keeps.
+/// How much of a prompt, and of the reply to it, a `PromptTurn` keeps.
 pub(crate) const PROMPT_TURN_CHARS: usize = 300;
+/// How many turns of a session are kept, the newest ones.
+pub(crate) const PROMPT_TURNS_KEPT: usize = 500;
 
 /// One user prompt turn recorded for session navigation.
 #[derive(Debug, Clone)]
 pub(crate) struct PromptTurn {
     pub(crate) turn: usize,
     pub(crate) prompt: String,
+    /// The start of the last message the agent wrote to it, as Markdown.
+    pub(crate) reply: Option<String>,
     pub(crate) timestamp: Instant,
     pub(crate) line: usize,
     pub(crate) completed: bool,
@@ -408,7 +412,8 @@ pub(crate) enum BackgroundResult {
         transcript_path: Option<PathBuf>,
         transcript_len: Option<u64>,
         transcript_modified: Option<std::time::SystemTime>,
-        prompts: Option<Vec<String>>,
+        spoken: SpokenTranscript,
+        has_news: bool,
     },
     WorktreeCreated {
         project_id: Uuid,
@@ -2834,13 +2839,15 @@ impl OperonApp {
                     transcript_path,
                     transcript_len,
                     transcript_modified,
-                    prompts,
+                    spoken,
+                    has_news,
                 } => self.finish_prompt_turns_hydrated(
                     session_id,
                     transcript_path,
                     transcript_len,
                     transcript_modified,
-                    prompts,
+                    spoken,
+                    has_news,
                 ),
                 BackgroundResult::AgentInputSent {
                     session_id,

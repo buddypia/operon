@@ -1,0 +1,18 @@
+# Change 438. 会話パネルを依頼と AI の返答だけにし、どちらもタップで移動できるようにする
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "approved"
+  features: "terminal-pane history-handoff"
+  remaining: "filed"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
