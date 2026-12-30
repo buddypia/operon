@@ -148013,3 +148013,258 @@ pub(crate) fn relaunch_436_a_new_conversation_keeps_the_launch_options() {
         "agy"
     );
 }
+
+#[test]
+fn terminal_439_detects_well_known_dotfiles_extensionless_and_unknown_paths() {
+    let paths_of = |line: &str| -> Vec<(String, Option<usize>)> {
+        terminal_targets(line)
+            .into_iter()
+            .filter_map(|target| match target.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect()
+    };
+
+    let positive_cases = [
+        (".gitignore", ".gitignore", None),
+        ("dir/.gitignore", "dir/.gitignore", None),
+        ("./.gitignore", "./.gitignore", None),
+        (".gitignore:5", ".gitignore", Some(5)),
+        ("Modified .gitignore.", ".gitignore", None),
+        ("Read(.gitignore)", ".gitignore", None),
+        ("Edit(\".env:3\")", ".env", Some(3)),
+        (".dockerignore", ".dockerignore", None),
+        (".editorconfig", ".editorconfig", None),
+        (".clang-format", ".clang-format", None),
+        (".tool-versions", ".tool-versions", None),
+        ("Makefile", "Makefile", None),
+        ("Makefile:10", "Makefile", Some(10)),
+        ("Dockerfile", "Dockerfile", None),
+        ("LICENSE", "LICENSE", None),
+        ("CODEOWNERS", "CODEOWNERS", None),
+        ("Read(Makefile)", "Makefile", None),
+        (".mycustom", ".mycustom", None),
+        ("dir/.weirdrc", "dir/.weirdrc", None),
+        ("scripts/mytool", "scripts/mytool", None),
+        ("/tmp/my_output", "/tmp/my_output", None),
+        ("~/notes", "~/notes", None),
+        ("bin/python3.12", "bin/python3.12", None),
+        ("foo.custom_ext", "foo.custom_ext", None),
+        ("file.my-format", "file.my-format", None),
+        ("data.reallylongextension", "data.reallylongextension", None),
+    ];
+    for (input, expected_path, expected_line) in positive_cases {
+        let got = paths_of(input);
+        assert_eq!(
+            got,
+            vec![(expected_path.to_owned(), expected_line)],
+            "expected path for {input:?}"
+        );
+    }
+
+    let rejected_cases = [
+        ".",
+        "..",
+        "...",
+        ".0",
+        ".unwrap()",
+        ".map(|x| x)",
+        "1.2.3",
+        "v1.2.3",
+        "2026/12/30",
+        "3/10",
+        "xhttp://nope",
+        "src/",
+        "warning",
+        "Finished",
+        "license",
+        "notice",
+    ];
+    for input in rejected_cases {
+        assert!(
+            paths_of(input).is_empty(),
+            "expected no path for {input:?}, got {:?}",
+            paths_of(input)
+        );
+    }
+
+    assert_eq!(
+        paths_of("foo(Read(src/main.rs)) bar"),
+        vec![("src/main.rs".to_owned(), None)]
+    );
+}
+
+#[test]
+fn terminal_439_classifies_well_known_files_as_code_and_unknown_as_other() {
+    use TerminalPathAction as A;
+
+    let code_cases = [
+        ".gitignore",
+        ".dockerignore",
+        ".env",
+        ".editorconfig",
+        ".eslintrc",
+        ".prettierrc",
+        ".zshrc",
+        ".clang-format",
+        "Makefile",
+        "Dockerfile",
+        "LICENSE",
+        "CODEOWNERS",
+        "src/style.scss",
+        "go.mod",
+    ];
+    for path in code_cases {
+        assert_eq!(
+            terminal_file_kind(Path::new(path)),
+            TerminalFileKind::CodeOrText,
+            "expected CodeOrText for {path}"
+        );
+        let actions = terminal_path_actions_for(Path::new(path), true);
+        assert_eq!(
+            actions,
+            vec![
+                A::OpenInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+            "unexpected in-project actions for {path}"
+        );
+    }
+
+    let other_cases = [
+        ".mycustom",
+        "scripts/mytool",
+        "data.custom_ext",
+        "archive.zip",
+    ];
+    for path in other_cases {
+        assert_eq!(
+            terminal_file_kind(Path::new(path)),
+            TerminalFileKind::Other,
+            "expected Other for {path}"
+        );
+        let actions = terminal_path_actions_for(Path::new(path), true);
+        assert_eq!(
+            actions,
+            vec![A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+            "unexpected actions for {path}"
+        );
+    }
+}
+
+#[test]
+fn terminal_439_resolves_and_opens_dotfile_and_unknown_file_end_to_end() {
+    let (root, project_path, mut app, project, session_id) =
+        terminal_293_fixture("t439-dotfiles-e2e");
+    fs::write(project_path.join(".gitignore"), "target/\n").unwrap();
+    fs::write(project_path.join("Makefile"), "all:\n\t@true\n").unwrap();
+    fs::write(project_path.join(".mycustom"), "opaque\n").unwrap();
+    fs::create_dir_all(project_path.join("scripts")).unwrap();
+    fs::write(project_path.join("scripts/mytool"), "#!/bin/sh\n").unwrap();
+
+    app.file_cache
+        .insert(project.id, list_files(&project_path, FILE_TREE_LIMIT));
+    for candidate in [".gitignore", "Makefile", ".mycustom", "scripts/mytool"] {
+        app.unresolved_paths.push(candidate.to_owned());
+    }
+    app.resolve_terminal_paths();
+
+    for candidate in [".gitignore", "Makefile", ".mycustom", "scripts/mytool"] {
+        assert_eq!(
+            app.resolved_paths.get(candidate).cloned().flatten(),
+            Some(project_path.join(candidate).canonicalize().unwrap()),
+            "expected {candidate} to resolve"
+        );
+    }
+
+    // Cmd-click opens well-known dotfile in Operon's editor.
+    app.open_terminal_target(TerminalTargetKind::Path {
+        path: ".gitignore".into(),
+        line: None,
+    });
+    assert_eq!(
+        app.active_document.as_ref().map(|d| d.path.clone()),
+        Some(PathBuf::from(".gitignore"))
+    );
+
+    // Plain/secondary click opens the action menu for dotfiles and unknown files alike.
+    for candidate in [".gitignore", ".mycustom", "scripts/mytool"] {
+        app.clear_terminal_path_menu();
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Path {
+                path: candidate.into(),
+                line: None,
+            },
+            Some(egui::pos2(120.0, 160.0)),
+        );
+        assert_eq!(
+            app.terminal_path_menu,
+            Some((
+                session_id,
+                project_path.join(candidate).canonicalize().unwrap()
+            )),
+            "expected path menu for {candidate}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn terminal_439_open_path_falls_back_to_finder_when_default_app_fails() {
+    let root = temporary_directory("t439-finder-fallback");
+    let existing = root.join(".mycustom");
+    fs::write(&existing, "data\n").unwrap();
+    let missing = root.join("does-not-exist.mycustom");
+
+    // 1. Default app succeeds: Finder is not called.
+    let mut finder_called = false;
+    let ok = open_path_with_finder_fallback(
+        &existing,
+        |_| Ok(()),
+        |_| {
+            finder_called = true;
+            Ok(())
+        },
+    );
+    assert!(ok.is_ok());
+    assert!(
+        !finder_called,
+        "Finder must not be called when default app succeeds"
+    );
+
+    // 2. Default app fails and file exists: falls back to Finder.
+    let mut revealed = None;
+    let fallback_ok = open_path_with_finder_fallback(
+        &existing,
+        |_| Err(anyhow!("no application knows how to open")),
+        |path| {
+            revealed = Some(path.to_path_buf());
+            Ok(())
+        },
+    );
+    assert!(fallback_ok.is_ok());
+    assert_eq!(revealed, Some(existing.clone()));
+
+    // 3. Default app fails and file is missing: error propagates and Finder is not called.
+    let mut missing_finder_called = false;
+    let missing_err = open_path_with_finder_fallback(
+        &missing,
+        |_| Err(anyhow!("file missing")),
+        |_| {
+            missing_finder_called = true;
+            Ok(())
+        },
+    );
+    assert!(missing_err.is_err());
+    assert!(
+        !missing_finder_called,
+        "Finder must not be called when file does not exist"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}

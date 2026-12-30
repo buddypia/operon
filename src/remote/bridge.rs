@@ -2950,6 +2950,14 @@ pub(crate) fn is_sensitive_remote_path(path: &Path) -> bool {
 }
 
 fn classify_remote_file(path: &Path) -> (&'static str, &'static str, bool) {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if is_well_known_text_filename(&name) {
+        return ("code", "text/plain; charset=utf-8", true);
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -2992,7 +3000,9 @@ fn classify_remote_file(path: &Path) -> (&'static str, &'static str, bool) {
         "tsv" => ("code", "text/tab-separated-values; charset=utf-8", true),
         "txt" | "log" | "env" | "gitignore" | "lock" | "diff" | "patch" | "graphql" | "proto"
         | "prisma" | "rtf" => ("code", "text/plain; charset=utf-8", true),
-        _ if editor_language(path) != EditorLanguage::Plain => {
+        _ if editor_language(path) != EditorLanguage::Plain
+            || terminal_file_kind(path) == TerminalFileKind::CodeOrText =>
+        {
             ("code", "text/plain; charset=utf-8", true)
         }
         _ => ("other", "application/octet-stream", false),

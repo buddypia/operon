@@ -116,14 +116,42 @@ pub(crate) fn editor_language(path: &Path) -> EditorLanguage {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    if matches!(name.as_str(), "dockerfile" | "containerfile") {
+    if matches!(name.as_str(), "dockerfile" | "containerfile")
+        || name.starts_with("dockerfile.")
+        || name.starts_with("containerfile.")
+    {
         return EditorLanguage::Dockerfile;
     }
-    if matches!(name.as_str(), "makefile" | "gnumakefile") {
+    if matches!(name.as_str(), "makefile" | "gnumakefile" | "justfile") {
         return EditorLanguage::Makefile;
     }
-    if name == ".env" || name.starts_with(".env.") {
+    if name == ".env"
+        || name.starts_with(".env.")
+        || matches!(
+            name.as_str(),
+            ".envrc"
+                | ".bashrc"
+                | ".bash_profile"
+                | ".bash_logout"
+                | ".zshrc"
+                | ".zshenv"
+                | ".zprofile"
+                | ".profile"
+        )
+    {
         return EditorLanguage::Shell;
+    }
+    if matches!(
+        name.as_str(),
+        "gemfile" | "rakefile" | "podfile" | "fastfile" | "brewfile" | "vagrantfile"
+    ) {
+        return EditorLanguage::Ruby;
+    }
+    if matches!(
+        name.as_str(),
+        ".editorconfig" | ".gitconfig" | ".npmrc" | ".yarnrc"
+    ) {
+        return EditorLanguage::Ini;
     }
     match extension.as_str() {
         "md" | "markdown" | "mdx" => EditorLanguage::Markdown,
@@ -235,6 +263,120 @@ pub(crate) enum TerminalFileKind {
     Other,
 }
 
+/// Whether a lowercase file basename is a well-known dotfile or extensionless
+/// text/config file that can be opened as code or plain text in Operon.
+pub(crate) fn is_well_known_text_filename(name_lower: &str) -> bool {
+    if name_lower.starts_with('.') && name_lower.ends_with("ignore") {
+        return true;
+    }
+    if name_lower.starts_with(".env.")
+        || name_lower.starts_with(".eslintrc.")
+        || name_lower.starts_with(".prettierrc.")
+        || name_lower.starts_with(".babelrc.")
+        || name_lower.starts_with("dockerfile.")
+        || name_lower.starts_with("containerfile.")
+    {
+        return true;
+    }
+    matches!(
+        name_lower,
+        ".env"
+            | ".envrc"
+            | ".editorconfig"
+            | ".gitattributes"
+            | ".gitmodules"
+            | ".gitconfig"
+            | ".gitkeep"
+            | ".keep"
+            | ".mailmap"
+            | ".npmrc"
+            | ".yarnrc"
+            | ".nvmrc"
+            | ".eslintrc"
+            | ".prettierrc"
+            | ".babelrc"
+            | ".stylelintrc"
+            | ".commitlintrc"
+            | ".lintstagedrc"
+            | ".browserslistrc"
+            | ".htaccess"
+            | ".htpasswd"
+            | ".bashrc"
+            | ".bash_profile"
+            | ".bash_logout"
+            | ".zshrc"
+            | ".zshenv"
+            | ".zprofile"
+            | ".profile"
+            | ".vimrc"
+            | ".gvimrc"
+            | ".inputrc"
+            | ".screenrc"
+            | ".wgetrc"
+            | ".curlrc"
+            | ".netrc"
+            | ".pypirc"
+            | ".gemrc"
+            | ".irbrc"
+            | ".pryrc"
+            | ".clang-format"
+            | ".clang-tidy"
+            | ".flake8"
+            | ".pylintrc"
+            | ".tool-versions"
+            | ".node-version"
+            | ".python-version"
+            | ".ruby-version"
+            | ".rust-version"
+            | ".java-version"
+            | ".swift-version"
+            | ".go-version"
+            | ".terraform-version"
+            | ".direnvrc"
+            | ".watchmanconfig"
+            | ".flowconfig"
+            | ".luacheckrc"
+            | ".markdownlintrc"
+            | "makefile"
+            | "gnumakefile"
+            | "dockerfile"
+            | "containerfile"
+            | "justfile"
+            | "rakefile"
+            | "gemfile"
+            | "podfile"
+            | "fastfile"
+            | "brewfile"
+            | "procfile"
+            | "vagrantfile"
+            | "jenkinsfile"
+            | "caddyfile"
+            | "taskfile"
+            | "tiltfile"
+            | "earthfile"
+            | "license"
+            | "licence"
+            | "copying"
+            | "notice"
+            | "authors"
+            | "contributors"
+            | "readme"
+            | "changelog"
+            | "changes"
+            | "history"
+            | "news"
+            | "install"
+            | "todo"
+            | "codeowners"
+            | "owners"
+            | "security"
+            | "version"
+            | "gradlew"
+            | "mvnw"
+            | "configure"
+    )
+}
+
 /// Classify a terminal file path by its extension (or filename) for action menus.
 pub(crate) fn terminal_file_kind(path: &Path) -> TerminalFileKind {
     let name = path
@@ -242,7 +384,7 @@ pub(crate) fn terminal_file_kind(path: &Path) -> TerminalFileKind {
         .and_then(|name| name.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    if name == ".gitignore" {
+    if is_well_known_text_filename(&name) {
         return TerminalFileKind::CodeOrText;
     }
     let extension = path
@@ -260,7 +402,14 @@ pub(crate) fn terminal_file_kind(path: &Path) -> TerminalFileKind {
         | "rtf" => TerminalFileKind::PdfOrDocument,
         "md" | "markdown" | "mdx" => TerminalFileKind::Markdown,
         "txt" | "log" | "csv" | "tsv" | "env" | "gitignore" | "lock" | "diff" | "patch"
-        | "graphql" | "proto" | "prisma" => TerminalFileKind::CodeOrText,
+        | "graphql" | "proto" | "prisma" | "ignore" | "gql" | "scss" | "sass" | "less"
+        | "svelte" | "astro" | "tf" | "tfvars" | "hcl" | "nix" | "zig" | "ex" | "exs" | "erl"
+        | "hrl" | "hs" | "ml" | "mli" | "clj" | "cljs" | "edn" | "scala" | "groovy" | "gradle"
+        | "dart" | "r" | "jl" | "pl" | "pm" | "fish" | "ps1" | "bat" | "cmd" | "cmake" | "mk"
+        | "tex" | "rst" | "adoc" | "org" | "jsonc" | "json5" | "jsonl" | "ndjson" | "plist"
+        | "entitlements" | "xcconfig" | "podspec" | "mod" | "sum" | "work" | "csproj" | "sln"
+        | "fs" | "vb" | "wgsl" | "glsl" | "hlsl" | "metal" | "sol" | "editorconfig"
+        | "gitattributes" | "dockerignore" | "npmrc" => TerminalFileKind::CodeOrText,
         _ if editor_language(path) != EditorLanguage::Plain => TerminalFileKind::CodeOrText,
         _ => TerminalFileKind::Other,
     }
