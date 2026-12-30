@@ -6975,9 +6975,7 @@ impl OperonApp {
             }
             return RelaunchAttempt::PersistFailed;
         }
-        if request == LaunchRequest::Withhold {
-            session.goal.clear();
-        }
+        let session = request.given(session);
         self.terminal_capture_missing.remove(&session_id);
         self.lost_tabs_on_load.remove(&session_id);
         self.exited_tabs_on_load.remove(&session_id);

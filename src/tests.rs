@@ -147797,6 +147797,11 @@ pub(crate) fn relaunch_436_a_cli_tab_with_no_conversation_comes_back_live() {
         app.notice.as_deref(),
         Some("再開できる会話がなかったため、2 件を新しい会話で開き直しました。")
     );
+    // From here on the CLI really starts, which takes tmux.
+    if !tool_available("tmux") {
+        fs::remove_dir_all(&root).ok();
+        return;
+    }
     for id in [launched_id, typed_id] {
         wait_for_background_task(
             &mut app,
@@ -147944,7 +147949,7 @@ pub(crate) fn relaunch_436_a_terminal_lost_midrun_starts_over_within_its_pause()
 
 #[test]
 /// Change 436: a new conversation takes the launch options along and leaves
-/// the conversation behind, and a CLI typed into a terminal runs by its own
+/// the conversation and its first request behind, and a CLI typed into a terminal runs by its own
 /// name, which for Antigravity is not its kind.
 pub(crate) fn relaunch_436_a_new_conversation_keeps_the_launch_options() {
     let id = "0b9d3c1e-8a52-4d39-9a30-3a4a5b6c7d8e";
@@ -147981,6 +147986,19 @@ pub(crate) fn relaunch_436_a_new_conversation_keeps_the_launch_options() {
             fresh_launch_command(agent, &command, new),
             (fresh, allocated),
             "{command}"
+        );
+    }
+    let mut asked = relaunch_270_session(Uuid::new_v4(), "claude", SessionStatus::Lost, None);
+    asked.goal = "first-request-436".into();
+    for (request, sent) in [
+        (LaunchRequest::Send, true),
+        (LaunchRequest::Withhold, false),
+    ] {
+        let given = request.given(asked.clone());
+        assert_eq!(
+            agent_shell_command("claude", &given.goal).contains("first-request-436"),
+            sent,
+            "{request:?}"
         );
     }
     let mut typed = relaunch_270_session(

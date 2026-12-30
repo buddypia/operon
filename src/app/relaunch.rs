@@ -165,6 +165,16 @@ pub(crate) enum LaunchRequest {
     Withhold,
 }
 
+impl LaunchRequest {
+    /// The session as its launch is given it. The stored record is not this copy.
+    pub(crate) fn given(self, mut session: Session) -> Session {
+        if self == Self::Withhold {
+            session.goal.clear();
+        }
+        session
+    }
+}
+
 /// What `prepare_native_resume` found: a conversation to reopen, or an ID
 /// whose transcript was never written.
 #[derive(Debug, Clone, PartialEq, Eq)]

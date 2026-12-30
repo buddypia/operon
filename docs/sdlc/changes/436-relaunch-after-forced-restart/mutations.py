@@ -26,10 +26,11 @@ MUTATIONS = {
         LIVE,
     ),
     "the-first-request-is-sent-again": (
-        ROOT / "src/app.rs",
-        "        if request == LaunchRequest::Withhold {",
+        RELAUNCH,
+        "        if self == Self::Withhold {",
         "        if false {",
-        LIVE,
+        # LIVE sees the launch itself, but only where there is tmux, which CI lacks.
+        OPTIONS,
     ),
     "the-toast-says-the-conversation-was-resumed": (
         RELAUNCH,
