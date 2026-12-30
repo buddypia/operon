@@ -129436,6 +129436,116 @@ fn workspace_agent_launch_with_model_overrides_and_validates() {
     fs::remove_dir_all(&temp).ok();
 }
 
+/// Change 437: 「理解したうえで起動する」 ticked on the Mac also covers the
+/// same combination started from the + menu or a paired phone, whichever CLI
+/// the pin is for. Any other combination is still asked about.
+#[test]
+fn consent_437_a_remembered_tick_covers_the_plus_menu_and_the_phone() {
+    use crate::launch_menu::PaneAgentLaunch;
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let temp = temporary_directory("consent-437");
+        let project_path = temp.join("proj");
+        fs::create_dir_all(&project_path).unwrap();
+        let project_id = Uuid::new_v4();
+        let mut store = Store::default();
+        store.projects.push(Project {
+            id: project_id,
+            name: "Proj".into(),
+            path: project_path,
+            added_at: 0,
+        });
+        let mut app =
+            OperonApp::from_state(temp.join("store.json"), store, ToolStatus::default(), None);
+        session_273_every_cli(&mut app);
+        let remember =
+            |app: &mut OperonApp, agent: &str, mode: &str, flags: &[&str], args: &str| {
+                app.recent_agent_settings.agents.insert(
+                    agent.into(),
+                    AgentLaunchSettings {
+                        mode: mode.into(),
+                        flags: flag_ids(flags),
+                        extra_args: args.into(),
+                        ..Default::default()
+                    },
+                );
+            };
+        let plus_asks = |app: &mut OperonApp, agent: &str| {
+            app.tools.tmux = true;
+            matches!(
+                app.workspace_agent_launch(LaunchPlace::Project(project_id), agent),
+                Ok(PaneAgentLaunch::Confirm { .. })
+            )
+        };
+        let phone_answer = |app: &mut OperonApp, agent: &str| {
+            // No tmux: a launch past the consent stops there, not in a real CLI.
+            app.tools.tmux = false;
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+                project_id,
+                agent: agent.to_owned(),
+                model: None,
+            })
+            .unwrap_err()
+        };
+        let needs_the_mac = "この起動オプションは Mac 側での確認が必要です。";
+
+        // The pin is for another CLI, as it was when this was reported.
+        app.recent_agent_settings.pinned = Some(PinnedLaunch {
+            agent: "codex".into(),
+            settings: AgentLaunchSettings {
+                flags: flag_ids(&["bypass-approvals"]),
+                ..Default::default()
+            },
+            account: None,
+            acknowledged: true,
+        });
+        remember(&mut app, "claude", "", &["skip-permissions"], "");
+        assert!(plus_asks(&mut app, "claude"), "nobody has agreed yet");
+        assert_eq!(phone_answer(&mut app, "claude"), needs_the_mac);
+
+        app.selected_agent = "claude".into();
+        app.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+        app.set_launch_acknowledged(true);
+        // What a restart keeps is what counts, not this sheet's own tick.
+        app.acknowledged_launch = None;
+        app.recent_agent_settings = load_recent_agent_settings(&app.data_file);
+        app.tools.tmux = true;
+        let Ok(PaneAgentLaunch::Start(start)) =
+            app.workspace_agent_launch(LaunchPlace::Project(project_id), "claude")
+        else {
+            panic!("the combination agreed to on the Mac starts");
+        };
+        assert!(
+            start.command.contains("--dangerously-skip-permissions"),
+            "{}",
+            start.command
+        );
+        let answer = phone_answer(&mut app, "claude");
+        assert!(answer.contains("tmux が必要"), "past the consent: {answer}");
+
+        // Consent for one combination is not consent for another.
+        for (agent, mode, flags, args) in [
+            ("gemini", "", &["skip-permissions"][..], ""),
+            ("claude", "bypassPermissions", &["skip-permissions"], ""),
+            ("claude", "", &["verbose", "skip-permissions"], ""),
+            ("claude", "", &["skip-permissions"], "--add-dir=../shared"),
+        ] {
+            remember(&mut app, agent, mode, flags, args);
+            let changed = format!("{agent} {mode} {flags:?} {args}");
+            assert!(plus_asks(&mut app, agent), "{changed}");
+            assert_eq!(phone_answer(&mut app, agent), needs_the_mac, "{changed}");
+        }
+
+        // Unticked on the Mac, it is asked about again.
+        remember(&mut app, "claude", "", &["skip-permissions"], "");
+        assert!(!plus_asks(&mut app, "claude"));
+        app.set_launch_acknowledged(false);
+        assert!(plus_asks(&mut app, "claude"));
+        assert_eq!(phone_answer(&mut app, "claude"), needs_the_mac);
+        fs::remove_dir_all(&temp).ok();
+    });
+}
+
 #[test]
 fn remote_layout_and_create_session_carry_models() {
     let temp = temporary_directory("remote-launch-models");
