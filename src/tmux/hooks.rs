@@ -96,7 +96,11 @@ pub(crate) fn hook_settings_path(data_file: &Path) -> PathBuf {
 /// The managed script's file name, built from the persisted agent id so that
 /// the name and the provider cannot drift apart.
 pub(crate) fn hook_script_name(provider: CliProvider) -> String {
-    format!("{}-hook.sh", provider.agent())
+    let kind = match provider {
+        CliProvider::OpenCode => "js",
+        _ => "sh",
+    };
+    format!("{}-hook.{kind}", provider.agent())
 }
 
 pub(crate) fn hook_script_path(data_file: &Path, provider: CliProvider) -> PathBuf {
@@ -175,8 +179,8 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
             ("PostToolUseFailure", true),
             ("Notification", true),
         ],
-        // OpenCode's hooks are code plugins, not commands in a settings file;
-        // its state is read off the screen instead.
+        // OpenCode's hooks are code plugins, not commands in a settings file
+        // (`install_opencode_plugin`).
         CliProvider::OpenCode => &[],
     }
 }
@@ -228,6 +232,14 @@ pub(crate) fn hook_handoff(script_name: &str) -> String {
     )
 }
 
+/// Whether a CLI's script reports from outside a pane of Operon's too (change
+/// 440). Codex CLI runs the hooks of every pane from one server, and one that a
+/// person started elsewhere runs them with none of what a pane carries. Whose
+/// they are is told by the conversation, and what is nobody's is dropped.
+pub(crate) fn reports_without_a_session(provider: CliProvider) -> bool {
+    provider == CliProvider::Codex
+}
+
 /// The managed script, one per CLI.
 ///
 /// It answers the CLI first, reads all of stdin, refreshes the socket path from
@@ -235,6 +247,9 @@ pub(crate) fn hook_handoff(script_name: &str) -> String {
 /// 0`: a status hook that can fail is a status hook that breaks the agent it
 /// was watching.
 pub(crate) fn hook_script(provider: CliProvider) -> String {
+    if provider == CliProvider::OpenCode {
+        return include_str!("opencode_hook.js").to_owned();
+    }
     let source = provider.agent();
     // Antigravity is the only CLI whose answer depends on the event, and it is
     // also the only one that passes the event in the environment rather than in
@@ -290,6 +305,18 @@ esac
         _ => String::new(),
     };
     let handoff = hook_handoff(&hook_script_name(provider));
+    // The slash and the star are kept apart, as in `hook_handoff`.
+    let folder = ["${0%/", "*}"].concat();
+    let (beside, unnamed) = if reports_without_a_session(provider) {
+        let endpoint = format!("{HOOK_ENDPOINT_ENV}=\"{folder}/{HOOK_ENDPOINT_FILE}\"");
+        let beside = format!(
+            "if [ -z \"${HOOK_ENDPOINT_ENV}\" ] && [ -z \"${HOOK_SESSION_ENV}\" ]; then\n  {endpoint}\nfi\n"
+        );
+        (beside, String::new())
+    } else {
+        let unnamed = format!(" || [ -z \"${HOOK_SESSION_ENV}\" ]");
+        (String::new(), unnamed)
+    };
     format!(
         r#"#!{HOOK_SHELL}
 # Operon agent status hook — generated file, rewritten on every launch.
@@ -302,10 +329,10 @@ fi
 {handoff}{foreign}{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then
 {empty_payload}fi
-if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
+{beside}if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
   . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
 fi
-if [ -z "${HOOK_SOCKET_ENV}" ] || [ -z "${HOOK_SESSION_ENV}" ]; then
+if [ -z "${HOOK_SOCKET_ENV}" ]{unnamed}; then
   exit 0
 fi
 if [ ! -S "${HOOK_SOCKET_ENV}" ]; then
@@ -945,7 +972,7 @@ pub(crate) fn account_roots(
         CliProvider::Codex => codex_config_root(home),
         CliProvider::Gemini => home.to_path_buf(),
         CliProvider::Grok => grok_config_root(home),
-        CliProvider::OpenCode => home.to_path_buf(),
+        CliProvider::OpenCode => opencode_config_root(home),
     };
     let mut roots = vec![own];
     roots.extend(
@@ -956,7 +983,11 @@ pub(crate) fn account_roots(
             // is skipped rather than created: this application does not own it,
             // and making one would be inventing a login.
             .filter(|account| account.is_plan() && account.path.is_dir())
-            .map(|account| account.path.clone()),
+            .map(|account| match provider {
+                // Its folder holds the ones the variables name.
+                CliProvider::OpenCode => account.path.join("config/opencode"),
+                _ => account.path.clone(),
+            }),
     );
     roots
 }
@@ -987,6 +1018,7 @@ pub(crate) fn hook_target_files(
         CliProvider::Codex,
         CliProvider::Gemini,
         CliProvider::Grok,
+        CliProvider::OpenCode,
     ] {
         if !tools.agent_available(provider.agent()) {
             continue;
@@ -1017,10 +1049,29 @@ pub(crate) fn hook_target_files(
                     files.push((provider, grok_hooks_path(&root)));
                 }
             }
-            CliProvider::OpenCode => {}
+            CliProvider::OpenCode => {
+                for root in account_roots(provider, home, accounts) {
+                    files.push((provider, opencode_plugin_path(&root)));
+                }
+            }
         }
     }
     files
+}
+
+/// `$XDG_CONFIG_HOME/opencode`, as OpenCode itself reads it, or its default
+/// under the home folder. A test has a home of its own, and goes by that.
+pub(crate) fn opencode_config_root(home: &Path) -> PathBuf {
+    std::env::var_os(OPENCODE_CONFIG_ENV)
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute() && !cfg!(test))
+        .map(|folder| folder.join("opencode"))
+        .unwrap_or_else(|| home.join(OPENCODE_CONFIG_RELATIVE_PATH))
+}
+
+pub(crate) fn opencode_plugin_path(root: &Path) -> PathBuf {
+    root.join(OPENCODE_PLUGIN_RELATIVE_PATH)
+        .join(OPENCODE_PLUGIN_FILE)
 }
 
 /// `GROK_HOME`, as Grok Build itself reads it, or `~/.grok`.
@@ -2777,6 +2828,66 @@ pub(crate) fn install_grok_hooks(data_file: &Path, root: &Path, remove_only: boo
     write_json_object(&path, &settings)
 }
 
+/// What OpenCode loads into its screen. It only looks for the reporter that the
+/// Operon of the pane keeps beside its endpoint file, so that a development
+/// session is reported by the development build (`hook_handoff`), and is silent
+/// outside Operon, or once Operon is gone.
+pub(crate) fn opencode_plugin() -> String {
+    let script = hook_script_name(CliProvider::OpenCode);
+    format!(
+        r#"// Operon agent status plugin — generated file, rewritten by Operon.
+import {{ pathToFileURL }} from "node:url"
+import {{ Plugin }} from "@opencode/plugin/tui"
+
+export default Plugin.define({{
+  id: "operon.status",
+  async setup(context) {{
+    const endpoint = process.env.{HOOK_ENDPOINT_ENV}
+    if (!endpoint) return
+    try {{
+      const {{ report }} = await import(pathToFileURL(endpoint.replace(/[^/]+$/, "{script}")).href)
+      return report(context)
+    }} catch {{}}
+  }},
+}})
+"#
+    )
+}
+
+/// A plugin in a folder of its own (change 440), so nothing of the person's is
+/// rewritten. It is one of OpenCode's screen, which runs in the pane and carries
+/// the pane's identity; one of its server would run once for all panes.
+pub(crate) fn install_opencode_plugin(
+    data_file: &Path,
+    root: &Path,
+    remove_only: bool,
+) -> Result<()> {
+    let path = opencode_plugin_path(root);
+    if stable_install_holds(data_file, CliProvider::OpenCode) {
+        return Ok(());
+    }
+    let folder = path.parent().unwrap_or(root);
+    if remove_only {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            Err(_) => Ok(()),
+            Ok(()) => {
+                // Only when nothing of anybody else's is in it.
+                let _ = fs::remove_dir(folder);
+                Ok(())
+            }
+        };
+    }
+    let plugin = opencode_plugin();
+    // OpenCode loads a file again that is written, in every pane it runs in.
+    if fs::read_to_string(&path).is_ok_and(|there| there == plugin) {
+        return Ok(());
+    }
+    fs::create_dir_all(folder)?;
+    write_file_atomically(&path, plugin.as_bytes())?.accept_best_effort_dir_sync();
+    Ok(())
+}
+
 /// Whether this is the suite about to rewrite the settings files of whoever is
 /// running it (change 362). A test that draws one frame starts `apply_hooks`
 /// against the real home folder, where a test app finds no CLI installed and
@@ -2836,6 +2947,7 @@ pub(crate) fn apply_hooks_with_settings(
         CliProvider::Claude,
         CliProvider::Gemini,
         CliProvider::Grok,
+        CliProvider::OpenCode,
     ];
     let present: Vec<CliProvider> = providers
         .into_iter()
@@ -2926,7 +3038,7 @@ pub(crate) fn apply_hooks_with_settings(
                     }
                 }
                 CliProvider::Grok => install_grok_hooks(data_file, &root, remove_only),
-                CliProvider::OpenCode => Ok(()),
+                CliProvider::OpenCode => install_opencode_plugin(data_file, &root, remove_only),
                 CliProvider::Codex => {
                     match install_codex_hooks(
                         data_file,
@@ -3143,11 +3255,12 @@ pub(crate) fn parse_hook_envelope(body: &[u8]) -> Option<HookEvent> {
         CliProvider::Claude,
         CliProvider::Gemini,
         CliProvider::Grok,
+        CliProvider::OpenCode,
     ]
     .into_iter()
     .find(|provider| provider.agent() == source)?;
     let session = value.get("session")?.as_str()?.to_owned();
-    if session.is_empty() {
+    if session.is_empty() && !reports_without_a_session(source) {
         return None;
     }
     let cwd = value
@@ -3381,10 +3494,26 @@ pub(crate) fn hook_conversation(payload: &serde_json::Value) -> Option<String> {
     )
 }
 
+/// What the person asked, as the event that opens a turn tells it.
+pub(crate) fn hook_prompt(payload: &serde_json::Value) -> Option<&str> {
+    let said = |key: &&str| payload.get(key).and_then(serde_json::Value::as_str);
+    ["prompt", "user_prompt", "query"].iter().find_map(said)
+}
+
 /// Whether a subagent or a teammate sent this. Their events carry the child's
 /// id; the lead's never do.
 pub(crate) fn is_child_event(payload: &serde_json::Value) -> bool {
     payload.get("agent_id").is_some_and(|id| !id.is_null())
+}
+
+fn says(payload: &serde_json::Value, key: &str) -> bool {
+    payload.get(key).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Whether an event only says again what has been said (change 440). OpenCode's
+/// plugin does so every few seconds, for an Operon that has missed it.
+pub(crate) fn is_repeated_event(event: &HookEvent) -> bool {
+    event.source == CliProvider::OpenCode && says(&event.payload, "repeated")
 }
 
 /// Whether a `SessionStart` opens a conversation with nothing in it yet. Claude
@@ -3492,11 +3621,16 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
     let prompted = event.event == "UserPromptSubmit"
         && !payload_string(payload, &["prompt"])
             .is_some_and(|prompt| prompt.starts_with(CLAUDE_TASK_NOTIFICATION_PREFIX));
+    // OpenCode's plugin tells the state its screen is in, and a question goes
+    // before work there: at work, none is left.
+    let prompted = prompted || event.source == CliProvider::OpenCode && event.event == "Working";
     let turn_started =
         prompted || event.source == CliProvider::Gemini && event.event == "PreInvocation";
-    let background = event.source == CliProvider::Claude
-        && event.event == "Stop"
-        && leaves_agents_working(payload);
+    let background = match event.source {
+        CliProvider::Claude => event.event == "Stop" && leaves_agents_working(payload),
+        CliProvider::OpenCode => says(payload, "background"),
+        _ => false,
+    };
     let activity = match event.source {
         CliProvider::Claude => match event.event.as_str() {
             "UserPromptSubmit" => {
@@ -3608,7 +3742,19 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
             }
             _ => return None,
         },
-        CliProvider::OpenCode => return None,
+        CliProvider::OpenCode => match event.event.as_str() {
+            "UserPromptSubmit" | "Working" => AgentActivity::Working,
+            "PermissionRequest" => AgentActivity::AwaitingInput,
+            "Stop" | "StopFailure" => AgentActivity::Idle,
+            // At rest, and no turn has run to its end: the person stopped it,
+            // or a command of theirs is over, or this is where they left off.
+            "Idle" | "SessionStart" => {
+                boundary = true;
+                new_conversation = starts_a_new_conversation(payload);
+                AgentActivity::Idle
+            }
+            _ => return None,
+        },
     };
     Some(HookReading {
         source: event.source,
@@ -3975,18 +4121,23 @@ pub(crate) fn correct_hook_status(
     now: Instant,
 ) -> Option<ActivityNotice> {
     let was = status.activity;
+    let grace = Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
+    let quiet = now.saturating_duration_since(status.received_at) >= grace;
+    // OpenCode's plugin goes by what the screen is drawn from, a menu over it or
+    // not, and says it again before the grace is over. The screen is for when it
+    // has gone silent.
+    if agent == CliProvider::OpenCode.agent() && !quiet {
+        return None;
+    }
     // With the question answered, the agents the turn left behind work on.
-    let resumed =
-        status.background && was == AgentActivity::AwaitingInput && screen == ScreenState::Ready;
+    let resumed = status.background && was == AgentActivity::AwaitingInput && screen.at_rest();
     let seen = match screen {
         _ if resumed => AgentActivity::Working,
         ScreenState::Working => AgentActivity::Working,
         ScreenState::Asking => AgentActivity::AwaitingInput,
-        ScreenState::Ready => AgentActivity::Idle,
+        ScreenState::Ready | ScreenState::Stopped => AgentActivity::Idle,
         ScreenState::Hidden | ScreenState::Unknown => return None,
     };
-    let grace = Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
-    let quiet = now.saturating_duration_since(status.received_at) >= grace;
     if seen == was {
         if was == AgentActivity::Working {
             status.seen_at_work = Some(now);
@@ -4002,6 +4153,14 @@ pub(crate) fn correct_hook_status(
     let credible = match (was, seen) {
         // A CLI puts no question on screen that it has not asked.
         (AgentActivity::Working, AgentActivity::AwaitingInput) => true,
+        // The person stopped a turn the screen had shown at work, which Claude
+        // Code and Codex report to nobody. Before it was shown, the notice can
+        // be the last turn's.
+        (AgentActivity::Working, _)
+            if screen == ScreenState::Stopped && status.shown && !status.background =>
+        {
+            true
+        }
         // Agents left behind are missed on screen only where they were seen.
         (AgentActivity::Working, _) => quiet && (status.shown || !status.background),
         (AgentActivity::Idle, _) => quiet,
@@ -4056,8 +4215,10 @@ pub(crate) fn correct_hook_status(
             status.asked_unseen = false;
             status.background = false;
             // A turn this short, which no event spoke of, was called off before
-            // the CLI had reported it.
+            // the CLI had reported it, and one with the notice of it on screen
+            // was too.
             let finished = was == AgentActivity::Working
+                && screen != ScreenState::Stopped
                 && status.end == TurnEnd::StopOrScreen
                 && ran_for >= grace;
             if finished {

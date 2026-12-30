@@ -434,6 +434,11 @@ pub(crate) const CODEX_RECOMMENDED_STATUS_LINE: &[&str] = &[
 pub(crate) const GROK_STORE_DIRECTORY: &str = ".grok";
 pub(crate) const GROK_HOOKS_DIRECTORY: &str = "hooks";
 pub(crate) const GROK_HOOKS_FILE: &str = "operon-status.json";
+/// OpenCode loads the plugins of its screen from the folders in `plugins` of
+/// its configuration folder, each by its `tui.js` (change 440).
+pub(crate) const OPENCODE_CONFIG_RELATIVE_PATH: &str = ".config/opencode";
+pub(crate) const OPENCODE_PLUGIN_RELATIVE_PATH: &str = "plugins/operon-status";
+pub(crate) const OPENCODE_PLUGIN_FILE: &str = "tui.js";
 /// OpenCode's SQLite store (`OPENCODE_DB`, else this path under the home
 /// folder), read only to confirm a conversation exists before a resume.
 pub(crate) const OPENCODE_DB_RELATIVE_PATH: &str = ".local/share/opencode/opencode.db";

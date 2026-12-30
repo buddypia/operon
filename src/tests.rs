@@ -6648,6 +6648,60 @@ const ANTIGRAVITY_TRUST_PROMPT_PANE: &str = concat!(
     "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
 );
 
+/// Claude Code 2.1.358's trust prompt, captured the same way on 2026-12-30.
+/// The question is three words now, painted one word at a time like the option
+/// under the cursor, and nothing of the sentence it used to ask is left.
+const CLAUDE_TRUST_PROMPT_PANE_REWORDED: &str = concat!(
+    "\n",
+    "\x1b[38;5;220m────────────────────────────────────────────────────────────────────────────────\n",
+    "\x1b[39m \x1b[1m\x1b[38;5;220mTrust\x1b[0m \x1b[1m\x1b[38;5;220mthis\x1b[0m \x1b[1m\x1b[38;5;220mfolder?\x1b[0m\n",
+    "\n",
+    " \x1b[2m│\x1b[0m \x1b[1m/private/tmp/operon-trust-probe/claude\x1b[0m\n",
+    "\n",
+    " Files here can run code without asking. \x1b[38;5;248m\x1b]8;id=tq3bj3;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust\x1b\\Learn more\x1b[39m\x1b]8;;\x1b\\\n",
+    "\n",
+    " \x1b[38;5;153m❯\x1b[39m \x1b[38;5;153mNo,\x1b[39m \x1b[38;5;153mexit\x1b[39m\n",
+    "   Yes, I trust this folder\n",
+    "\n",
+    " \x1b[38;5;248menter\x1b[39m \x1b[38;5;248mto\x1b[39m \x1b[38;5;248mconfirm\x1b[39m \x1b[38;5;248m·\x1b[39m \x1b[38;5;248mesc\x1b[39m \x1b[38;5;248mto\x1b[39m \x1b[38;5;248mcancel\x1b[39m\n",
+    // the rest of the pane, blank.
+    "\n\n\n\n\n\n\n\n",
+);
+
+/// Codex 0.180.0's trust prompt, from the same day. The same question as
+/// Claude Code's in the middle of a paragraph, and options that share no word
+/// with the ones it drew before.
+const CODEX_TRUST_PROMPT_PANE_REWORDED: &str = concat!(
+    "\n",
+    "\x1b[1m  Folder access\x1b[0m\n",
+    "  \x1b[2m/private/tmp/operon-trust-probe/codex\x1b[0m\n",
+    "\n",
+    "  Trust this folder? Codex can read, edit, and run files here, subject to your permission\n",
+    "  settings. Folder settings can run code automatically, even without a model request. Continue\n",
+    "  only if you trust these files. Your trust decision will be saved.\n",
+    "\n",
+    "\x1b[1;7m› 1. Trust and continue\n",
+    "\x1b[0m  2. Back to Agent Command Center\n",
+    "\n",
+    "  \x1b[1menter\x1b[0;2m continue · \x1b[0;1mesc\x1b[0;2m back · \x1b[0;1m⌃c\x1b[0;2m quit\x1b[0m\n",
+    // the rest of the pane, blank.
+    "\n\n\n\n\n\n\n\n",
+);
+
+#[test]
+pub(crate) fn the_reworded_trust_prompts_are_answered_like_the_ones_they_replaced() {
+    assert_eq!(
+        workspace_trust_answer_keys(CLAUDE_TRUST_PROMPT_PANE_REWORDED),
+        Some(vec!["Down", "Enter"]),
+        "Claude Code の新しい画面でも、カーソルは `No, exit` から始まる"
+    );
+    assert_eq!(
+        workspace_trust_answer_keys(CODEX_TRUST_PROMPT_PANE_REWORDED),
+        Some(vec!["Enter"]),
+        "Codex の新しい画面では、カーソルが最初から `Trust and continue` にある"
+    );
+}
+
 #[test]
 pub(crate) fn the_claude_trust_prompt_is_answered_by_moving_to_its_affirmative_option() {
     assert_eq!(
@@ -6717,6 +6771,16 @@ pub(crate) fn a_menu_that_is_not_a_trust_prompt_is_never_answered() {
         (
             "設定の上書き",
             "Overwrite the settings file?\n> Yes, continue\n  No, quit\n",
+        ),
+        // Codex about hooks nobody has approved: every one of them would run
+        // from then on, and that is not the folder question.
+        (
+            "Codex のフックの承認",
+            "Hooks need review\n3 hooks are new or changed.\n› 1. Trust and continue\n  2. Trust all and continue\n  3. Back to Agent Command Center\n",
+        ),
+        (
+            "Yes が開いているフォルダの話ではない",
+            "Share this folder with your team?\n❯ No, exit\n  Yes, I trust this folder\n",
         ),
     ] {
         assert_eq!(
@@ -15604,6 +15668,10 @@ pub(crate) fn runtime_381_when_a_reading_stands() {
         front: None,
         pane_cwd: None,
         process: None,
+        pane: None,
+        pids: Vec::new(),
+        split: false,
+        left: false,
     };
     assert!(reading.stands("claude", &mark(Some(100)), 103));
     assert!(
@@ -16287,6 +16355,10 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
             front: None,
             pane_cwd: None,
             process: None,
+            pane: None,
+            pids: Vec::new(),
+            split: false,
+            left: false,
         },
         TerminalCapture {
             output: "마지막 화면".into(),
@@ -70376,6 +70448,21 @@ pub(crate) fn every_japanese_literal_is_a_message_or_named_data() {
             "失敗しました",
             "a Japanese failure marker extract_recent_terminal_error scans for",
         ),
+        (
+            "src/remote/agent_view.rs",
+            "const YES",
+            "what a person may write to say yes to a question",
+        ),
+        (
+            "src/remote/agent_view.rs",
+            "const NO",
+            "what a person may write to say no to a question",
+        ),
+        (
+            "src/remote/agent_view.rs",
+            "。．.!！",
+            "what may stand behind such an answer",
+        ),
     ];
     let is_japanese = |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ff01}'..='\u{ff5e}');
     let messages: std::collections::HashSet<&str> = EN_TABLE.iter().map(|(id, _)| *id).collect();
@@ -89284,11 +89371,11 @@ fn reply_279_queued(app: &OperonApp, session: Uuid) -> Vec<TerminalInput> {
         .unwrap_or_default()
 }
 
-fn reply_279_sent(text: &str) -> Vec<TerminalInput> {
-    vec![
-        TerminalInput::Text(text.to_owned()),
-        TerminalInput::Key("Enter".into()),
-    ]
+/// What a reply or a broadcast handed to the session's agent.
+fn reply_279_handed(app: &OperonApp, session: Uuid) -> Vec<String> {
+    let handed = app.handed_to_agents.iter();
+    let to_it = handed.filter(|(id, _)| *id == session);
+    to_it.map(|(_, text)| text.clone()).collect()
 }
 
 #[test]
@@ -89327,8 +89414,10 @@ fn reply_279_reply_goes_to_the_sessions_terminal() {
     app.page = Page::Sessions;
     app.selected_session = Some(first);
     assert!(app.send_waiting_reply(second, "  続けて \n"));
-    assert_eq!(reply_279_queued(&app, second), reply_279_sent("続けて"));
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert_eq!(reply_279_handed(&app, second), ["続けて"]);
+    assert!(reply_279_handed(&app, first).is_empty());
+    let sent = |text: &str| AgentSend::Reply { text: text.into() };
+    app.finish_agent_send(second, sent("続けて"), Ok(()));
     assert_eq!(app.notice.as_deref(), Some(tr("返信を送りました。")));
     assert_eq!(app.selected_session, Some(first), "返信で画面が移りました");
     assert_eq!(app.page, Page::Sessions);
@@ -89339,7 +89428,7 @@ fn reply_279_reply_goes_to_the_sessions_terminal() {
 fn reply_279_empty_reply_sends_nothing() {
     let (root, mut app, first, second) = reply_279_app("reply-279-empty");
     assert!(!app.send_waiting_reply(second, "   "));
-    assert!(reply_279_queued(&app, second).is_empty());
+    assert!(reply_279_handed(&app, second).is_empty());
     assert_eq!(app.notice, None, "何も送っていないのに通知しました");
     // Nor to a session whose terminal has ended.
     app.store
@@ -89349,7 +89438,7 @@ fn reply_279_empty_reply_sends_nothing() {
         .unwrap()
         .status = SessionStatus::Exited;
     assert!(!app.send_waiting_reply(first, "続けて"));
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert_eq!(app.notice, None, "送れないのに「送りました」と言いました");
     fs::remove_dir_all(&root).ok();
 }
@@ -89373,12 +89462,12 @@ fn reply_279_typing_then_enter_sends_and_clears() {
         Some("yes")
     );
     assert!(
-        reply_279_queued(&app, second).is_empty(),
+        reply_279_handed(&app, second).is_empty(),
         "Enter の前に送りました"
     );
     reply_279_frame(&mut app, &ctx, None, vec![reply_279_enter()]);
-    assert_eq!(reply_279_queued(&app, second), reply_279_sent("yes"));
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert_eq!(reply_279_handed(&app, second), ["yes"]);
+    assert!(reply_279_handed(&app, first).is_empty());
     assert!(
         app.waiting_reply_drafts
             .get(&second)
@@ -89443,21 +89532,16 @@ fn reply_279_enter_that_confirms_a_conversion_does_not_send() {
         vec![commit("はい"), reply_279_enter()],
     );
     assert!(
-        reply_279_queued(&app, second).is_empty(),
+        reply_279_handed(&app, second).is_empty(),
         "変換を確定する Enter で返信を送りました"
     );
     // Still typing: the field has the keyboard back, and the next Enter sends.
     reply_279_frame(&mut app, &ctx, None, Vec::new());
     reply_279_frame(&mut app, &ctx, None, vec![reply_279_enter()]);
-    let queued = reply_279_queued(&app, second);
-    assert_eq!(
-        queued.len(),
-        2,
-        "確定のあとの Enter で送れません: {queued:?}"
-    );
+    let handed = reply_279_handed(&app, second);
     assert!(
-        matches!(&queued[0], TerminalInput::Text(text) if text.starts_with("yes")),
-        "{queued:?}"
+        matches!(handed.as_slice(), [text] if text.starts_with("yes")),
+        "確定のあとの Enter で送れません: {handed:?}"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -89490,7 +89574,7 @@ fn reply_279_keys_typed_in_the_field_stay_out_of_the_pane() {
         vec![egui::Event::Text("yes".into())],
     );
     reply_279_frame(&mut app, &ctx, Some(first), vec![reply_279_enter()]);
-    assert_eq!(reply_279_queued(&app, second), reply_279_sent("yes"));
+    assert_eq!(reply_279_handed(&app, second), ["yes"]);
     assert!(
         reply_279_queued(&app, first).is_empty(),
         "返信欄に打ったキーが、開いているペインにも届きました: {:?}",
@@ -89790,15 +89874,13 @@ fn broadcast_282_send_types_into_every_idle_agent() {
         2
     );
     for id in [first, second] {
-        assert_eq!(
-            reply_279_queued(&app, id),
-            reply_279_sent("作業をコミットして")
-        );
+        assert_eq!(reply_279_handed(&app, id), ["作業をコミットして"]);
     }
     assert!(
-        reply_279_queued(&app, other).is_empty(),
+        reply_279_handed(&app, other).is_empty(),
         "作業中のエージェントにも送りました"
     );
+    app.finish_broadcast(vec![("first".into(), Ok(())), ("second".into(), Ok(()))]);
     assert_eq!(
         app.notice.as_deref(),
         Some(tf!("{p0} 件のエージェントに送信しました。", p0 = 2).as_str())
@@ -89811,13 +89893,13 @@ fn broadcast_282_send_types_into_every_idle_agent() {
 fn broadcast_282_nothing_to_say_or_nobody_idle_sends_nothing() {
     let (root, mut app, first, second) = broadcast_282_app("broadcast-282-none");
     assert_eq!(app.send_broadcast("   ", &[first, second]), 0);
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert_eq!(app.notice, None);
     for id in [first, second] {
         working_278_settle(&mut app, id, AgentActivity::Working);
     }
     assert_eq!(app.send_broadcast("続けて", &[first, second]), 0);
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert_eq!(app.notice, None, "誰にも送っていないのに通知しました");
     fs::remove_dir_all(&root).ok();
 }
@@ -89879,7 +89961,7 @@ fn broadcast_282_sheet_names_who_it_reaches_and_sends_on_enter() {
             reply_279_enter(),
         ],
     );
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert!(
         app.broadcast_sheet.is_some(),
         "変換の確定でシートが閉じました"
@@ -89891,9 +89973,9 @@ fn broadcast_282_sheet_names_who_it_reaches_and_sends_on_enter() {
     broadcast_282_frame(&mut app, &ctx, Vec::new());
     broadcast_282_frame(&mut app, &ctx, vec![reply_279_enter()]);
     for id in [first, second] {
-        let queued = reply_279_queued(&app, id);
+        let queued = reply_279_handed(&app, id);
         assert!(
-            matches!(queued.as_slice(), [TerminalInput::Text(text), TerminalInput::Key(_)] if text.starts_with("yes")),
+            matches!(queued.as_slice(), [text] if text.starts_with("yes")),
             "Enter で全員に送られません: {queued:?}"
         );
     }
@@ -89921,14 +90003,14 @@ fn broadcast_282_sheet_closes_on_escape_and_waits_when_nobody_is_idle() {
     broadcast_282_frame(&mut app, &ctx, vec![egui::Event::Text("yes".into())]);
     broadcast_282_frame(&mut app, &ctx, vec![escape()]);
     assert!(app.broadcast_sheet.is_none(), "Esc でシートが閉じません");
-    assert!(reply_279_queued(&app, first).is_empty(), "Esc で送りました");
+    assert!(reply_279_handed(&app, first).is_empty(), "Esc で送りました");
 
     // Spaces and Enter: nothing to send, and the sheet stays.
     app.open_broadcast_sheet();
     broadcast_282_frame(&mut app, &ctx, Vec::new());
     broadcast_282_frame(&mut app, &ctx, vec![egui::Event::Text("  ".into())]);
     broadcast_282_frame(&mut app, &ctx, vec![reply_279_enter()]);
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert!(
         app.broadcast_sheet.is_some(),
         "何も送っていないのにシートが閉じました"
@@ -89949,7 +90031,7 @@ fn broadcast_282_sheet_closes_on_escape_and_waits_when_nobody_is_idle() {
     );
     broadcast_282_frame(&mut app, &ctx, vec![egui::Event::Text("yes".into())]);
     broadcast_282_frame(&mut app, &ctx, vec![reply_279_enter()]);
-    assert!(reply_279_queued(&app, first).is_empty());
+    assert!(reply_279_handed(&app, first).is_empty());
     assert!(
         app.broadcast_sheet.is_some(),
         "誰にも送れないのにシートが閉じました"
@@ -102836,19 +102918,19 @@ fn unstarted_308_the_manuals_name_the_state() {
         (
             "docs/MANUAL.ja.md",
             "**未開始**",
-            "（Claude Code と Codex）",
+            "（Claude Code・Codex・OpenCode）",
             "まだ依頼を受けていない未開始のエージェント",
         ),
         (
             "docs/MANUAL.md",
             "**Not started**",
-            "a Claude Code or Codex session",
+            "a Claude Code, Codex or OpenCode session",
             "or has not started yet",
         ),
         (
             "docs/MANUAL.ko.md",
             "**시작 전**",
-            "(Claude Code와 Codex)",
+            "(Claude Code, Codex, OpenCode)",
             "아직 요청을 받지 않은 시작 전 에이전트",
         ),
     ] {
@@ -103061,21 +103143,14 @@ fn broadcast_306_send_reaches_only_the_chosen_idle_agents() {
         app.send_broadcast("  作業をコミットして \n", &[second, third]),
         1
     );
-    assert_eq!(
-        reply_279_queued(&app, second),
-        reply_279_sent("作業をコミットして")
-    );
+    assert_eq!(reply_279_handed(&app, second), ["作業をコミットして"]);
     assert!(
-        reply_279_queued(&app, first).is_empty(),
+        reply_279_handed(&app, first).is_empty(),
         "選んでいないエージェントに送りました"
     );
     assert!(
-        reply_279_queued(&app, third).is_empty(),
+        reply_279_handed(&app, third).is_empty(),
         "作業中になったエージェントに送りました"
-    );
-    assert_eq!(
-        app.notice.as_deref(),
-        Some(tf!("{p0} 件のエージェントに送信しました。", p0 = 1).as_str())
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -103102,9 +103177,9 @@ fn broadcast_306_an_agent_idle_after_opening_is_not_chosen() {
     }
     broadcast_306_output(&mut app, &ctx, Vec::new());
     broadcast_306_output(&mut app, &ctx, vec![reply_279_enter()]);
-    assert_eq!(reply_279_queued(&app, first), reply_279_sent("続けて"));
+    assert_eq!(reply_279_handed(&app, first), ["続けて"]);
     assert!(
-        reply_279_queued(&app, second).is_empty(),
+        reply_279_handed(&app, second).is_empty(),
         "あとからアイドルになったエージェントに送りました"
     );
     fs::remove_dir_all(&root).ok();
@@ -103130,7 +103205,7 @@ fn broadcast_306_nobody_chosen_sends_nothing_and_keeps_the_line() {
     broadcast_306_click(&mut app, &ctx, button);
     for id in [first, second] {
         assert!(
-            reply_279_queued(&app, id).is_empty(),
+            reply_279_handed(&app, id).is_empty(),
             "誰も選んでいないのに送りました"
         );
     }
@@ -103353,6 +103428,8 @@ fn agents_309_world() -> (AgentSnapshot, [Uuid; 4]) {
         branch: Some(format!("feature/{name}")),
         folder: PathBuf::from("/work/a"),
         tmux_name: managed_tmux_name(id),
+        pane: None,
+        conversation: None,
         state: state.to_owned(),
         working_since: None,
         context_percent: None,
@@ -103384,6 +103461,8 @@ fn agents_309_world() -> (AgentSnapshot, [Uuid; 4]) {
 fn agents_309_caller(me: Uuid) -> AgentCaller {
     AgentCaller {
         tmux_name: Some(managed_tmux_name(me)),
+        codex: None,
+        claude: None,
         directory: PathBuf::from("/nowhere"),
     }
 }
@@ -103457,6 +103536,34 @@ fn agents_309_snapshot_names_each_live_session_with_its_state() {
     assert_eq!(path.file_name().unwrap(), AGENTS_SNAPSHOT_FILE);
     fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     assert_eq!(read_agent_snapshot(&path), Some(snapshot));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The phone heard of a question only when more sessions waited than before.
+#[test]
+fn status_440_the_phone_hears_of_every_session_that_begins_to_wait() {
+    let (root, mut app, first, second) = broadcast_282_app("remote-wakeup");
+    let start = Instant::now();
+    let seconds = |after| start + Duration::from_secs(after);
+    app.attention_since.clear();
+    assert_eq!(app.remote_wakeup(), None);
+    app.attention_since.insert(first, seconds(1));
+    assert_eq!(app.remote_wakeup(), Some(1));
+    assert_eq!(app.remote_wakeup(), None, "同じ質問を二度知らせました");
+    // One is answered and the other asks between two looks.
+    app.attention_since.remove(&first);
+    app.attention_since.insert(second, seconds(2));
+    assert_eq!(app.remote_wakeup(), Some(1), "人数が同じだと知らせません");
+    // The same one is answered and asks again.
+    app.attention_since.insert(second, seconds(3));
+    assert_eq!(app.remote_wakeup(), Some(1), "次の質問を知らせません");
+    // Nobody new: one more stopped waiting.
+    app.attention_since.insert(first, seconds(4));
+    assert_eq!(app.remote_wakeup(), Some(2));
+    app.attention_since.remove(&second);
+    assert_eq!(app.remote_wakeup(), None);
+    app.attention_since.insert(second, seconds(5));
+    assert_eq!(app.remote_wakeup(), Some(2));
     fs::remove_dir_all(&root).ok();
 }
 
@@ -103657,6 +103764,8 @@ fn agents_309_caller_is_found_by_session_then_folder() {
     let mut host = Agents309Host::new(Some(nested));
     let caller = AgentCaller {
         tmux_name: Some("operon-gone0000".into()),
+        codex: None,
+        claude: None,
         directory: inner.join("src"),
     };
     let listed = agents_309_run(&mut host, &caller, &["list"]);
@@ -103665,6 +103774,8 @@ fn agents_309_caller_is_found_by_session_then_folder() {
     assert!(!listed.stdout.contains(&peer.simple().to_string()[..8]));
     let caller = AgentCaller {
         tmux_name: None,
+        codex: None,
+        claude: None,
         directory: outer.clone(),
     };
     let listed = agents_309_run(&mut host, &caller, &["list"]);
@@ -103672,6 +103783,8 @@ fn agents_309_caller_is_found_by_session_then_folder() {
     // Neither: refused, naming where it stood.
     let caller = AgentCaller {
         tmux_name: None,
+        codex: None,
+        claude: None,
         directory: root.clone(),
     };
     let refused = agents_309_run(&mut host, &caller, &["list"]);
@@ -104236,6 +104349,8 @@ fn agents_309_parsing_edges_hold() {
     assert_eq!(json.code, AGENTS_EXIT_USAGE);
     let empty = AgentCaller {
         tmux_name: None,
+        codex: None,
+        claude: None,
         directory: PathBuf::from("/work/a/sub"),
     };
     assert_eq!(agents_309_run(&mut host, &empty, &["list"]).code, 0);
@@ -117927,7 +118042,11 @@ pub(crate) fn grok_356_hook_events_map_to_activity() {
         envelope("grok").map(|event| event.source),
         Some(CliProvider::Grok)
     );
-    assert!(envelope("opencode").is_none(), "OpenCode posts no hooks");
+    assert_eq!(
+        envelope("opencode").map(|event| event.source),
+        Some(CliProvider::OpenCode)
+    );
+    assert!(envelope("cursor").is_none());
 }
 
 /// Change 356: both CLIs' working footers keep a row yellow, and their idle
@@ -124283,6 +124402,8 @@ pub(crate) fn remote_350_permission_matrix_read_only_chat_and_full_control() {
         agent: "codex".to_owned(),
         folder: root.clone(),
         tmux_name: "op-test-tmux".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "waiting".to_owned(),
         working_since: None,
@@ -128392,6 +128513,8 @@ pub(crate) fn remote_396_an_approval_reads_the_screen_it_answers() {
             branch: None,
             folder: PathBuf::from("/tmp/operon"),
             tmux_name: "op-1".to_owned(),
+            pane: None,
+            conversation: None,
             state: "waiting".to_owned(),
             working_since: None,
             context_percent: None,
@@ -128508,6 +128631,8 @@ pub(crate) fn remote_waiting_inbox_and_new_actions_respect_permissions() {
                 branch: Some("main".to_owned()),
                 folder: PathBuf::from("/tmp/operon"),
                 tmux_name: "op-1".to_owned(),
+                pane: None,
+                conversation: None,
                 state: "waiting".to_owned(),
                 working_since: None,
                 context_percent: Some(42),
@@ -128520,6 +128645,8 @@ pub(crate) fn remote_waiting_inbox_and_new_actions_respect_permissions() {
                 branch: None,
                 folder: PathBuf::from("/tmp/operon"),
                 tmux_name: "op-2".to_owned(),
+                pane: None,
+                conversation: None,
                 state: "waiting".to_owned(),
                 working_since: None,
                 context_percent: None,
@@ -128873,11 +129000,14 @@ pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
     let codex_root = codex_config_root(&home);
     let grok_root = home.join(".grok");
     fs::create_dir_all(&grok_root).unwrap();
+    let opencode_root = opencode_config_root(&home);
+    fs::create_dir_all(&opencode_root).unwrap();
     let providers = [
         CliProvider::Claude,
         CliProvider::Codex,
         CliProvider::Gemini,
         CliProvider::Grok,
+        CliProvider::OpenCode,
     ];
     let files = [
         (CliProvider::Claude, claude_settings_in(&claude_root)),
@@ -128889,9 +129019,10 @@ pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
     let paths: Vec<PathBuf> = files
         .iter()
         .map(|(_, path)| path.clone())
-        .chain([config.clone()])
+        .chain([config.clone(), opencode_plugin_path(&opencode_root)])
         .collect();
-    // `None` for a file that is not there: Grok's is Operon's alone.
+    // `None` for a file that is not there: Grok's and OpenCode's are Operon's
+    // alone, and OpenCode's names no install, being the same for both.
     let snapshot = || {
         paths
             .iter()
@@ -128903,6 +129034,7 @@ pub(crate) fn dev_362_leaves_a_settings_file_the_stable_install_holds() {
         let keys = install_codex_hooks(data_file, &codex_root, keys, remove_only).unwrap();
         install_antigravity_hooks(data_file, &home, remove_only).unwrap();
         install_grok_hooks(data_file, &grok_root, remove_only).unwrap();
+        install_opencode_plugin(data_file, &opencode_root, remove_only).unwrap();
         keys
     };
     // Which install's script each file names: (stable, development).
@@ -129374,6 +129506,7 @@ pub(crate) fn dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone() 
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
         .env_remove("GROK_HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -134556,6 +134689,8 @@ pub(crate) fn remote_390_a_crowded_workspace_still_reaches_the_phone() {
         branch: Some("main".to_owned()),
         folder: PathBuf::from("/tmp"),
         tmux_name: format!("operon-{index}"),
+        pane: None,
+        conversation: None,
         state: state.to_owned(),
         working_since: None,
         context_percent: None,
@@ -140836,6 +140971,8 @@ fn remote_420_paste_reaches_tmux_as_bracketed_paste_and_strips_paste_end() {
         agent: "claude".to_owned(),
         folder: root.clone(),
         tmux_name: "op-test-paste".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -144804,6 +144941,8 @@ pub(crate) fn remote_scroll_command_permissions_and_alternate_screen_wheel() {
         agent: "claude".to_owned(),
         folder: root.clone(),
         tmux_name: "op-scroll-test".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -144970,6 +145109,8 @@ pub(crate) fn remote_422_space_approval_and_shift_enter_reach_tmux_as_keys() {
             branch: None,
             folder: PathBuf::from("/tmp/operon"),
             tmux_name: "op-agy".to_owned(),
+            pane: None,
+            conversation: None,
             state: "waiting".to_owned(),
             working_since: None,
             context_percent: None,
@@ -147368,6 +147509,8 @@ fn remote_file_427_host_rejects_traversal_external_and_symlinks() {
         agent: "claude".to_owned(),
         folder: workspace.clone(),
         tmux_name: "op-test-rf".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -147465,6 +147608,8 @@ fn remote_file_427_host_blocks_sensitive_files_and_symlinks_on_read_and_list() {
         agent: "codex".to_owned(),
         folder: workspace,
         tmux_name: "op-test-sens".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -147597,6 +147742,8 @@ fn remote_file_427_host_redacts_secrets_across_chunks_and_preserves_utf8_boundar
         agent: "claude".to_owned(),
         folder: workspace,
         tmux_name: "op-test-utf8".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -147719,6 +147866,8 @@ fn remote_file_427_host_binary_chunks_and_list_cap() {
         agent: "claude".to_owned(),
         folder: workspace,
         tmux_name: "op-test-bin".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -147924,6 +148073,8 @@ fn remote_file_427_host_redacts_secrets_in_non_utf8_text_file() {
         agent: "claude".to_owned(),
         folder: workspace,
         tmux_name: "op-test-nonutf8".to_owned(),
+        pane: None,
+        conversation: None,
         branch: Some("main".to_owned()),
         state: "idle".to_owned(),
         working_since: None,
@@ -148154,6 +148305,8 @@ fn remote_429_get_terminal_history_and_refresh_models_permissions() {
             branch: None,
             state: "idle".to_owned(),
             tmux_name: "operon-s1".to_owned(),
+            pane: None,
+            conversation: None,
             working_since: None,
             context_percent: None,
         }],
@@ -148343,6 +148496,8 @@ fn remote_429_digest_uses_full_sanitized_capture_before_output_truncation() {
             branch: None,
             state: "idle".to_owned(),
             tmux_name: "operon-claude-1".to_owned(),
+            pane: None,
+            conversation: None,
             working_since: None,
             context_percent: None,
         }],
@@ -149822,7 +149977,7 @@ fn status_433_a_conversation_that_quotes_the_markers_is_idle() {
                     "",
                     "",
                 ),
-                ScreenState::Ready,
+                ScreenState::Stopped,
             ),
             (
                 "a wait for a workflow that stays in the conversation",
@@ -149850,7 +150005,7 @@ fn status_433_a_conversation_that_quotes_the_markers_is_idle() {
                     "",
                     "? for shortcuts",
                 ),
-                ScreenState::Ready,
+                ScreenState::Stopped,
             ),
             (
                 "a command left running in the background",
@@ -149880,7 +150035,7 @@ fn status_433_a_conversation_that_quotes_the_markers_is_idle() {
                 "",
                 "~/work:main        ctrl+p commands",
             ),
-            ScreenState::Ready,
+            ScreenState::Stopped,
         )],
     );
     reads_433(
@@ -149892,9 +150047,133 @@ fn status_433_a_conversation_that_quotes_the_markers_is_idle() {
                 "",
                 "Shift+Tab:mode  │  Ctrl+x:shortcuts",
             ),
-            ScreenState::Ready,
+            ScreenState::Stopped,
         )],
     );
+}
+
+/// Every CLI leaves a notice of its own where the person stopped a turn. It
+/// tells that from a turn that ended by itself for as long as nothing follows.
+#[test]
+fn status_440_a_turn_the_person_stopped_reads_as_stopped() {
+    use ScreenState::{Ready, Stopped};
+    let claude = |above: &str| claude_433(above, "", "");
+    for draft in ["", "次の依頼"] {
+        reads_433(
+            "claude",
+            &[
+                (
+                    "in the middle of an answer",
+                    claude_433(
+                        "⏺ The first half\n\n∷ Interrupted · What should Claude do instead?",
+                        draft,
+                        "",
+                    ),
+                    Stopped,
+                ),
+                (
+                    "in a tool, on a narrow pane",
+                    claude_433(
+                        "⏺ Bash(touch a.txt)\n  ⎿ \u{a0}Interrupted · What should Claude do in…",
+                        draft,
+                        "",
+                    ),
+                    Stopped,
+                ),
+            ],
+        );
+    }
+    reads_433(
+        "claude",
+        &[
+            (
+                "another turn has run since",
+                claude("∷ Interrupted · What should Claude do instead?\n\n❯ 続けて\n\n⏺ 済み\n\n✻ Brewed for 2s"),
+                Ready,
+            ),
+            (
+                "the next request, not yet at work",
+                claude("∷ Interrupted · What should Claude do instead?\n\n❯ 続けて"),
+                Ready,
+            ),
+            (
+                "what a command printed",
+                claude("! ./serve\n  ⎿  Interrupted system call"),
+                Ready,
+            ),
+            (
+                "quoted by an answer",
+                claude("⏺ It prints `Interrupted · What should Claude do instead?`"),
+                Ready,
+            ),
+        ],
+    );
+    let codex = |above: &str| codex_433(above, "", "? for shortcuts");
+    reads_433(
+        "codex",
+        &[
+            (
+                "stopped",
+                codex("■ Conversation interrupted - use /feedback if something went wrong"),
+                Stopped,
+            ),
+            (
+                "stopped, folded by a narrow pane",
+                codex("■ Conversation interrupted -\nuse /feedback if something\nwent wrong"),
+                Stopped,
+            ),
+            (
+                "another turn has run since",
+                codex("■ Conversation interrupted - use /feedback\n\n› 続けて\n\n• 済み"),
+                Ready,
+            ),
+        ],
+    );
+    let opencode = |above: &str| opencode_433(above, "", "~/work:main        ctrl+p commands");
+    let side = " ".repeat(90);
+    reads_433(
+        "opencode",
+        &[
+            (
+                "stopped, beside the column of a wide pane",
+                opencode(&format!(
+                    "     Build · Gemini 4 Neon · 8.9s · 206.3 tok/s · interrupted\n{side}Context\n{side}12% used"
+                )),
+                Stopped,
+            ),
+            (
+                "over by itself",
+                opencode("     Build · Gemini 4 Neon · 8.9s · 206.3 tok/s"),
+                Ready,
+            ),
+            (
+                "another turn has run since",
+                opencode(
+                    "     Build · Gemini 4 Neon · 8.9s · interrupted\n\n  ┃\n  ┃  続けて\n  ┃\n\n     済み\n\n     Build · Gemini 4 Neon · 2.1s",
+                ),
+                Ready,
+            ),
+        ],
+    );
+    let grok = |above: &str| grok_433(above, "", "Shift+Tab:mode  │  Ctrl+x:shortcuts");
+    reads_433(
+        "grok",
+        &[
+            (
+                "stopped",
+                grok("    Turn cancelled by user in 13s."),
+                Stopped,
+            ),
+            (
+                "another turn has run since",
+                grok("    Turn cancelled by user in 13s.\n    ❯ 続けて\n    済み"),
+                Ready,
+            ),
+        ],
+    );
+    // Behind a wrapper, whichever CLI it turns out to be.
+    let wrapped = claude("∷ Interrupted · What should Claude do instead?");
+    assert_eq!(read_screen_state("custom", &wrapped), Stopped);
 }
 
 /// Codex can list its sessions to the left of the conversation, with a rule
@@ -150075,7 +150354,7 @@ fn status_433_a_command_of_ones_own_is_read_as_what_it_looks_like() {
 /// turn that ran read as over for as long as the list was open.
 #[test]
 fn status_433_a_list_over_the_composer_is_not_the_end_of_a_turn() {
-    use ScreenState::{Hidden, Ready, Working};
+    use ScreenState::{Hidden, Ready, Stopped, Working};
     // Straight on the composer, where a turn leaves a blank row.
     let on_composer =
         |above: &str, draft: &str| claude_433(above, draft, "").replace("\n\n──", "\n──");
@@ -150107,7 +150386,7 @@ fn status_433_a_list_over_the_composer_is_not_the_end_of_a_turn() {
             "a notice after an interrupt",
             format!("{stopped}\n{notice}"),
             "次の依頼",
-            Ready,
+            Stopped,
         ),
         (
             "a notice under a turn",
@@ -150298,7 +150577,7 @@ fn status_433_a_command_of_ones_own_in_claude_is_work() {
         ] {
             let frame = claude_433(over, draft, "");
             let read = read_screen_state("claude", &frame);
-            assert_eq!(read, ScreenState::Ready, "{frame}");
+            assert!(read.at_rest(), "{read:?}\n{frame}");
         }
     }
 }
@@ -150387,6 +150666,51 @@ fn asked_433(tool: &str, id: &str, child: Option<&str>) -> serde_json::Value {
     let mut payload = tool_433(tool, id, child);
     payload.as_object_mut().unwrap().remove("tool_use_id");
     payload
+}
+
+/// A stopped turn read as `実行中` for as long as it took to be sure of it, and
+/// where only the screen tells, or Codex kept its Stop to itself, as finished.
+#[test]
+fn status_440_a_stopped_turn_is_over_at_once_and_is_no_news() {
+    use ScreenState::{Ready, Stopped, Working};
+    let prompt = || serde_json::json!({ "prompt": "直して" });
+    let mut turn = Turn433::new(CliProvider::Claude);
+    assert_eq!(turn.hook("UserPromptSubmit", prompt()), WORKING_433);
+    // Until the screen has shown this turn, the notice may be the last one's.
+    assert_eq!(turn.screens(&[Stopped; 3]), WORKING_433);
+    assert_eq!(turn.screens(&[Working, Stopped]), WORKING_433);
+    assert_eq!(
+        turn.screens(&[Stopped]),
+        IDLE_433,
+        "中断から4秒で戻りません"
+    );
+    // An empty composer alone still waits for the hooks to fall quiet.
+    assert_eq!(turn.hook("UserPromptSubmit", prompt()), WORKING_433);
+    assert_eq!(turn.screens(&[Working, Ready, Ready, Ready]), WORKING_433);
+    turn.quiet();
+    assert_eq!(turn.screens(&[Ready, Ready]), IDLE_433);
+    assert!(turn.told().is_empty());
+
+    // Codex, whose turn the screen ends when a Stop has gone astray.
+    for (over, told) in [(Ready, vec![ActivityNotice::Finished]), (Stopped, vec![])] {
+        let mut status = HookStatus::of(AgentActivity::Working, Instant::now());
+        status.end = TurnEnd::StopOrScreen;
+        let mut turn = Turn433::new(CliProvider::Codex);
+        turn.status = Some(status);
+        turn.quiet();
+        assert_eq!(turn.screens(&[Working, over, over]), IDLE_433, "{over:?}");
+        assert_eq!(turn.told(), told, "{over:?}");
+    }
+
+    // OpenCode, which has nothing but its screen.
+    for (over, told) in [(Ready, Some(ActivityNotice::Finished)), (Stopped, None)] {
+        let mut tracker = ActivityTracker::default();
+        for screen in [Working, over] {
+            assert_eq!(observe_screen(&mut tracker, "opencode", screen), None);
+        }
+        assert_eq!(observe_screen(&mut tracker, "opencode", over), told);
+        assert_eq!(tracker.settled, IDLE_433);
+    }
 }
 
 /// Antigravity CLI names the same transcript in every turn of a conversation,
@@ -151775,6 +152099,54 @@ fn status_433_a_cli_asked_for_one_answer_is_a_command() {
     }
 }
 
+/// `claude mcp list` was handed the terminal for the seconds it ran. Its words
+/// are told from those of a prompt, whose quotes `ps` does not print.
+#[test]
+fn status_440_a_command_of_the_cli_itself_is_not_a_conversation() {
+    use CliProvider::{Claude, Codex, Gemini, Grok, OpenCode};
+    for (provider, args, once) in [
+        (Claude, "claude mcp list", true),
+        (Claude, "claude mcp add files -- npx server", true),
+        (Claude, "claude plugin install tools@market", true),
+        (Claude, "claude update", true),
+        (Claude, "claude --verbose doctor", true),
+        (Claude, "claude install --force", true),
+        (Claude, "claude setup-token", true),
+        // The same words at the head of a prompt.
+        (Claude, "claude update the docs", false),
+        (Claude, "claude auth が通らない", false),
+        (Claude, "claude mcp サーバーを直して", false),
+        (Claude, "claude stop using unwrap here", false),
+        // The value of an option is no command.
+        (Claude, "claude --agent doctor", false),
+        (Claude, "claude --resume update", false),
+        // Screens of their own.
+        (Claude, "claude agents", false),
+        (Claude, "claude attach 0f3a", false),
+        (Codex, "codex login", true),
+        (Codex, "codex mcp add files", true),
+        (Codex, "codex review --uncommitted", true),
+        (Codex, "codex review my change", false),
+        (Codex, "codex --profile review", false),
+        (Codex, "codex fork", false),
+        (Gemini, "agy plugin list", true),
+        (Gemini, "agy models", true),
+        (Gemini, "agy acp", true),
+        (Gemini, "agy server が落ちる", false),
+        (Gemini, "agy agentview", false),
+        (OpenCode, "opencode auth switch", true),
+        (OpenCode, "opencode upgrade 2.5.1", true),
+        (OpenCode, "opencode mini", false),
+        (Grok, "grok worktree list", true),
+        (Grok, "grok whoami", true),
+        (Grok, "grok worktree を消して", false),
+        (Grok, "grok export the table as csv", false),
+        (Grok, "grok dashboard", false),
+    ] {
+        assert_eq!(cli_runs_once(provider, args), once, "{args}");
+    }
+}
+
 /// `app_with_two_sessions` with the first opened as a plain terminal and the
 /// second on screen.
 fn terminal_433_app(label: &str) -> (PathBuf, OperonApp, Uuid, Uuid) {
@@ -151796,6 +152168,7 @@ fn found_433(front: Option<TerminalFront>) -> PaneReading {
         pids: vec![100],
         cli: (front == Some(TerminalFront::Cli)).then_some((CliProvider::Claude, 200)),
         front,
+        pane: None,
     }
 }
 
@@ -152095,8 +152468,9 @@ fn status_433_the_poll_reads_the_pane_the_cli_is_in() {
             assert!(came, "{first} {beside}: {found:?}");
             let pane = &found.panes[0].1;
             assert_eq!(pane.pids.len(), 2);
-            let front = from_terminal.then_some(TerminalFront::Cli);
-            assert_eq!(pane.front, front, "{first} {beside}");
+            assert_eq!(pane.front, Some(TerminalFront::Cli), "{first} {beside}");
+            // The second one: the first was there before it.
+            assert_ne!(pane.pane, None, "{first} {beside}");
         }
     }
     fs::remove_dir_all(&root).ok();
@@ -154747,6 +155121,8 @@ pub(crate) fn remote_430_a_coloured_pane_still_has_a_preview() {
         agent: "claude".to_owned(),
         folder: root.clone(),
         tmux_name: "op-test-preview".to_owned(),
+        pane: None,
+        conversation: None,
         branch: None,
         state: "idle".to_owned(),
         working_since: None,
@@ -159360,5 +159736,986 @@ fn verb_430_what_stops_is_red_wherever_it_stands() {
             );
         }
     }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// What a poll of one session makes of its panes, tmux and `ps` aside. Each pane
+/// is a name, the pid it was started with and the program in front of it, and a
+/// `?` for the program is a listing that did not come.
+fn split_440_poll(
+    observer: &SessionObserver,
+    session: &PolledSession,
+    panes: &[(&str, u32, &str)],
+) -> SessionReadings {
+    let mut listing = String::new();
+    let mut processes = HashMap::new();
+    for (at, (id, pid, program)) in panes.iter().enumerate() {
+        let device = format!("ttys00{at}");
+        listing += &format!(
+            "{}\t0\t\t/dev/{device}\t100\t{id}:1:80x24:0:0,0:0\t{pid}\t/tmp\t{}\n",
+            u8::from(at == 0),
+            session.tmux_name
+        );
+        if *program != "?" {
+            // Past any process this machine has, so none is asked what it runs.
+            let front = pid + 4_000_000;
+            processes.insert(
+                device,
+                format!("{front} 1 {front} {front} S+ 0:00.10 {program}\n"),
+            );
+        }
+    }
+    let panes = tmux_panes_result(true, &listing, "");
+    observer.observe_by(
+        std::slice::from_ref(session),
+        &panes,
+        |_| processes,
+        |_| HashMap::new(),
+    )
+}
+
+fn split_440_session(agent: &str) -> PolledSession {
+    PolledSession {
+        id: Uuid::new_v4(),
+        tmux_name: "operon-split".into(),
+        agent: agent.into(),
+        from_terminal: is_plain_terminal(agent),
+        cli_pid: None,
+        transcript: None,
+        working: true,
+    }
+}
+
+/// The pane an agent is in is known while there is another beside it, and that
+/// it has gone once only the other is left.
+#[test]
+fn status_440_a_poll_knows_the_pane_of_the_agent_and_when_it_has_left() {
+    use TerminalFront::{Cli, Command, Shell};
+    let told = |observer: &SessionObserver, session: &PolledSession, panes: &[_]| {
+        let found = split_440_poll(observer, session, panes);
+        let pane = found.panes[0].1.clone();
+        (pane.pane, pane.front)
+    };
+    let at = |id: &str| Some(id.to_owned());
+    let (observer, claude) = (SessionObserver::default(), split_440_session("claude"));
+    let poll = |panes: &[_]| told(&observer, &claude, panes);
+    // Alone, it is the session's pane, whatever is in front of it for a moment.
+    assert_eq!(poll(&[("%1", 11, "claude")]), (None, None));
+    assert_eq!(poll(&[("%1", 11, "-zsh")]), (None, None));
+    // Beside a shell, on either side of it.
+    let beside = [("%1", 11, "claude"), ("%2", 12, "-zsh")];
+    assert_eq!(poll(&beside), (at("%1"), Some(Cli)));
+    // A listing that did not come is no news.
+    assert_eq!(poll(&[("%1", 11, "?"), ("%2", 12, "?")]), (at("%1"), None));
+    // The agent's half has closed. What is typed for it would run in the other.
+    assert_eq!(poll(&[("%2", 12, "-zsh")]), (None, Some(Shell)));
+    assert_eq!(poll(&[("%2", 12, "?")]), (None, None));
+    assert_eq!(poll(&[("%2", 12, "npm")]), (None, Some(Command)));
+    // Another is started there.
+    assert_eq!(poll(&[("%2", 12, "claude")]), (None, Some(Cli)));
+    // Launched again, it has none of the panes it had.
+    assert_eq!(poll(&[("%5", 21, "-zsh")]), (None, None));
+
+    // An agent whose program Operon does not know may be the command in front.
+    let (observer, custom) = (SessionObserver::default(), split_440_session("aider"));
+    let panes = [("%1", 11, "aider"), ("%2", 12, "-zsh")];
+    assert_eq!(told(&observer, &custom, &panes), (at("%1"), None));
+    // A terminal has an agent's pane only while it has an agent.
+    let (observer, terminal) = (SessionObserver::default(), split_440_session("terminal"));
+    let panes = [("%1", 11, "-zsh"), ("%2", 12, "codex")];
+    assert_eq!(told(&observer, &terminal, &panes), (at("%2"), Some(Cli)));
+    let panes = [("%1", 11, "-zsh"), ("%2", 12, "npm")];
+    assert_eq!(told(&observer, &terminal, &panes), (None, Some(Command)));
+}
+
+/// What a poll says of the panes is where everything for the agent goes, and
+/// what the row and the other surfaces say of it.
+#[test]
+fn status_440_what_is_sent_goes_to_the_pane_of_the_agent() {
+    let (root, mut app, first, second, _) = idle_392_app("status-440-target");
+    let session = |app: &OperonApp| {
+        let mut sessions = app.store.sessions.iter();
+        sessions
+            .find(|session| session.id == first)
+            .unwrap()
+            .clone()
+    };
+    let name = session(&app).tmux_name;
+    assert_eq!(app.agent_target(&session(&app)), name);
+    let split = PaneReading {
+        pane: Some("%7".into()),
+        ..found_433(Some(TerminalFront::Cli))
+    };
+    app.apply_pane_readings(vec![(first, split)]);
+    let target = format!("{name}:.%7");
+    assert_eq!(app.agent_target(&session(&app)), target);
+    let entry = |app: &OperonApp| {
+        let mut entries = app.agent_snapshot(1).sessions.into_iter();
+        entries.find(|entry| entry.id == first).unwrap()
+    };
+    let published = entry(&app);
+    assert_eq!(published.target(), target);
+    // The command reads what the window wrote, and one of an older build.
+    let json = serde_json::to_string(&published).unwrap();
+    assert_eq!(
+        serde_json::from_str::<AgentEntry>(&json).unwrap(),
+        published
+    );
+    let older = json.replace("\"pane\":\"%7\",", "");
+    assert_ne!(older, json);
+    let older = serde_json::from_str::<AgentEntry>(&older).unwrap();
+    assert_eq!(older.target(), name);
+
+    // Its half has closed, and a shell is what is left.
+    assert!(app.has_an_agent(&session(&app)));
+    app.apply_pane_readings(vec![(first, found_433(Some(TerminalFront::Shell)))]);
+    assert_eq!(app.agent_target(&session(&app)), name);
+    assert!(!app.has_an_agent(&session(&app)));
+    assert_eq!(app.broadcast_targets(), [second]);
+    assert_eq!(entry(&app).state, AGENT_STATE_AT_PROMPT);
+    fs::remove_dir_all(&root).ok();
+
+    // `agents` reads and writes there.
+    let (mut snapshot, [me, peer, ..]) = agents_309_world();
+    let entries = snapshot.sessions.iter_mut();
+    for entry in entries.filter(|entry| entry.id == peer) {
+        entry.pane = Some("%7".into());
+    }
+    let mut host = Agents309Host::new(Some(snapshot.clone()));
+    host.screen = Ok(claude_433("⏺ 直しました。", "", "? for shortcuts"));
+    let peer8 = peer.to_string()[..8].to_owned();
+    let target = format!("{}:.%7", managed_tmux_name(peer));
+    for words in [vec!["send", &peer8, "次"], vec!["read", &peer8]] {
+        let ran = agents_309_run(&mut host, &agents_309_caller(me), &words);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+    }
+    assert_eq!(host.sent, [(target.clone(), "次".to_owned())]);
+    assert_eq!(host.tails[0].0, target);
+    // So does a phone, but for the size, which is the window's.
+    let sent = phone_440(&snapshot, peer, "続けて", &host.screen.clone().unwrap());
+    assert_eq!(sent.sent.len(), 1);
+    assert_eq!(sent.sent[0].0, target);
+}
+
+/// A phone's line for a session, on the screen it has by then.
+fn phone_440(
+    snapshot: &AgentSnapshot,
+    session_id: Uuid,
+    text: &str,
+    screen: &str,
+) -> FakeRemoteTargetHost {
+    let mut target = FakeRemoteTargetHost {
+        sent: Vec::new(),
+        resizes: Vec::new(),
+        capture_text: screen.to_owned(),
+        diff_text: None,
+    };
+    let command = crate::remote::protocol::RemoteCommand::SendPrompt {
+        request_id: "r1".into(),
+        session_id,
+        text: text.into(),
+    };
+    let (events, audit) = crate::remote::bridge::execute_remote_command(
+        &command,
+        RemotePermissionMode::ChatAndApprove,
+        snapshot,
+        &crate::remote::protocol::RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut target,
+    );
+    assert!(audit.is_some());
+    let went = events.iter().any(|event| {
+        matches!(
+            event,
+            crate::remote::protocol::RemoteEvent::CommandResult { ok: true, .. }
+        )
+    });
+    assert_eq!(went, !target.sent.is_empty(), "{events:?}");
+    target
+}
+
+fn reply_keys_440(agent: &str, screen: &str, state: &str, text: &str) -> String {
+    match crate::remote::agent_view::reply_inputs(agent, screen, state, text) {
+        Ok(inputs) => inputs
+            .iter()
+            .map(|input| match input {
+                TerminalInput::Text(text) => format!("'{text}'"),
+                TerminalInput::Key(key) => key.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(reason) => format!("refused: {reason}"),
+    }
+}
+
+/// A question with a list of choices has no use for a line, and the Enter behind
+/// one allowed what it refused: 「いいえ」 chose the Yes under the cursor.
+#[test]
+fn status_440_a_reply_answers_the_question_it_was_written_for() {
+    let refused = |keys: String| keys.starts_with("refused: ");
+    let asked = CLAUDE_BASH_APPROVAL_396;
+    assert_eq!(read_screen_state("claude", asked), ScreenState::Asking);
+    let reply = |text: &str| reply_keys_440("claude", asked, "waiting", text);
+    for yes in ["はい", "Yes", "y", "네", "はい。"] {
+        assert_eq!(reply(yes), "Enter", "{yes}");
+    }
+    let no = approval_keys_of_396(
+        "claude",
+        asked,
+        crate::remote::protocol::ApprovalAction::Deny,
+    );
+    assert!(no.starts_with("Down "), "{no}");
+    for word in ["いいえ", "no", "N", "아니요", "いいえ！"] {
+        assert_eq!(reply(word), no, "{word}");
+    }
+    assert_eq!(reply("1"), "Enter");
+    assert_eq!(reply("２"), "Down Enter");
+    for other in ["テストは後にして", "0", "9", "yes and no", "2 番"] {
+        assert!(refused(reply(other)), "{other}");
+    }
+    // Whatever the session was last said to be: the screen is what takes it.
+    assert!(refused(reply_keys_440("claude", asked, "idle", "続けて")));
+
+    // OpenCode draws its choices in a row, and Escape is its refusal.
+    let opencode =
+        "  ┃  △ Permission required\n  ┃    ← Edit a.txt\n  ┃\n  ┃   Allow once   Always \
+                    allow   Reject   ctrl+f fullscreen  ⇆ select  enter confirm\n";
+    assert_eq!(
+        reply_keys_440("opencode", opencode, "waiting", "いいえ"),
+        "Escape"
+    );
+    assert!(refused(reply_keys_440(
+        "opencode",
+        opencode,
+        "waiting",
+        "続けて"
+    )));
+
+    // Held back by a draft, it is answered once that is gone.
+    let held = claude_433(
+        "Claude has a question for you. It shows once you send or clear what you're typing.",
+        "書きかけ",
+        "",
+    );
+    assert_eq!(read_screen_state("claude", &held), ScreenState::Asking);
+    assert!(refused(reply_keys_440("claude", &held, "waiting", "はい")));
+
+    // A `(y/n)` takes the letter, and any other line as it is.
+    let letter = "Overwrite a.txt? (y/n)\n";
+    let reply = |text: &str| reply_keys_440("aider", letter, "waiting", text);
+    assert_eq!(reply("はい"), "'y' Enter");
+    assert_eq!(reply("いいえ"), "'n' Enter");
+    assert_eq!(reply("a"), "'a' Enter");
+
+    // With nothing asked, a yes or a number is what the person has to say.
+    let rest = claude_433("⏺ Which one? 1. main 2. a branch", "", "? for shortcuts");
+    let working = claude_433("✢ Percolating… (9s · ↓ 86 tokens)", "", "");
+    for (screen, state) in [(&rest, "idle"), (&rest, "waiting"), (&working, "working")] {
+        for text in ["はい", "2", "続けて"] {
+            let typed = format!("'{text}' Enter");
+            assert_eq!(reply_keys_440("claude", screen, state, text), typed);
+        }
+    }
+    // A shell runs its line, whatever is on it.
+    assert_eq!(
+        reply_keys_440("terminal", asked, "running", "ls"),
+        "'ls' Enter"
+    );
+
+    let (snapshot, [_, peer, ..]) = agents_309_world();
+    assert_eq!(phone_440(&snapshot, peer, "続けて", asked).sent, []);
+    let sent = phone_440(&snapshot, peer, "1", asked).sent;
+    assert_eq!(sent[0].1, [TerminalInput::Key("Enter".into())]);
+}
+
+/// Looked at just before it goes, a message is kept from a screen that would not
+/// take it as one.
+#[test]
+fn status_440_a_message_waits_for_the_composer() {
+    let withheld = |screen: &str| withholds_message("claude", screen);
+    let turn = "✢ Percolating… (9s · ↓ 86 tokens)";
+    assert_eq!(withheld(&claude_433("", "", "? for shortcuts")), None);
+    assert_eq!(withheld(&claude_433(turn, "", "")), Some(Withheld::Working));
+    assert_eq!(withheld(CLAUDE_BASH_APPROVAL_396), Some(Withheld::Asking));
+    let transcript = format!(
+        "❯ 直して\n\n⏺ 直しました。\n{RULE_433}\n  Showing detailed transcript · ctrl+o to toggle"
+    );
+    assert_eq!(withheld(&transcript), Some(Withheld::Covered));
+    // Scrolled back, the composer is where it was. Not so in the list of
+    // sessions, or in the conversation of one of its agents.
+    let back = |below: &str| {
+        format!(
+            "⏺ An answer that is\n  of t Jump to bottom · fn+↓ to scroll nough\n\n{RULE_433}\n\
+             ❯\u{a0}次の依頼\n{RULE_433}\n  {below}\n"
+        )
+    };
+    let scrolled = back("⏸ manual mode on");
+    assert_eq!(read_screen_state("claude", &scrolled), ScreenState::Hidden);
+    assert_eq!(withheld(&scrolled), None);
+    assert_eq!(withholds_message("codex", "• done\n"), None);
+}
+
+/// A reply that did not go is in its row again, and a broadcast says whom it did
+/// not reach.
+#[test]
+fn status_440_what_did_not_go_is_told_and_kept() {
+    let (root, mut app, first, second) = reply_279_app("status-440-refused");
+    let reply = |text: &str| AgentSend::Reply { text: text.into() };
+    assert!(app.send_waiting_reply(second, "はい"));
+    assert!(
+        !app.send_waiting_reply(second, "はい"),
+        "the first is on its way"
+    );
+    assert_eq!(reply_279_handed(&app, second), ["はい"]);
+    app.finish_agent_send(second, reply("はい"), Err("tmux".into()));
+    assert_eq!(app.waiting_reply_drafts[&second], "はい");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tf!("返信を送れませんでした: {error}", error = "tmux").as_str())
+    );
+    // What the person has begun since stays.
+    app.waiting_reply_drafts.insert(second, "いいえ".into());
+    app.finish_agent_send(second, reply("はい"), Err("tmux".into()));
+    assert_eq!(app.waiting_reply_drafts[&second], "いいえ");
+    assert!(!app.waiting_reply_drafts.contains_key(&first));
+
+    app.background_tasks.insert(BackgroundKey::Broadcast);
+    app.finish_broadcast(vec![
+        ("one".into(), Ok(())),
+        ("two".into(), Err("busy".into())),
+    ]);
+    let notice = app.notice.clone().unwrap();
+    assert!(notice.contains("two (busy)"), "{notice}");
+    assert!(!notice.contains("one"), "{notice}");
+    assert!(!app.background_tasks.contains(&BackgroundKey::Broadcast));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The same, on a real tmux: a message reaches the pane that was named and not
+/// the one in front, and a pane of another session is never written to.
+#[test]
+fn status_440_a_message_reaches_the_pane_it_names() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let sessions = [
+        Session381::running("exec cat"),
+        Session381::running("exec cat"),
+    ];
+    let (name, other) = (&sessions[0].0, &sessions[1].0);
+    let mut open = tmux_381(&["split-window", "-d", "-t", &format!("{name}:"), "exec cat"]);
+    let opened = run_command_with_timeout(&mut open, PATIENCE_381).unwrap();
+    assert!(opened.status.success(), "{opened:?}");
+    let panes = panes_381(&sessions);
+    let [front, behind] = panes.live(name) else {
+        panic!("{:?}", panes.live(name));
+    };
+    let stranger = &panes.live(other)[0];
+    let target = pane_target(name, &behind.id);
+    app::agent_send::message_agent("aider", &target, "続けて".into()).unwrap();
+    let shows = |target: &str| tmux_capture_screen(target).unwrap().contains("続けて");
+    assert!(within_381(PATIENCE_381, || shows(&target)));
+    assert!(!shows(&pane_target(name, &front.id)));
+    let wrong = pane_target(name, &stranger.id);
+    assert!(app::agent_send::message_agent("aider", &wrong, "続けて".into()).is_err());
+    assert!(!shows(other));
+}
+
+/// Codex CLI's server says of a turn what was asked, and the session it is of
+/// shows that. Two that began together in one folder were left to their screens.
+#[test]
+fn status_440_a_codex_turn_is_told_by_what_was_asked() {
+    use ScreenState::{Ready, Working};
+    let asks = |codex: &mut Codex433, conversation: &str, prompt: &str| {
+        let mut fired = codex.fired("UserPromptSubmit", conversation, "a");
+        fired.payload["prompt"] = prompt.into();
+        codex.app.apply_hook_event(fired);
+    };
+    let shows = |codex: &mut Codex433, requests: [&str; 2]| {
+        let read = |request: &str| {
+            let screen = format!("› {request}\n\n• Working (3s • esc to interrupt)\n\n›\n");
+            read_conversation_preview("codex", &screen)
+        };
+        let ids = codex.ids.clone().into_iter();
+        let previews = ids.zip(requests.map(read)).collect();
+        codex.app.apply_session_previews(previews);
+    };
+    let long = "一覧の並び順を直して。".repeat(40);
+    let (first, second) = ("add a test for\nthe parser", long.as_str());
+    let mut codex = Codex433::new("status-440-codex-together", &["a", "a"]);
+    codex.poll(&[Ready, Ready]);
+    asks(&mut codex, "y", second);
+    asks(&mut codex, "x", first);
+    // The first poll finds one of them at work, and the next one both. What the
+    // pane broke is one prompt all the same.
+    shows(&mut codex, ["add a test for\n  the parser", "前の依頼"]);
+    codex.poll(&[Working, Ready]);
+    assert_eq!(codex.shown(), [Some("x"), None]);
+    shows(&mut codex, ["add a test for\n  the parser", second]);
+    codex.poll(&[Working, Working]);
+    assert_eq!(codex.shown(), [Some("x"), Some("y")]);
+    assert!(codex.app.stray_turns.is_empty());
+    codex.post("Stop", "y", "a");
+    assert_eq!(codex.states(), [WORKING_433, IDLE_433]);
+    assert_eq!(codex.news(), [false, true]);
+    codex.close();
+
+    // Sent to both at once, one prompt says nothing of whose the turn is. One
+    // that only begins alike is another.
+    let mut codex = Codex433::new("status-440-codex-alike", &["a", "a"]);
+    codex.poll(&[Ready, Ready]);
+    asks(&mut codex, "x", "fix it");
+    asks(&mut codex, "y", "fix it");
+    shows(&mut codex, ["fix it", "fix it"]);
+    for _ in 0..3 {
+        codex.poll(&[Working, Working]);
+    }
+    assert_eq!(codex.shown(), [None, None]);
+    codex.app.stray_turns.clear();
+    codex.poll(&[Ready, Ready]);
+    codex.poll(&[Ready, Ready]);
+    asks(&mut codex, "x", "fix it and push");
+    asks(&mut codex, "y", "fix it");
+    shows(&mut codex, ["fix it and push", "fix it"]);
+    codex.poll(&[Working, Working]);
+    assert_eq!(codex.shown(), [Some("x"), Some("y")]);
+    codex.close();
+}
+
+/// A server that a person started outside Operon carries nothing of a pane's.
+/// Its hooks were dropped by the script, and each session with it. They are told
+/// by the conversation, which can also be one of the person's outside Operon.
+#[test]
+fn status_440_a_codex_server_from_outside_operon_reports_too() {
+    use ScreenState::{Ready, Working};
+    let root = temporary_directory("440 out");
+    let data_file = root.join("store-v2.json");
+    let socket = hook_socket_path(&data_file);
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+    let endpoint = hook_endpoint_path(&data_file);
+    fs::write(&endpoint, hook_endpoint_contents(&socket)).unwrap();
+    let payload = br#"{"session_id":"x","prompt":"fix"}"#;
+    for provider in [CliProvider::Claude, CliProvider::Codex] {
+        let script = hook_script_path(&data_file, provider);
+        fs::write(&script, hook_script(provider)).unwrap();
+        let mut command = Command::new("/bin/bash");
+        command.arg("--posix").arg(&script).arg("UserPromptSubmit");
+        for carried in [
+            HOOK_SESSION_ENV,
+            HOOK_LAUNCH_ENV,
+            HOOK_ENDPOINT_ENV,
+            HOOK_SOCKET_ENV,
+            HOOK_EXECUTABLE_ENV,
+            GROK_HOOK_EVENT_ENV,
+        ] {
+            command.env_remove(carried);
+        }
+        assert!(run_with_stdin(&mut command, payload).status.success());
+        // It has posted by the time it ends.
+        let heard = events.recv_timeout(Duration::from_millis(300)).ok();
+        let told = heard.map(|event| (event.source, event.session, event.event));
+        let expected = (provider == CliProvider::Codex)
+            .then(|| (provider, String::new(), "UserPromptSubmit".to_owned()));
+        assert_eq!(told, expected);
+    }
+    fs::remove_dir_all(&root).ok();
+    let nameless = |source: &str| {
+        let body = format!(r#"{{"source":"{source}","session":"","payload":{{}}}}"#);
+        parse_hook_envelope(body.as_bytes())
+    };
+    assert!(nameless("codex").is_some());
+    assert!(nameless("claude").is_none());
+
+    let mut codex = Codex433::new("status-440-outside", &["a"]);
+    let post = |codex: &mut Codex433, event: &str, conversation: &str, prompt: &str| {
+        let mut fired = codex.fired(event, conversation, "a");
+        fired.session.clear();
+        fired.launch_token.clear();
+        fired.payload["prompt"] = prompt.into();
+        codex.app.apply_hook_event(fired);
+    };
+    let id = codex.ids[0];
+    let shows = |codex: &mut Codex433, request: &str| {
+        let preview = ConversationPreview {
+            request: Some(request.to_owned()),
+            reply: None,
+        };
+        codex.app.apply_session_previews(vec![(id, preview)]);
+    };
+    // The person's own, in a window beside Operon and in the same folder.
+    codex.poll(&[Ready]);
+    post(&mut codex, "SessionStart", "elsewhere", "");
+    post(&mut codex, "UserPromptSubmit", "elsewhere", "ship it");
+    shows(&mut codex, "fix the parser");
+    for _ in 0..3 {
+        codex.poll(&[Working]);
+    }
+    assert_eq!(codex.shown(), [None]);
+    // The one on the session's screen, though the other is still at work.
+    for _ in 0..ACTIVITY_CONFIRMATIONS {
+        codex.poll(&[Ready]);
+    }
+    post(&mut codex, "UserPromptSubmit", "x", "fix the parser");
+    codex.poll(&[Working]);
+    assert_eq!(codex.shown(), [Some("x")]);
+    post(&mut codex, "Stop", "elsewhere", "");
+    assert_eq!(codex.states(), [WORKING_433]);
+    post(&mut codex, "Stop", "x", "");
+    assert_eq!(codex.states(), [IDLE_433]);
+    assert_eq!(codex.news(), [true]);
+    codex.close();
+}
+
+/// What Codex CLI runs for a session has the name of the pane that started the
+/// server: `Operon agents` took the caller for that one, and with it the project.
+#[test]
+fn status_440_a_command_is_known_by_its_conversation() {
+    let (mut snapshot, [me, peer, _, other]) = agents_309_world();
+    let at = |id: Uuid, snapshot: &AgentSnapshot| {
+        let mut entries = snapshot.sessions.iter();
+        entries.position(|entry| entry.id == id).unwrap()
+    };
+    let places = [me, peer, other].map(|id| at(id, &snapshot));
+    for (place, conversation) in places.into_iter().zip(["mine", "peers", "others"]) {
+        snapshot.sessions[place].agent = "codex".to_owned();
+        snapshot.sessions[place].conversation = Some(conversation.to_owned());
+    }
+    let listed = |snapshot: &AgentSnapshot, caller: &AgentCaller| {
+        let mut host = Agents309Host::new(Some(snapshot.clone()));
+        let ran = agents_309_run(&mut host, caller, &["list", "--json"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        let told: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+        let sessions = told["sessions"].as_array().unwrap();
+        let own = sessions.iter().find(|session| session["self"] == true);
+        let own = own.map(|session| session["id"].as_str().unwrap().to_owned());
+        (told["project"].as_str().unwrap().to_owned(), own)
+    };
+    let short = |id: Uuid| Some(id.simple().to_string()[..8].to_owned());
+    let told = |conversation: &str| AgentCaller {
+        codex: Some(conversation.to_owned()),
+        ..agents_309_caller(me)
+    };
+    let (a, b) = ("A".to_owned(), "B".to_owned());
+    // The server was started in `me`'s pane, and serves the others too.
+    assert_eq!(listed(&snapshot, &told("mine")), (a.clone(), short(me)));
+    assert_eq!(listed(&snapshot, &told("peers")), (a.clone(), short(peer)));
+    assert_eq!(
+        listed(&snapshot, &told("others")),
+        (b.clone(), short(other))
+    );
+    let mut host = Agents309Host::new(Some(snapshot.clone()));
+    let own = peer.to_string()[..8].to_owned();
+    let sent = agents_309_run(&mut host, &told("peers"), &["send", &own, "次"]);
+    assert_eq!(sent.code, AGENTS_EXIT_TARGET);
+    assert!(host.sent.is_empty());
+    // One that no session is known to show stands in its folder's project.
+    let mut stranger = told("new");
+    let mut projects = snapshot.projects.iter();
+    let folder = projects.find(|project| project.name == "B").unwrap();
+    stranger.directory = folder.path.clone();
+    assert_eq!(listed(&snapshot, &stranger), (b.clone(), None));
+    // The name still tells where nothing speaks against it.
+    let place = places[0];
+    snapshot.sessions[place].conversation = None;
+    assert_eq!(listed(&snapshot, &told("new")), (a.clone(), short(me)));
+    assert_eq!(listed(&snapshot, &stranger), (b, None));
+    // An agent of another kind that runs `codex exec` is the caller.
+    snapshot.sessions[place].agent = "gemini".to_owned();
+    snapshot.sessions[place].conversation = Some("mine".to_owned());
+    assert_eq!(listed(&snapshot, &told("inner")), (a.clone(), short(me)));
+    snapshot.sessions[place].agent = "claude".to_owned();
+    let claude = AgentCaller {
+        claude: Some("mine".to_owned()),
+        ..told("inner")
+    };
+    assert_eq!(listed(&snapshot, &claude), (a, short(me)));
+
+    // The window writes the conversation down as it knows it.
+    let mut codex = Codex433::new("status-440-conversation", &["a", "b"]);
+    codex.app.store.sessions[0].native_session_id = Some("old".to_owned());
+    codex.app.store.sessions[1].native_session_id = Some("kept".to_owned());
+    let facts = codex.app.pane_facts.entry(codex.ids[0]).or_default();
+    facts.owner = Some(HookOwner {
+        source: CliProvider::Codex,
+        conversation: Some("now".to_owned()),
+        process: None,
+    });
+    let written = codex.app.agent_snapshot(1);
+    let of = |id: Uuid| written.sessions[at(id, &written)].conversation.clone();
+    assert_eq!(of(codex.ids[0]).as_deref(), Some("now"));
+    assert_eq!(of(codex.ids[1]).as_deref(), Some("kept"));
+    codex.close();
+}
+
+/// A stand-in for OpenCode: what its screen is drawn from, and the events it
+/// tells a plugin of. `Date.now` runs ahead where the plugin would have waited.
+const OPENCODE_440: &str = r#"
+import plugin from "./opencode/plugins/operon-status/tui.js"
+const statuses = {}, parents = {}, asked = {}, messages = {}
+let page = { type: "home" }
+let hear
+const data = {
+  session: {
+    get: () => ({ location: { directory: "/project" } }),
+    root: (id) => parents[id] ?? id,
+    family: (id) => [id, ...Object.keys(parents).filter((child) => parents[child] === id)],
+    status: (id) => statuses[id] ?? "idle",
+    permission: { list: (id) => asked[id] },
+    form: { list: () => undefined },
+    message: { list: (id) => messages[id] },
+  },
+  listen: (heard) => ((hear = heard), () => {}),
+}
+const fire = (type, sessionID = "one", more = {}) => hear({ details: { type, data: { sessionID, ...more } } })
+const rest = () => new Promise((done) => setTimeout(done, 350))
+const begins = (id = "one") => {
+  statuses[id] = "running"
+  fire("session.execution.started", id)
+}
+const ends = async (how, id = "one") => {
+  statuses[id] = "idle"
+  fire(`session.execution.${how}`, id)
+  await rest()
+}
+const answers = () => fire("session.step.started")
+
+const stop = plugin.setup({ data, ui: { router: { current: () => page } } })
+await stop
+
+// A turn, with a question in it and another conversation ending beside it.
+page = { type: "session", sessionID: "one" }
+fire("session.inbox.enqueued", "one", { inboxID: "i", item: { type: "user", payload: { text: "直して" } } })
+statuses.one = "running"
+fire("session.inbox.delivered", "one", { inboxID: "i" })
+begins()
+answers()
+asked.one = [{ id: "q" }]
+fire("permission.asked")
+fire("permission.asked")
+fire("session.execution.succeeded", "elsewhere")
+asked.one = []
+fire("permission.replied")
+await ends("succeeded")
+
+// `/compact`, which asks the model nothing.
+begins()
+await ends("succeeded")
+// Stopped by the person.
+begins()
+answers()
+await ends("interrupted")
+// Failed.
+begins()
+answers()
+await ends("failed")
+
+// A command behind `!`, with the composer free.
+messages.one = [{ type: "shell", status: "running" }]
+fire("session.shell.started")
+messages.one = [{ type: "shell", status: "exited" }]
+fire("session.shell.ended")
+await rest()
+
+// A subagent that outlives the turn, and wakes the conversation again.
+begins()
+answers()
+parents.two = "one"
+statuses.two = "running"
+await ends("succeeded")
+statuses.two = "idle"
+fire("session.execution.succeeded", "two")
+begins()
+answers()
+await ends("succeeded")
+
+// Nothing new for ten seconds, and then the start page.
+const clock = Date.now
+Date.now = () => clock() + 10000
+fire("session.execution.succeeded", "elsewhere")
+page = { type: "home" }
+fire("session.execution.succeeded", "elsewhere")
+;(await stop)()
+"#;
+
+/// OpenCode was read off its screen alone, where a menu hides the state and a
+/// turn that ended looks like one that was stopped. Its plugin tells the state
+/// OpenCode itself draws from: this is the plugin as Operon writes it, loaded
+/// as OpenCode loads it, heard by Operon's own socket.
+#[test]
+fn status_440_opencode_tells_what_it_is_doing() {
+    let root = temporary_directory("440 oc");
+    let data_file = root.join("data").join("store-v2.json");
+    let config = root.join("opencode");
+    fs::create_dir_all(&config).unwrap();
+    let socket = hook_socket_path(&data_file);
+    write_hook_runtime(&data_file, &socket, &[CliProvider::OpenCode]).unwrap();
+    install_opencode_plugin(&data_file, &config, false).unwrap();
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+
+    // OpenCode's own part of the plugin's imports.
+    let library = root.join("node_modules/@opencode/plugin");
+    fs::create_dir_all(&library).unwrap();
+    let module = r#"{ "type": "module", "exports": { "./tui": "./tui.js" } }"#;
+    fs::write(root.join("package.json"), r#"{ "type": "module" }"#).unwrap();
+    fs::write(library.join("package.json"), module).unwrap();
+    let define = "export const Plugin = { define: (plugin) => plugin }\n";
+    fs::write(library.join("tui.js"), define).unwrap();
+    fs::write(root.join("opencode.js"), OPENCODE_440).unwrap();
+
+    let run = |operon: bool| {
+        let mut opencode = node_in(&root);
+        opencode.arg("opencode.js");
+        for carried in [HOOK_SESSION_ENV, HOOK_LAUNCH_ENV, HOOK_ENDPOINT_ENV] {
+            opencode.env_remove(carried);
+        }
+        if operon {
+            opencode
+                .env(HOOK_SESSION_ENV, "operon-x")
+                .env(HOOK_LAUNCH_ENV, "tok")
+                .env(HOOK_ENDPOINT_ENV, hook_endpoint_path(&data_file));
+        }
+        opencode.output().unwrap()
+    };
+    let output = run(true);
+    let trouble = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{trouble}");
+    let heard: Vec<HookEvent> = events.try_iter().collect();
+
+    let mut turn = Turn433::new(CliProvider::OpenCode);
+    let read: Vec<_> = heard
+        .iter()
+        .map(|event| {
+            assert_eq!(event.source, CliProvider::OpenCode);
+            assert_eq!((&*event.session, &*event.launch_token), ("operon-x", "tok"));
+            let mut said = event.event.clone();
+            for mark in ["background", "repeated"] {
+                if event.payload.get(mark).is_some() {
+                    said = format!("{said} {mark}");
+                }
+            }
+            let state = turn.hook(&event.event, event.payload.clone()).unwrap();
+            (said, state, turn.told())
+        })
+        .collect();
+    let read: Vec<_> = read
+        .iter()
+        .map(|(said, state, told)| (said.as_str(), *state, told.first().copied()))
+        .collect();
+    use ActivityNotice::{Finished, NeedsInput};
+    use AgentActivity::{AwaitingInput, Idle, Working};
+    assert_eq!(
+        read,
+        [
+            ("SessionStart", Idle, None),
+            ("Working", Working, None),
+            ("UserPromptSubmit", Working, None),
+            ("PermissionRequest", AwaitingInput, Some(NeedsInput)),
+            ("Working", Working, None),
+            ("Stop", Idle, Some(Finished)),
+            // `/compact`
+            ("Working", Working, None),
+            ("Idle", Idle, None),
+            // Stopped
+            ("Working", Working, None),
+            ("Idle", Idle, None),
+            // Failed
+            ("Working", Working, None),
+            ("StopFailure", Idle, Some(Finished)),
+            // `!`
+            ("Working background", Working, None),
+            ("Idle", Idle, None),
+            // A subagent
+            ("Working", Working, None),
+            ("Working background", Working, None),
+            ("Working", Working, None),
+            ("Stop", Idle, Some(Finished)),
+            // Said again, and the start page
+            ("Idle repeated", Idle, None),
+            ("SessionStart", Idle, None),
+        ]
+    );
+    let asked = |event: &HookEvent| event.event == "UserPromptSubmit";
+    let asked = heard.iter().find(|event| asked(event)).unwrap();
+    assert_eq!(hook_prompt(&asked.payload), Some("直して"));
+    assert_eq!(hook_conversation(&asked.payload).as_deref(), Some("one"));
+
+    // OpenCode outside Operon has the plugin too, and nothing to say.
+    fs::write(
+        root.join("opencode.js"),
+        r#"
+import plugin from "./opencode/plugins/operon-status/tui.js"
+if (await plugin.setup({})) process.exit(1)
+"#,
+    )
+    .unwrap();
+    let output = run(false);
+    assert!(output.status.success(), "{output:?}");
+    // Nor where Operon is gone, and its reporter with it.
+    fs::remove_file(hook_script_path(&data_file, CliProvider::OpenCode)).unwrap();
+    let output = run(true);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(events.try_iter().count(), 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The plugin knows what is under a menu, so the screen is asked only once it
+/// has gone silent; and it says a state again for an Operon that was started
+/// after it, which is told the state and not notified of it.
+#[test]
+fn status_440_opencode_is_believed_over_its_screen() {
+    use ScreenState::{Asking, Ready, Working};
+    let none = || serde_json::json!({});
+    let mut turn = Turn433::new(CliProvider::OpenCode);
+    turn.hook("Working", none());
+    // Seven polls are within the grace, and it is said again before the end.
+    for _ in 0..2 {
+        assert_eq!(turn.screens(&[Asking; 5]), WORKING_433);
+        turn.hook("Working", none());
+    }
+    turn.hook("Idle", none());
+    assert_eq!(turn.screens(&[Working; 5]), IDLE_433);
+    turn.hook("PermissionRequest", serde_json::json!({"question_id": "q"}));
+    assert_eq!(turn.screens(&[Working; 5]), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    turn.quiet();
+    assert_eq!(turn.screens(&[Ready; 2]), IDLE_433);
+
+    let mut pane = Codex433::of(CliProvider::OpenCode, "status-440-opencode", &["a"]);
+    let id = pane.ids[0];
+    let say = |pane: &mut Codex433, event: &str, repeated: bool| {
+        let mut said = hook_event(CliProvider::OpenCode, event, none());
+        said.session = managed_tmux_name(id);
+        said.launch_token = format!("launch {id}");
+        said.payload["session_id"] = "one".into();
+        if repeated {
+            said.payload["repeated"] = true.into();
+        }
+        pane.app.apply_hook_event(said);
+        (pane.states()[0], pane.news()[0])
+    };
+    // An Operon started while OpenCode was at work, and again when it asked.
+    assert_eq!(say(&mut pane, "Working", true), (WORKING_433, false));
+    assert_eq!(
+        say(&mut pane, "PermissionRequest", true),
+        (ASKING_433, false)
+    );
+    assert_eq!(say(&mut pane, "Working", false), (WORKING_433, false));
+    // Said again, the state is as fresh as on the first day.
+    let long_ago = Instant::now() - Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
+    let status = pane.app.hook_status.get_mut(&id).unwrap();
+    status.received_at = long_ago;
+    let before = status.clone();
+    assert_eq!(say(&mut pane, "Working", true), (WORKING_433, false));
+    let status = pane.app.hook_status[&id].clone();
+    assert!(status.received_at > long_ago);
+    let received_at = long_ago;
+    assert_eq!(
+        HookStatus {
+            received_at,
+            ..status
+        },
+        before
+    );
+    // The end of the turn is news, and the one that was missed is not.
+    assert_eq!(say(&mut pane, "Stop", false), (IDLE_433, true));
+    assert_eq!(say(&mut pane, "Working", false), (WORKING_433, false));
+    assert_eq!(say(&mut pane, "Idle", true), (IDLE_433, false));
+    pane.close();
+
+    // No other CLI says anything twice.
+    let twice = serde_json::json!({"repeated": true});
+    let of = |source: CliProvider| is_repeated_event(&hook_event(source, "Stop", twice.clone()));
+    assert!(of(CliProvider::OpenCode));
+    assert!(!of(CliProvider::Claude));
+}
+
+/// OpenCode runs whatever is in its plugin folder, the person's own and other
+/// tools' beside Operon's.
+#[test]
+fn status_440_the_opencode_plugin_leaves_the_others_alone() {
+    let root = temporary_directory("440-plugin");
+    let home = root.join("home");
+    let config = opencode_config_root(&home);
+    assert_eq!(config, home.join(".config/opencode"));
+    let data_file = root.join("data").join("store-v2.json");
+    let plugin = opencode_plugin_path(&config);
+    // An account's sessions are sent to another configuration folder.
+    let mut accounts = AgentAccounts::default();
+    let folder = root.join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let account = register_account(&mut accounts, "opencode", "work", &folder).unwrap();
+    let variables = account_variables(&accounts, Some(account));
+    let of_config = |(key, _): &&(&str, String)| *key == OPENCODE_CONFIG_ENV;
+    let (_, read_from) = variables.iter().find(of_config).unwrap();
+    let of_account = opencode_plugin_path(&Path::new(read_from).join("opencode"));
+    let apply = |enabled: bool, opencode: bool| {
+        let tools = ToolStatus {
+            git: true,
+            tmux: true,
+            codex: false,
+            claude: false,
+            antigravity: false,
+            opencode,
+            grok: false,
+            gh: false,
+        };
+        let socket = root.join("hook.sock");
+        let (installs, _) = apply_hooks(&data_file, &home, &socket, &tools, enabled, &accounts);
+        let files = hook_target_files(&home, &tools, &accounts, StatusLineMode::Off);
+        for path in [&plugin, &of_account] {
+            let listed = files.contains(&(CliProvider::OpenCode, path.clone()));
+            assert_eq!(listed, opencode);
+            assert_eq!(path.exists(), enabled && opencode);
+        }
+        let mut installs = installs.into_iter();
+        let own = |install: &HookInstall| install.provider == CliProvider::OpenCode;
+        installs.find(own).unwrap().state
+    };
+
+    let other = config.join("plugins/other.js");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "theirs").unwrap();
+    assert_eq!(apply(true, true), HookInstallState::Installed);
+    assert_eq!(fs::read_to_string(&plugin).unwrap(), opencode_plugin());
+    let reporter = hook_script_path(&data_file, CliProvider::OpenCode);
+    let reports = fs::read_to_string(&reporter).unwrap();
+    for name in [HOOK_SESSION_ENV, HOOK_LAUNCH_ENV, HOOK_ENDPOINT_ENV] {
+        assert!(reports.contains(&format!("{name}: ")), "{name}");
+    }
+    assert!(reports.contains(&format!("^{HOOK_SOCKET_ENV}=")));
+
+    // Every OpenCode that is open loads a file again that is written.
+    let written = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+    let first = written(&plugin);
+    apply(true, true);
+    assert_eq!(written(&plugin), first);
+    fs::write(&plugin, "an older Operon's").unwrap();
+    apply(true, true);
+    assert_eq!(fs::read_to_string(&plugin).unwrap(), opencode_plugin());
+
+    // Off, and off again; then with OpenCode gone from the Mac.
+    let beside = plugin.with_file_name("notes.txt");
+    fs::write(&beside, "theirs").unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            apply(false, true),
+            HookInstallState::NotInstalled(_)
+        ));
+        assert!(!plugin.exists());
+        assert!(beside.exists());
+    }
+    fs::remove_file(&beside).unwrap();
+    apply(true, true);
+    assert!(plugin.exists());
+    assert!(matches!(
+        apply(true, false),
+        HookInstallState::NotInstalled(_)
+    ));
+    assert!(!plugin.parent().unwrap().exists());
+    assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
     fs::remove_dir_all(&root).ok();
 }

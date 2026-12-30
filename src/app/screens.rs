@@ -9096,12 +9096,12 @@ impl OperonApp {
             .join("\n");
         let msg = format_code_context_for_agent(&doc.path, start, end, &snippet, None);
         if let Some(target) = self.diff_comment_target(project_id) {
-            let (tid, tmux) = (target.id, target.tmux_name.clone());
+            let tid = target.id;
             if let Some(refusal) = self.agent_send_refusal(tid) {
                 self.notice = Some(refusal.into());
                 return;
             }
-            self.send_to_agent(tid, tmux, AgentSend::CodeContext, move || msg);
+            self.send_to_agent(tid, AgentSend::CodeContext, move || msg);
         } else {
             self.open_project_session_setup(project_id);
             self.goal_input = if self.goal_input.trim().is_empty() {

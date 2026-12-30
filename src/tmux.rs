@@ -597,43 +597,204 @@ const BARE_OPTIONS: [&str; 9] = [
     "--auto",
 ];
 
-/// Whether the arguments of a CLI's process ask it for one answer, or for a
-/// server, rather than for a conversation on the terminal (change 433). `ps`
-/// prints them without their quotes, so nothing counts past the first word that
-/// can be neither an option nor the value of one: it may be the prompt.
+/// How one CLI is asked for something other than a conversation, in words from
+/// its own `--help` (2026-12-30).
+#[derive(Default)]
+struct OneShot {
+    /// The options that ask for one answer, and those whose words open a
+    /// conversation.
+    options: &'static [&'static str],
+    opens: &'static [&'static str],
+    /// The commands no prompt begins with, whatever follows them.
+    commands: &'static [&'static str],
+    /// The commands one can begin with (`claude auth が通らない`): they count
+    /// alone, before an option, and before one of `COMMAND_ACTIONS`.
+    topics: &'static [&'static str],
+    /// The commands that read as an order (`claude update the docs`): they
+    /// count alone and before an option.
+    orders: &'static [&'static str],
+}
+
+/// What the commands in `OneShot::topics` are told to do.
+const COMMAND_ACTIONS: [&str; 27] = [
+    "add",
+    "add-from-claude-desktop",
+    "add-json",
+    "configure",
+    "create",
+    "details",
+    "disable",
+    "enable",
+    "get",
+    "help",
+    "import",
+    "install",
+    "list",
+    "login",
+    "logout",
+    "marketplace",
+    "pair",
+    "remove",
+    "rm",
+    "serve",
+    "show",
+    "start",
+    "status",
+    "stop",
+    "uninstall",
+    "update",
+    "validate",
+];
+
+fn one_shot(provider: CliProvider) -> OneShot {
+    match provider {
+        // `agents` and `attach` open a screen of their own.
+        CliProvider::Claude => OneShot {
+            options: &["-p", "--print"],
+            commands: &["accept-program", "auto-mode", "setup-token", "ultrareview"],
+            topics: &["auth", "gateway", "mcp", "plugin", "plugins"],
+            orders: &[
+                "doctor", "import", "install", "kill", "logs", "purge", "respawn", "rm", "stop",
+                "update", "upgrade",
+            ],
+            ..OneShot::default()
+        },
+        // `agentview` opens a screen of its own.
+        CliProvider::Gemini => OneShot {
+            options: &["-p", "--print", "--prompt"],
+            opens: &["-i", "--prompt-interactive"],
+            commands: &["acp", "mic-serve", "remote-control"],
+            topics: &["changelog", "mcp", "plugin", "plugins"],
+            orders: &[
+                "agent",
+                "agents",
+                "conversations",
+                "help",
+                "install",
+                "login",
+                "logout",
+                "models",
+                "server",
+                "update",
+                "usage",
+            ],
+        },
+        // `dashboard` opens a screen of its own, and `persist` can attach to one.
+        CliProvider::Grok => OneShot {
+            options: &["-p", "--single", "--prompt-file", "--prompt-json"],
+            commands: &[
+                "agent-host",
+                "ah",
+                "completions",
+                "disk-usage",
+                "du",
+                "generate-rule",
+                "whoami",
+            ],
+            topics: &["agent", "bedrock", "mcp", "plugin", "worktree"],
+            orders: &[
+                "about",
+                "automations",
+                "clone",
+                "cloud",
+                "doctor",
+                "env",
+                "export",
+                "help",
+                "inspect",
+                "leader",
+                "login",
+                "logout",
+                "memory",
+                "models",
+                "rule",
+                "sessions",
+                "setup",
+                "team",
+                "trace",
+                "update",
+                "usage",
+                "version",
+                "worker",
+                "wrap",
+            ],
+            ..OneShot::default()
+        },
+        // `agents`, `resume` and `fork` open a conversation.
+        CliProvider::Codex => OneShot {
+            commands: &[
+                "exec",
+                "e",
+                "app-server",
+                "exec-server",
+                "mcp-server",
+                "migrate-nfs-db",
+                "migrate-rollouts",
+                "remote-control",
+            ],
+            topics: &["completion", "mcp", "plugin", "sandbox"],
+            orders: &[
+                "app",
+                "archive",
+                "debug",
+                "delete",
+                "doctor",
+                "features",
+                "help",
+                "login",
+                "logout",
+                "queue",
+                "review",
+                "unarchive",
+                "update",
+            ],
+            ..OneShot::default()
+        },
+        // The word it takes is a folder and never a prompt. `mini` is a
+        // conversation.
+        CliProvider::OpenCode => OneShot {
+            opens: &["-p", "--prompt"],
+            commands: &[
+                "run",
+                "serve",
+                "service",
+                "acp",
+                "api",
+                "auth",
+                "debug",
+                "machine",
+                "mcp",
+                "models",
+                "pair",
+                "plugin",
+                "reload",
+                "session",
+                "stats",
+                "uninstall",
+                "update",
+                "upgrade",
+            ],
+            ..OneShot::default()
+        },
+    }
+}
+
+/// Whether the arguments of a CLI's process ask it for one answer, for a server
+/// or for a command of its own, rather than for a conversation on the terminal
+/// (changes 433 and 440). `ps` prints them without their quotes, so nothing
+/// counts past the first word that can be neither an option nor the value of
+/// one, since it may be the prompt, and a command a prompt can begin with
+/// counts only where no prompt follows it.
 pub(crate) fn cli_runs_once(provider: CliProvider, args: &str) -> bool {
-    // The options and the commands that do, and the options whose words open a
-    // conversation.
-    let (options, commands, opens): (&[&str], &[&str], &[&str]) = match provider {
-        CliProvider::Claude => (&["-p", "--print"], &[], &[]),
-        CliProvider::Gemini => (
-            &["-p", "--print", "--prompt"],
-            &[],
-            &["-i", "--prompt-interactive"],
-        ),
-        CliProvider::Grok => (
-            &["-p", "--single", "--prompt-file", "--prompt-json"],
-            &[],
-            &[],
-        ),
-        CliProvider::Codex => (
-            &[],
-            &["exec", "e", "app-server", "exec-server", "mcp-server"],
-            &[],
-        ),
-        CliProvider::OpenCode => (
-            &[],
-            &["run", "serve", "service", "acp"],
-            &["-p", "--prompt"],
-        ),
-    };
+    let known = one_shot(provider);
     let mut after_option = false;
-    for word in args.split_whitespace().skip(1) {
+    let mut words = args.split_whitespace().skip(1).peekable();
+    while let Some(word) = words.next() {
         let name = word.split('=').next().unwrap_or(word);
-        if options.contains(&name) || commands.contains(&word) {
+        if known.options.contains(&name) || known.commands.contains(&word) {
             return true;
         }
-        if opens.contains(&name) {
+        if known.opens.contains(&name) {
             return false;
         }
         if word.starts_with('-') {
@@ -641,7 +802,11 @@ pub(crate) fn cli_runs_once(provider: CliProvider, args: &str) -> bool {
                 BARE_OPTIONS.contains(&name) || name == "-c" && provider != CliProvider::Codex;
             after_option = name == word && !bare;
         } else if !std::mem::take(&mut after_option) {
-            return false;
+            let (topic, next) = (known.topics.contains(&word), words.peek());
+            return (topic || known.orders.contains(&word))
+                && next.is_none_or(|next| {
+                    next.starts_with('-') || topic && COMMAND_ACTIONS.contains(next)
+                });
         }
     }
     false
@@ -2556,7 +2721,11 @@ pub(crate) type TrustPhrase = (&'static str, &'static str);
 /// recognised by its option alone.
 ///
 /// Lowercase throughout: the screen is lowercased before it is searched.
-pub(crate) const TRUST_PROMPT_MARKERS: [TrustPhrase; 6] = [
+pub(crate) const TRUST_PROMPT_MARKERS: [TrustPhrase; 7] = [
+    // Claude Code and Codex since they rewrote theirs, in the same three words.
+    // The question mark is part of it: without one, the affirmative option of
+    // Claude Code and `agy` would be a reason to believe the screen asks.
+    ("trust this folder?", "2026-12-30"),
     (
         "quick safety check: is this a project you created or one you trust",
         "2026-09-17",
@@ -2578,12 +2747,15 @@ pub(crate) const TRUST_PROMPT_MARKERS: [TrustPhrase; 6] = [
 ];
 
 /// The affirmative option, as each CLI prints it on its own line.
-pub(crate) const TRUST_PROMPT_YES: [TrustPhrase; 3] = [
+pub(crate) const TRUST_PROMPT_YES: [TrustPhrase; 4] = [
     // Claude Code and Antigravity's `agy` word it identically.
     ("yes, i trust this folder", "2026-09-17"),
     // Codex. Note it carries no "trust": the option half cannot stand in for
     // the recognition half.
     ("yes, continue", "2026-09-17"),
+    // Codex since its rewrite. What it asks about hooks a person has not
+    // approved offers `Trust all and continue`, which this does not match.
+    ("trust and continue", "2026-12-30"),
     ("yes, i trust the authors", "UNOBSERVED"),
 ];
 
@@ -2591,9 +2763,10 @@ pub(crate) const TRUST_PROMPT_YES: [TrustPhrase; 3] = [
 /// have to be found in screen order before the cursor's distance from the
 /// affirmative one can be counted, and on Claude Code the refusing option is
 /// the one the cursor starts on.
-pub(crate) const TRUST_PROMPT_NO: [TrustPhrase; 3] = [
+pub(crate) const TRUST_PROMPT_NO: [TrustPhrase; 4] = [
     ("no, exit", "2026-09-17"),
     ("no, quit", "2026-09-17"),
+    ("back to agent command center", "2026-12-30"),
     ("no, don't trust", "UNOBSERVED"),
 ];
 

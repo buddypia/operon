@@ -1,0 +1,45 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "f4a82d5d2941b3bd"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked the_reworded_trust_prompts_are_answered_like_the_ones_they_replaced
+  - F2 empirical-test :: cargo test --locked status_440_the_phone_hears_of_every_session_that_begins_to_wait
+  - F3 empirical-test :: cargo test --locked status_440_a_command_of_the_cli_itself_is_not_a_conversation
+  - F4 empirical-test :: cargo test --locked status_440_a_turn_the_person_stopped_reads_as_stopped
+  - F5 empirical-test :: cargo test --locked status_440_a_stopped_turn_is_over_at_once_and_is_no_news
+  - F6 empirical-test :: cargo test --locked status_440_a_poll_knows_the_pane_of_the_agent_and_when_it_has_left
+  - F7 empirical-test :: cargo test --locked status_440_what_is_sent_goes_to_the_pane_of_the_agent
+  - F8 empirical-test :: cargo test --locked status_440_a_message_reaches_the_pane_it_names
+  - F9 empirical-test :: cargo test --locked status_440_a_reply_answers_the_question_it_was_written_for
+  - F10 empirical-test :: cargo test --locked status_440_a_message_waits_for_the_composer
+  - F11 empirical-test :: cargo test --locked status_440_what_did_not_go_is_told_and_kept
+  - F12 empirical-test :: cargo test --locked status_440_a_codex_turn_is_told_by_what_was_asked
+  - F13 empirical-test :: cargo test --locked status_440_a_codex_server_from_outside_operon_reports_too
+  - F14 empirical-test :: cargo test --locked status_440_a_command_is_known_by_its_conversation
+  - F15 empirical-test :: cargo test --locked status_440_opencode_tells_what_it_is_doing
+  - F16 empirical-test :: cargo test --locked status_440_opencode_is_believed_over_its_screen
+  - F17 empirical-test :: cargo test --locked status_440_the_opencode_plugin_leaves_the_others_alone
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/440-status-leftovers/mutations.py

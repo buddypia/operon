@@ -44,6 +44,12 @@ pub(crate) struct AgentEntry {
     pub(crate) branch: Option<String>,
     pub(crate) folder: PathBuf,
     pub(crate) tmux_name: String,
+    /// The pane the agent is in, where the session has more than one: `%12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pane: Option<String>,
+    /// The conversation it shows, which a command an agent runs is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation: Option<String>,
     pub(crate) state: String,
     /// Unix epoch seconds when the current `working` turn began (change 345).
     /// Stored as a start timestamp rather than elapsed seconds so the snapshot
@@ -54,6 +60,16 @@ pub(crate) struct AgentEntry {
     /// filled, from the local runtime meter when available (change 345).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_percent: Option<u8>,
+}
+
+impl AgentEntry {
+    /// Where its screen is read and what is sent to it goes, as tmux takes it.
+    pub(crate) fn target(&self) -> String {
+        match &self.pane {
+            Some(pane) => pane_target(&self.tmux_name, pane),
+            None => self.tmux_name.clone(),
+        }
+    }
 }
 
 pub(crate) const AGENT_STATE_IDLE: &str = "idle";
@@ -118,17 +134,20 @@ pub(crate) trait AgentHost {
     /// One wait between looks at the snapshot.
     fn pause(&mut self);
     /// The visible screen only: what the agent is showing right now.
-    fn visible_screen(&mut self, tmux_name: &str) -> Result<String>;
+    fn visible_screen(&mut self, target: &str) -> Result<String>;
     /// The last `lines` lines of screen and scrollback.
-    fn tail(&mut self, tmux_name: &str, lines: usize) -> Result<String>;
+    fn tail(&mut self, target: &str, lines: usize) -> Result<String>;
     /// `text` and Enter, typed into the terminal.
-    fn send(&mut self, tmux_name: &str, text: &str) -> Result<()>;
+    fn send(&mut self, target: &str, text: &str) -> Result<()>;
 }
 
 /// Who is asking: the managed terminal named in `HOOK_SESSION_ENV`, if any,
 /// and the directory the command was run in.
 pub(crate) struct AgentCaller {
     pub(crate) tmux_name: Option<String>,
+    /// The conversation that Codex CLI and Claude Code each say it is run in.
+    pub(crate) codex: Option<String>,
+    pub(crate) claude: Option<String>,
     pub(crate) directory: PathBuf,
 }
 
@@ -151,14 +170,14 @@ impl AgentHost for LiveAgentHost {
         thread::sleep(Duration::from_secs(1));
     }
 
-    fn visible_screen(&mut self, tmux_name: &str) -> Result<String> {
-        tmux_capture_screen(tmux_name)
+    fn visible_screen(&mut self, target: &str) -> Result<String> {
+        tmux_capture_screen(target)
     }
 
-    fn tail(&mut self, tmux_name: &str, lines: usize) -> Result<String> {
+    fn tail(&mut self, target: &str, lines: usize) -> Result<String> {
         let mut command = tmux_command();
         let start = format!("-{lines}");
-        command.args(["capture-pane", "-p", "-J", "-S", &start, "-t", tmux_name]);
+        command.args(["capture-pane", "-p", "-J", "-S", &start, "-t", target]);
         let limited = run_command_with_output_limit(
             &mut command,
             Duration::from_secs(10),
@@ -173,9 +192,9 @@ impl AgentHost for LiveAgentHost {
         Ok(String::from_utf8_lossy(&limited.output.stdout).to_string())
     }
 
-    fn send(&mut self, tmux_name: &str, text: &str) -> Result<()> {
+    fn send(&mut self, target: &str, text: &str) -> Result<()> {
         tmux_send_input(
-            tmux_name,
+            target,
             &[
                 TerminalInput::Text(text.to_owned()),
                 TerminalInput::Key("Enter".into()),
@@ -187,10 +206,11 @@ impl AgentHost for LiveAgentHost {
 /// The entry `src/main.rs` calls when the first argument is
 /// `AGENTS_CLI_SUBCOMMAND`. Opens no window and takes no lock.
 pub(crate) fn run_agents_cli(arguments: &[String]) -> i32 {
+    let said = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
     let caller = AgentCaller {
-        tmux_name: std::env::var(HOOK_SESSION_ENV)
-            .ok()
-            .filter(|name| !name.is_empty()),
+        tmux_name: said(HOOK_SESSION_ENV),
+        codex: said("CODEX_THREAD_ID"),
+        claude: said("CLAUDE_CODE_SESSION_ID"),
         directory: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
     let mut host = LiveAgentHost {
@@ -260,17 +280,43 @@ fn fresh_snapshot(host: &mut dyn AgentHost) -> Result<AgentSnapshot, CliOutcome>
     }
 }
 
+/// The session the command was run in: the one that shows the conversation the
+/// command was told of, else the one whose terminal is named.
+///
+/// The name is that of the pane a CLI was started in. Codex CLI runs the
+/// commands of all its panes from one server, which was started in one of them
+/// (change 440), so what it runs goes by the name only where nothing speaks
+/// against it.
+fn caller_session<'a>(caller: &AgentCaller, snapshot: &'a AgentSnapshot) -> Option<&'a AgentEntry> {
+    let mut told = [&caller.codex, &caller.claude].into_iter().flatten();
+    let shown = |conversation: &String| {
+        let mut entries = snapshot.sessions.iter();
+        entries.find(|entry| entry.conversation.as_ref() == Some(conversation))
+    };
+    if let Some(entry) = told.find_map(shown) {
+        return Some(entry);
+    }
+    let name = caller.tmux_name.as_ref()?;
+    let mut entries = snapshot.sessions.iter();
+    let named = entries.find(|entry| &entry.tmux_name == name)?;
+    let kind = cli_provider_for_agent(&named.agent);
+    let from_server = caller.codex.is_some() && matches!(kind, None | Some(CliProvider::Codex));
+    let elsewhere = || {
+        let project = folder_project(caller, snapshot);
+        project.is_some_and(|project| project != named.project_id)
+    };
+    let another = from_server && (named.conversation.is_some() || elsewhere());
+    (!another).then_some(named)
+}
+
 /// The caller's project: its own session's, else the nearest registered
 /// folder at or above where it stands.
 fn caller_project(caller: &AgentCaller, snapshot: &AgentSnapshot) -> Option<Uuid> {
-    if let Some(entry) = caller.tmux_name.as_ref().and_then(|name| {
-        snapshot
-            .sessions
-            .iter()
-            .find(|entry| &entry.tmux_name == name)
-    }) {
-        return Some(entry.project_id);
-    }
+    let own = caller_session(caller, snapshot).map(|entry| entry.project_id);
+    own.or_else(|| folder_project(caller, snapshot))
+}
+
+fn folder_project(caller: &AgentCaller, snapshot: &AgentSnapshot) -> Option<Uuid> {
     let projects: Vec<Project> = snapshot
         .projects
         .iter()
@@ -378,7 +424,8 @@ fn agents_list(
         [flag] if flag == "--json" => true,
         _ => return fail(AGENTS_EXIT_USAGE, agents_usage()),
     };
-    let is_self = |entry: &AgentEntry| caller.tmux_name.as_deref() == Some(&entry.tmux_name);
+    let own = caller_session(caller, snapshot).map(|entry| entry.id);
+    let is_self = |entry: &AgentEntry| own == Some(entry.id);
     let sessions: Vec<&AgentEntry> = snapshot
         .sessions
         .iter()
@@ -478,7 +525,7 @@ fn agents_read(
         Ok(entry) => entry,
         Err(outcome) => return outcome,
     };
-    match host.tail(&entry.tmux_name, lines) {
+    match host.tail(&entry.target(), lines) {
         Ok(text) => {
             let text: String = strip_terminal_escapes(&text)
                 .chars()
@@ -542,7 +589,7 @@ fn agents_send(
         Ok(entry) => entry,
         Err(outcome) => return outcome,
     };
-    if caller.tmux_name.as_deref() == Some(entry.tmux_name.as_str()) {
+    if caller_session(caller, snapshot).is_some_and(|own| own.id == entry.id) {
         return fail(AGENTS_EXIT_TARGET, tr("自分自身には送信できません。"));
     }
     let busy = |state: &str| {
@@ -571,13 +618,11 @@ fn agents_send(
     // The snapshot can be a second old, or older if the window stalled: the
     // screen right now has the last word on whether a turn has begun. It can
     // only withhold a send, never grant one the snapshot did not.
-    match host.visible_screen(&entry.tmux_name) {
-        Ok(screen) => match read_screen_state(&entry.agent, &screen) {
-            ScreenState::Working => return busy(AGENT_STATE_WORKING),
-            ScreenState::Asking => return busy(AGENT_STATE_WAITING),
-            ScreenState::Ready if !starts_another_session(&screen) => {}
-            // The keys would land in whatever covers the composer.
-            ScreenState::Ready | ScreenState::Hidden => {
+    match host.visible_screen(&entry.target()) {
+        Ok(screen) => match withholds_message(&entry.agent, &screen) {
+            Some(Withheld::Working) => return busy(AGENT_STATE_WORKING),
+            Some(Withheld::Asking) => return busy(AGENT_STATE_WAITING),
+            Some(Withheld::Covered) => {
                 return fail(
                     AGENTS_EXIT_BUSY,
                     tf!(
@@ -586,11 +631,11 @@ fn agents_send(
                     ),
                 )
             }
-            ScreenState::Unknown => {}
+            None => {}
         },
         Err(error) => return terminal_failure(&error),
     }
-    match host.send(&entry.tmux_name, text) {
+    match host.send(&entry.target(), text) {
         Ok(()) => succeed(tf!("{name} に送信しました。", name = entry.name)),
         Err(error) => terminal_failure(&error),
     }

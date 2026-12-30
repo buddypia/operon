@@ -196,6 +196,7 @@ pub(crate) enum BackgroundKey {
     PlanUsageCacheSave,
     /// A click's text for one agent's pane (change 342).
     AgentSend(Uuid),
+    Broadcast,
     /// Stopping the unused sessions the person confirmed (change 392).
     IdleStop,
     /// Automatically stopping unused idle/archived sessions (change 423).
@@ -393,6 +394,8 @@ pub(crate) enum BackgroundResult {
         sent: AgentSend,
         result: UiResult<()>,
     },
+    /// What became of a broadcast, by the name of each recipient.
+    BroadcastSent(Vec<(String, UiResult<()>)>),
     TerminalResized {
         session_id: Uuid,
         size: (u16, u16),
@@ -917,7 +920,6 @@ pub(crate) struct OperonApp {
     pub(crate) remote_deploy_token_draft: String,
     pub(crate) remote_audit_entries: Vec<AuditEntry>,
     pub(crate) remote_published: crate::remote::RemotePublished,
-    pub(crate) remote_last_waiting_count: usize,
     pub(crate) remote_error: Option<String>,
     /// The sheet that sends one instruction to every idle agent (change 282).
     pub(crate) broadcast_sheet: Option<broadcast::BroadcastSheet>,
@@ -1147,6 +1149,9 @@ pub(crate) struct OperonApp {
     pub(crate) explicit_output_requests: HashSet<Uuid>,
     #[cfg(test)]
     pub(crate) cli_recovery_roots: Option<CliRecoveryRoots>,
+    /// The replies and broadcasts given to a job, whatever tmux made of them.
+    #[cfg(test)]
+    pub(crate) handed_to_agents: Vec<(Uuid, String)>,
     pub(crate) workspace_drag: Option<WorkspaceTab>,
     pub(crate) workspace_editor_views: HashMap<DocumentId, EditorView>,
     /// One syntax/preview cache per visible group, bounded by PANE_MAX.
@@ -1644,7 +1649,6 @@ impl OperonApp {
             remote_deploy_token_draft: String::new(),
             remote_audit_entries,
             remote_published: Default::default(),
-            remote_last_waiting_count: 0,
             remote_error: None,
             broadcast_sheet: None,
             idle_stop_sheet: None,
@@ -1738,6 +1742,8 @@ impl OperonApp {
             explicit_output_requests: HashSet::new(),
             #[cfg(test)]
             cli_recovery_roots: None,
+            #[cfg(test)]
+            handed_to_agents: Vec::new(),
             workspace_drag: None,
             workspace_editor_views: HashMap::new(),
             workspace_editor_caches: HashMap::new(),
@@ -2865,6 +2871,7 @@ impl OperonApp {
                     sent,
                     result,
                 } => self.finish_agent_send(session_id, sent, result),
+                BackgroundResult::BroadcastSent(sent) => self.finish_broadcast(sent),
                 BackgroundResult::TerminalInputSent { session_id, result } => {
                     self.background_tasks
                         .remove(&BackgroundKey::TerminalInput(session_id));
@@ -8531,7 +8538,6 @@ impl OperonApp {
             return;
         };
         let session_id = target.id;
-        let tmux_name = target.tmux_name.clone();
         // Half a review read as a whole one is worse than being asked to wait.
         if let Some(refusal) = self.agent_send_refusal(session_id) {
             self.notice = Some(refusal.into());
@@ -8553,7 +8559,7 @@ impl OperonApp {
         }
         let count = annotated.len();
         let sent = AgentSend::DiffComments { project, count };
-        self.send_to_agent(session_id, tmux_name, sent, move || message);
+        self.send_to_agent(session_id, sent, move || message);
     }
 
     /// A project's notes, each with whether its line has changed since it was
@@ -8989,12 +8995,11 @@ impl OperonApp {
             return;
         };
         let session_id = target.id;
-        let tmux_name = target.tmux_name.clone();
         if let Some(refusal) = self.agent_send_refusal(session_id) {
             self.notice = Some(refusal.into());
             return;
         }
-        self.send_to_agent(session_id, tmux_name, AgentSend::CommitFix, prompt);
+        self.send_to_agent(session_id, AgentSend::CommitFix, prompt);
     }
 }
 

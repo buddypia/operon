@@ -176,7 +176,9 @@ impl OperonApp {
             });
         if let Some(session_id) = reply {
             if let Some(text) = drafts.remove(&session_id) {
-                self.send_waiting_reply(session_id, &text);
+                if !self.send_waiting_reply(session_id, &text) && !text.trim().is_empty() {
+                    drafts.insert(session_id, text);
+                }
             }
         }
         self.waiting_reply_drafts = drafts;
@@ -197,29 +199,47 @@ impl OperonApp {
             })
     }
 
-    /// Types `text` and Enter into a waiting session's terminal, as its pane
-    /// would. Says so only when there was something to send and a running
-    /// terminal to send it to.
+    /// Hands `text` to a waiting session's agent, as an answer where its screen
+    /// asks something (`reply_inputs`). False when there was nothing to send,
+    /// no running terminal to send it to, or one reply still on its way there.
     pub(crate) fn send_waiting_reply(&mut self, session_id: Uuid, text: &str) -> bool {
-        let text = text.trim();
-        let running = self
-            .store
-            .sessions
-            .iter()
-            .any(|session| session.id == session_id && session.status == SessionStatus::Active);
-        if text.is_empty() || !running {
+        let text = text.trim().to_owned();
+        let key = BackgroundKey::AgentSend(session_id);
+        let mut sessions = self.store.sessions.iter();
+        let running = sessions
+            .find(|session| session.id == session_id && session.status == SessionStatus::Active);
+        let Some(session) = running else {
+            return false;
+        };
+        if text.is_empty() || self.background_tasks.contains(&key) {
             return false;
         }
-        self.queue_terminal_input(
+        let (agent, target) = (session.agent.clone(), self.agent_target(session));
+        let state = agent_state_token(self.session_status_kind_for(session)).unwrap_or_default();
+        #[cfg(test)]
+        self.handed_to_agents.push((session_id, text.clone()));
+        self.spawn_background(key, move || BackgroundResult::AgentInputSent {
             session_id,
-            vec![
-                TerminalInput::Text(text.to_owned()),
-                TerminalInput::Key("Enter".into()),
-            ],
-        );
-        self.notice_briefly(tr("返信を送りました。"));
+            result: reply_to_agent(&agent, &target, state, &text),
+            sent: AgentSend::Reply { text },
+        });
         true
     }
+
+    /// A reply that did not go is back in its row to be sent again, unless the
+    /// person has begun another there.
+    pub(crate) fn keep_waiting_reply(&mut self, session_id: Uuid, text: String) {
+        let draft = self.waiting_reply_drafts.entry(session_id).or_default();
+        if draft.is_empty() {
+            *draft = text;
+        }
+    }
+}
+
+fn reply_to_agent(agent: &str, target: &str, state: &str, text: &str) -> UiResult<()> {
+    let screen = tmux_capture_screen(target).map_err(|error| error.to_string())?;
+    let input = remote::agent_view::reply_inputs(agent, &screen, state, text)?;
+    tmux_send_input(target, &input).map_err(|error| error.to_string())
 }
 
 /// Whether an Enter among `events` is the person's to send with. One Enter

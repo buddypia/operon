@@ -597,7 +597,7 @@ fn extract_pending_prompt(agent: &str, lines: &[&str], state: &str) -> Option<Pe
     }
     // What is numbered over a composer at rest is an answer, however late the
     // session is said to wait.
-    let at_rest = crate::read_screen_state(agent, &rows.join("\n")) == crate::ScreenState::Ready;
+    let at_rest = crate::read_screen_state(agent, &rows.join("\n")).at_rest();
     open_yes_no(agent, rows).or_else(|| {
         let menu = numbered_menu(rows).filter(|_| !at_rest)?;
         Some(menu.into_prompt(rows))
@@ -862,16 +862,120 @@ pub(crate) fn approval_inputs(
     state: &str,
     action: ApprovalAction,
 ) -> std::result::Result<Vec<TerminalInput>, &'static str> {
-    let wanted = match action {
-        ApprovalAction::Approve => Some(MenuAnswer::Allow),
-        ApprovalAction::Deny => Some(MenuAnswer::Refuse),
+    match action {
+        ApprovalAction::Approve => answer_inputs(agent, screen, state, Answer::Allow),
+        ApprovalAction::Deny => answer_inputs(agent, screen, state, Answer::Refuse),
+        _ => match MENU_ACTIONS.iter().position(|named| *named == action) {
+            Some(choice) => answer_inputs(agent, screen, state, Answer::Choice(choice)),
+            None => Ok(action.to_terminal_inputs()),
+        },
+    }
+}
+
+/// What a person answers a question with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Allow,
+    Refuse,
+    /// The option at this place, from 0.
+    Choice(usize),
+}
+
+impl Answer {
+    /// What a line of a person's own says, when that is an answer and nothing
+    /// more.
+    fn read(text: &str) -> Option<Self> {
+        const YES: [&str; 11] = [
+            "はい", "承認", "許可", "yes", "y", "ok", "okay", "네", "예", "응", "승인",
+        ];
+        const NO: [&str; 8] = [
+            "いいえ",
+            "拒否",
+            "no",
+            "n",
+            "아니요",
+            "아니오",
+            "아뇨",
+            "거부",
+        ];
+        let ending = |c: char| c.is_whitespace() || "。．.!！".contains(c);
+        let said = text.trim_matches(ending).to_lowercase();
+        if YES.contains(&said.as_str()) {
+            return Some(Self::Allow);
+        }
+        if NO.contains(&said.as_str()) {
+            return Some(Self::Refuse);
+        }
+        let digit = |c: char| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
+            _ => Some(c),
+        };
+        let number: String = said.chars().filter_map(digit).collect();
+        let number: usize = number.parse().ok()?;
+        number.checked_sub(1).map(Self::Choice)
+    }
+}
+
+/// The keys that hand a line the person wrote to an agent on the screen as it
+/// is now, or why nothing was pressed.
+///
+/// A question with a list of choices has no use for the line, and the Enter
+/// behind it confirmed whatever the cursor was on: 「いいえ」 allowed what it
+/// refused (change 440). There a yes, a no or a number is carried out as the
+/// buttons are, and anything else is turned down.
+pub(crate) fn reply_inputs(
+    agent: &str,
+    screen: &str,
+    state: &str,
+    text: &str,
+) -> std::result::Result<Vec<TerminalInput>, &'static str> {
+    let typed = || {
+        vec![
+            TerminalInput::Text(text.to_owned()),
+            TerminalInput::Key("Enter".to_owned()),
+        ]
+    };
+    // A shell runs what it is given, whatever its last command printed.
+    if crate::is_plain_terminal(agent) {
+        return Ok(typed());
+    }
+    let plain = strip_ansi_codes(screen);
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+    let rows = prompt_rows(&lines);
+    let drawn = crate::read_screen_state(agent, &plain);
+    let elsewhere = drawn == crate::ScreenState::Working || drawn.at_rest();
+    let asks = drawn == crate::ScreenState::Asking
+        || open_menu(rows).is_some()
+        || crate::draft_holds_question(&plain, awaits_answer(state))
+        || !elsewhere && extract_pending_prompt(agent, &lines, state).is_some();
+    if !asks {
+        return Ok(typed());
+    }
+    match Answer::read(text) {
+        Some(answer) => answer_inputs(agent, screen, state, answer),
+        // What asks `(y/n)` on a line of its own takes any line.
+        None if open_menu(rows).is_none() && open_yes_no(agent, rows).is_some() => Ok(typed()),
+        None => Err(crate::tr(
+            "いまの質問には「はい」「いいえ」か選択肢の番号で答えてください",
+        )),
+    }
+}
+
+fn answer_inputs(
+    agent: &str,
+    screen: &str,
+    state: &str,
+    answer: Answer,
+) -> std::result::Result<Vec<TerminalInput>, &'static str> {
+    let wanted = match answer {
+        Answer::Allow => Some(MenuAnswer::Allow),
+        Answer::Refuse => Some(MenuAnswer::Refuse),
+        Answer::Choice(_) => None,
+    };
+    let choice = match answer {
+        Answer::Choice(at) => Some(at),
         _ => None,
     };
-    let choice = MENU_ACTIONS.iter().position(|named| *named == action);
-    if wanted.is_none() && choice.is_none() {
-        return Ok(action.to_terminal_inputs());
-    }
-
     let plain = strip_ansi_codes(screen);
     let waiting = awaits_answer(state);
     if crate::draft_holds_question(&plain, waiting) {
@@ -906,7 +1010,7 @@ pub(crate) fn approval_inputs(
         // Every list closes on Escape without choosing, but for the one in which
         // Codex offers a newer model.
         let confirms = crate::last_paragraph(rows).contains("enter/esc confirm");
-        return if action != ApprovalAction::Deny {
+        return if answer != Answer::Refuse {
             Err(crate::tr(
                 "どれが承認か判断できません。画面の選択肢から選んでください。",
             ))
@@ -918,6 +1022,10 @@ pub(crate) fn approval_inputs(
             Ok(ApprovalAction::Escape.to_terminal_inputs())
         };
     }
+    let action = match answer {
+        Answer::Refuse => ApprovalAction::Deny,
+        _ => ApprovalAction::Approve,
+    };
     Ok(action.to_terminal_inputs())
 }
 

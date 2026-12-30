@@ -22,6 +22,8 @@ pub(crate) enum ScreenState {
     Asking,
     /// The composer is up and nothing runs.
     Ready,
+    /// So it is, and the turn that ran last was stopped by the person.
+    Stopped,
     /// The part that would tell is covered — a menu, a transcript view, a
     /// scrolled-back screen — so whatever was known before still stands.
     Hidden,
@@ -37,9 +39,14 @@ impl ScreenState {
         match self {
             Self::Working => Some(AgentActivity::Working),
             Self::Asking => Some(AgentActivity::AwaitingInput),
-            Self::Ready | Self::Unknown => Some(AgentActivity::Idle),
+            Self::Ready | Self::Stopped | Self::Unknown => Some(AgentActivity::Idle),
             Self::Hidden => None,
         }
+    }
+
+    /// Whether the composer is up with nothing running over it.
+    pub(crate) fn at_rest(self) -> bool {
+        matches!(self, Self::Ready | Self::Stopped)
     }
 }
 
@@ -55,13 +62,50 @@ pub(crate) fn read_screen_state(agent: &str, screen: &str) -> ScreenState {
     drawn.unwrap_or_else(|| read_wording(provider, &tail))
 }
 
+/// Why a message sent now would not start a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    Working,
+    Asking,
+    /// Something else would take the keys.
+    Covered,
+}
+
+/// Looked at just before a message is sent to an agent believed to be at rest:
+/// what is known of it is up to a poll old.
+pub(crate) fn withholds_message(agent: &str, screen: &str) -> Option<Withheld> {
+    match read_screen_state(agent, screen) {
+        ScreenState::Working => Some(Withheld::Working),
+        ScreenState::Asking => Some(Withheld::Asking),
+        ScreenState::Hidden => (!only_scrolled_back(agent, screen)).then_some(Withheld::Covered),
+        ScreenState::Ready | ScreenState::Stopped => {
+            starts_another_session(screen).then_some(Withheld::Covered)
+        }
+        ScreenState::Unknown => None,
+    }
+}
+
+/// Whether all that hides the turn is that the conversation is scrolled back:
+/// Claude Code's composer stays where it is, and takes what is typed.
+fn only_scrolled_back(agent: &str, screen: &str) -> bool {
+    let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let claude = cli_provider_for_agent(agent) == Some(CliProvider::Claude);
+    let composer = framed_composer(&rows, &CLAUDE_PROMPTS).filter(|_| claude);
+    composer.is_some_and(|(top, bottom)| {
+        let (above, below) = (&rows[..top], &rows[bottom + 1..]);
+        says_over_claude(above, &SCROLLED_BACK)
+            && claude_agents(below).is_none()
+            && claude_sessions(above, below).is_none()
+    })
+}
+
 /// Reads the screen of a command of the person's own, which may be one of the
 /// CLIs behind a wrapper, or another whose composer looks like one of theirs.
 /// So the first to find a composer with nothing running over it has not had the
 /// last word — but only on that, for a question and a menu are told by their
 /// words, and a conversation can hold those as well.
 fn read_as_any(rows: &[&str], tail: &str) -> Option<ScreenState> {
-    let mut ready = false;
+    let mut rest = None;
     // Claude Code's prompt was once the one Antigravity CLI has, whose lists
     // only its own reader knows.
     for provider in [
@@ -72,16 +116,20 @@ fn read_as_any(rows: &[&str], tail: &str) -> Option<ScreenState> {
         CliProvider::Grok,
     ] {
         match read_as(provider, rows) {
-            Some(ScreenState::Ready) => ready = true,
-            Some(state) if !ready || state == ScreenState::Working => return Some(state),
+            Some(state) if state.at_rest() => {
+                rest = rest
+                    .filter(|rest| *rest == ScreenState::Stopped)
+                    .or(Some(state));
+            }
+            Some(state) if rest.is_none() || state == ScreenState::Working => return Some(state),
             _ => {}
         }
     }
-    ready.then(|| {
+    rest.map(|rest| {
         if is_agent_working(tail) {
             ScreenState::Working
         } else {
-            ScreenState::Ready
+            rest
         }
     })
 }
@@ -98,18 +146,87 @@ pub(crate) fn observe_screen(
     if may_be_no_agent && screen == ScreenState::Unknown {
         return None;
     }
-    observe_agent_activity(tracker, screen.activity()?)
+    // Who stops a turn knows that it is over.
+    let news = |notice: &ActivityNotice| {
+        screen != ScreenState::Stopped || *notice != ActivityNotice::Finished
+    };
+    observe_agent_activity(tracker, screen.activity()?).filter(news)
 }
 
 /// `None` when the screen is not laid out the way this CLI lays it out.
 fn read_as(provider: CliProvider, rows: &[&str]) -> Option<ScreenState> {
-    match provider {
+    let state = match provider {
         CliProvider::Claude => read_claude(rows),
         CliProvider::Codex => read_codex(rows),
         CliProvider::Gemini => read_antigravity(rows),
         CliProvider::OpenCode => read_opencode(rows),
         CliProvider::Grok => read_grok(rows),
+    }?;
+    Some(
+        if state == ScreenState::Ready && called_off(provider, rows) {
+            ScreenState::Stopped
+        } else {
+            state
+        },
+    )
+}
+
+/// Whether the last thing over the composer is what the CLI leaves there when
+/// the person stops its turn (change 440):
+///
+/// ```text
+/// ∷ Interrupted · What should Claude do instead?          and, under a tool,
+///   ⎿  Interrupted · What should Claude do instead?
+/// ■ Conversation interrupted - use /feedback if something went wrong
+///      Build · Gemini 4 Neon · 8.9s · 206.3 tok/s · interrupted
+///    Turn cancelled by user in 13s.
+/// ```
+///
+/// A turn stopped before the model has said anything leaves none: Claude Code
+/// puts the prompt back into the composer.
+fn called_off(provider: CliProvider, rows: &[&str]) -> bool {
+    let starts = |mark: &'static str| move |row: &&str| row.trim_start().starts_with(mark);
+    match provider {
+        CliProvider::Claude | CliProvider::Gemini => {
+            let Some((top, _)) = framed_composer(rows, &['❯', '>', '!', '#']) else {
+                return false;
+            };
+            let mut last = last_rows(&rows[..top]).iter().rev();
+            // Whatever hangs under the notice is indented.
+            last.find(|row| says_interrupted(row) || at_edge(row))
+                .is_some_and(|row| says_interrupted(row))
+        }
+        CliProvider::Codex => {
+            let rows = codex_conversation(rows);
+            framed_composer(&rows, &['›', '!']).is_some_and(|(top, _)| {
+                last_paragraph(&rows[..top]).starts_with("■ Conversation interrupted")
+            })
+        }
+        CliProvider::OpenCode => {
+            let edge = rows.iter().rposition(starts("╹▀▀▀")).unwrap_or(0);
+            // A wide pane has a column of its own to the right of all this.
+            let left = |row: &&&str| row.find(|c: char| c != ' ').is_some_and(|at| at < 12);
+            let mut above = rows[..edge].iter().rev().filter(left);
+            let last = above.find(|row| !row.trim_start().starts_with('┃'));
+            last.is_some_and(|row| offers(&[row], "interrupted"))
+        }
+        CliProvider::Grok => {
+            let top = rows.iter().rposition(starts("╭─")).unwrap_or(0);
+            let last = rows[..top].iter().rev().find(|row| !row.is_empty());
+            last.is_some_and(|row| starts("Turn cancelled by user")(row))
+        }
     }
+}
+
+/// `  ⎿  Interrupted · What should Claude do in…`
+fn says_interrupted(row: &str) -> bool {
+    let notice = row.trim_start().strip_prefix(['⎿', '∷']);
+    let rest = notice.and_then(|notice| notice.trim_start().strip_prefix("Interrupted"));
+    rest.is_some_and(|rest| {
+        [" ·", " by user", "…"]
+            .iter()
+            .any(|next| rest.starts_with(next))
+    })
 }
 
 // ── the parts a screen is made of ───────────────────────────────────────────
@@ -236,8 +353,10 @@ fn asks(words: &str) -> bool {
 /// set to reduce motion: see `claude_turn`.
 const CLAUDE_SPINNER: [char; 7] = ['·', '✢', '✳', '✶', '✻', '✽', '*'];
 
+const CLAUDE_PROMPTS: [char; 4] = ['❯', '>', '!', '#'];
+
 fn read_claude(rows: &[&str]) -> Option<ScreenState> {
-    let composer = framed_composer(rows, &['❯', '>', '!', '#']);
+    let composer = framed_composer(rows, &CLAUDE_PROMPTS);
     let above = composer.map_or(rows, |(top, _)| &rows[..top]);
     if says_over_claude(above, &["Waiting for your answer"]) {
         return Some(ScreenState::Asking);
@@ -502,11 +621,7 @@ fn claude_turn(above: &[&str]) -> Option<ScreenState> {
         .rposition(|row| at_edge(row) && !is_rule(row))?;
     let row = above[at];
     let under = &above[at + 1..];
-    let interrupted = |row: &&str| {
-        let notice = row.trim_start().strip_prefix('⎿');
-        notice.is_some_and(|notice| notice.trim_start().starts_with("Interrupted"))
-    };
-    if under.iter().any(interrupted) {
+    if under.iter().any(|row| says_interrupted(row)) {
         return None;
     }
     let counts = |row: &&str| {
