@@ -2557,6 +2557,7 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
         }
         let mut end = byte_index;
         let mut saw_dot = false;
+        let mut saw_slash = false;
         let mut all_ident = byte.is_ascii_alphabetic();
         while end < len {
             let b = bytes[end];
@@ -2565,6 +2566,9 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
             }
             if b == b'.' {
                 saw_dot = true;
+                all_ident = false;
+            } else if b == b'/' {
+                saw_slash = true;
                 all_ident = false;
             } else if all_ident && !(b.is_ascii_alphanumeric() || b == b'_') {
                 all_ident = false;
@@ -2595,20 +2599,30 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                 continue;
             }
         }
-        if saw_dot && !prev_is_path {
-            let token = trim_path_end_bytes(&text[byte_index..end]);
-            if let Some((path, line)) = split_path_and_line(token) {
-                advance_col(
-                    byte_index,
-                    &mut col_cursor,
-                    &mut col_at_cursor,
-                    ascii_prefix,
-                );
-                targets.push(TerminalTarget {
-                    column: col_at_cursor,
-                    columns: token.len(),
-                    kind: TerminalTargetKind::Path { path, line },
-                });
+        if !prev_is_path {
+            let bare_dot_call = !saw_slash && byte == b'.' && end < len && bytes[end] == b'(';
+            if !bare_dot_call {
+                let token = trim_path_end_bytes(&text[byte_index..end]);
+                let maybe_path = saw_dot
+                    || saw_slash
+                    || is_well_known_bare_extensionless_filename(
+                        token.split(':').next().unwrap_or(token),
+                    );
+                if maybe_path {
+                    if let Some((path, line)) = split_path_and_line(token) {
+                        advance_col(
+                            byte_index,
+                            &mut col_cursor,
+                            &mut col_at_cursor,
+                            ascii_prefix,
+                        );
+                        targets.push(TerminalTarget {
+                            column: col_at_cursor,
+                            columns: token.len(),
+                            kind: TerminalTargetKind::Path { path, line },
+                        });
+                    }
+                }
             }
         }
         byte_index = end;
@@ -2744,22 +2758,100 @@ fn split_path_and_line(token: &str) -> Option<(String, Option<usize>)> {
     Some((path.to_owned(), line.filter(|line| *line > 0)))
 }
 
-/// A dot with an extension after it, and something before the dot. `.` and
-/// `..` are not files, a trailing dot is punctuation, and a bare word is a
-/// word.
+/// Well-known bare filenames without an extension, matched in their
+/// conventional casing so ordinary lowercase words in prose are not underlined.
+fn is_well_known_bare_extensionless_filename(name: &str) -> bool {
+    matches!(
+        name,
+        "Makefile"
+            | "makefile"
+            | "GNUmakefile"
+            | "Dockerfile"
+            | "dockerfile"
+            | "Containerfile"
+            | "Justfile"
+            | "justfile"
+            | "Rakefile"
+            | "Gemfile"
+            | "Podfile"
+            | "Fastfile"
+            | "Brewfile"
+            | "Procfile"
+            | "Vagrantfile"
+            | "Jenkinsfile"
+            | "Caddyfile"
+            | "Taskfile"
+            | "Tiltfile"
+            | "Earthfile"
+            | "gradlew"
+            | "mvnw"
+            | "LICENSE"
+            | "LICENCE"
+            | "COPYING"
+            | "NOTICE"
+            | "AUTHORS"
+            | "CONTRIBUTORS"
+            | "README"
+            | "CHANGELOG"
+            | "CODEOWNERS"
+            | "OWNERS"
+    )
+}
+
+/// Whether `path` looks like a file path: a dotfile (`.gitignore`), a name with
+/// an extension (`app.rs`, `data.custom_ext`), an extensionless path with `/`
+/// (`bin/mytool`, `/tmp/output`), or a well-known bare filename (`Makefile`).
+/// `.` and `..`, trailing dots/slashes, version numbers (`1.2.3`), and nested
+/// call delimiters (`foo(Read(...))`) are rejected.
 fn looks_like_a_path(path: &str) -> bool {
     let clean = path.strip_prefix("file://").unwrap_or(path);
-    let Some((stem, extension)) = clean.rsplit_once('.') else {
+    if clean.is_empty() || clean.contains("//") || clean.ends_with('/') {
         return false;
-    };
-    let name = stem.rsplit('/').next().unwrap_or(stem);
-    !name.is_empty()
-        && !extension.is_empty()
-        && extension.len() <= TERMINAL_PATH_MAX_EXTENSION
-        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        // A version number is not a file. An extension made only of digits has
-        // never been one either, and output is full of `1.2.3`.
-        && extension.bytes().any(|byte| byte.is_ascii_alphabetic())
+    }
+    if clean.chars().any(|c| {
+        matches!(
+            c,
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | ',' | ';' | '\0'
+        )
+    }) {
+        return false;
+    }
+    let has_slash = clean.contains('/');
+    let base = clean.rsplit('/').next().unwrap_or(clean);
+    if base.is_empty() || base == "." || base == ".." {
+        return false;
+    }
+    // Dotfiles (e.g. `.gitignore`, `dir/.gitignore`, `.env`, `.mycustom`).
+    if let Some(rest) = base.strip_prefix('.') {
+        return !rest.is_empty()
+            && !rest.starts_with('.')
+            && !rest.ends_with('.')
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && rest.bytes().any(|b| b.is_ascii_alphabetic());
+    }
+    // Names with an extension (e.g. `src/app.rs`, `foo.custom_ext`, `file.my-format`).
+    if let Some((stem, extension)) = base.rsplit_once('.') {
+        if !stem.is_empty()
+            && !extension.is_empty()
+            && (has_slash || extension.len() <= TERMINAL_PATH_MAX_EXTENSION)
+            && extension
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            // A version number is not a file. An extension made only of digits has
+            // never been one either, and output is full of `1.2.3`.
+            && extension.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            return true;
+        }
+    }
+    // Extensionless path with `/` (e.g. `bin/mytool`, `/tmp/output`, `bin/python3.12`).
+    if has_slash {
+        return base.chars().any(char::is_alphabetic);
+    }
+    // Bare well-known extensionless file (e.g. `Makefile`, `Dockerfile`, `LICENSE`).
+    is_well_known_bare_extensionless_filename(base)
 }
 
 /// Return the home directory if available from environment or system.

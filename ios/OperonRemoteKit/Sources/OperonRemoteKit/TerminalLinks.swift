@@ -22,10 +22,7 @@ public enum TerminalFileKind: String, Codable, Equatable, Hashable, Sendable {
             ext = ""
         }
 
-        if fileName == "dockerfile" || fileName == "containerfile"
-            || fileName == "makefile" || fileName == "gnumakefile"
-            || fileName == ".env" || fileName.hasPrefix(".env.")
-        {
+        if Self.isWellKnownTextFilename(fileName) {
             self = .code
             return
         }
@@ -50,11 +47,57 @@ public enum TerminalFileKind: String, Codable, Equatable, Hashable, Sendable {
              "css", "json", "toml", "yaml", "yml", "ini", "cfg", "conf",
              "properties", "lua", "txt", "log", "csv", "tsv", "env",
              "gitignore", "lock", "diff", "patch", "graphql", "proto",
-             "prisma", "rtf":
+             "prisma", "rtf", "ignore", "gql", "scss", "sass", "less",
+             "svelte", "astro", "tf", "tfvars", "hcl", "nix", "zig", "ex",
+             "exs", "erl", "hrl", "hs", "ml", "mli", "clj", "cljs", "edn",
+             "scala", "groovy", "gradle", "dart", "r", "jl", "pl", "pm",
+             "fish", "ps1", "bat", "cmd", "cmake", "mk", "tex", "rst",
+             "adoc", "org", "jsonc", "json5", "jsonl", "ndjson", "plist",
+             "entitlements", "xcconfig", "podspec", "mod", "sum", "work",
+             "csproj", "sln", "fs", "vb", "wgsl", "glsl", "hlsl", "metal",
+             "sol", "editorconfig", "gitattributes", "dockerignore", "npmrc":
             self = .code
         default:
             self = .other
         }
+    }
+
+    private static let wellKnownTextFilenames: Set<String> = [
+        ".env", ".envrc", ".editorconfig", ".gitattributes", ".gitmodules",
+        ".gitconfig", ".gitkeep", ".keep", ".mailmap", ".npmrc", ".yarnrc",
+        ".nvmrc", ".eslintrc", ".prettierrc", ".babelrc", ".stylelintrc",
+        ".commitlintrc", ".lintstagedrc", ".browserslistrc", ".htaccess",
+        ".htpasswd", ".bashrc", ".bash_profile", ".bash_logout", ".zshrc",
+        ".zshenv", ".zprofile", ".profile", ".vimrc", ".gvimrc", ".inputrc",
+        ".screenrc", ".wgetrc", ".curlrc", ".netrc", ".pypirc", ".gemrc",
+        ".irbrc", ".pryrc", ".clang-format", ".clang-tidy", ".flake8",
+        ".pylintrc", ".tool-versions", ".node-version", ".python-version",
+        ".ruby-version", ".rust-version", ".java-version", ".swift-version",
+        ".go-version", ".terraform-version", ".direnvrc", ".watchmanconfig",
+        ".flowconfig", ".luacheckrc", ".markdownlintrc", "makefile",
+        "gnumakefile", "dockerfile", "containerfile", "justfile", "rakefile",
+        "gemfile", "podfile", "fastfile", "brewfile", "procfile",
+        "vagrantfile", "jenkinsfile", "caddyfile", "taskfile", "tiltfile",
+        "earthfile", "license", "licence", "copying", "notice", "authors",
+        "contributors", "readme", "changelog", "changes", "history", "news",
+        "install", "todo", "codeowners", "owners", "security", "version",
+        "gradlew", "mvnw", "configure",
+    ]
+
+    private static func isWellKnownTextFilename(_ nameLower: String) -> Bool {
+        if nameLower.hasPrefix(".") && nameLower.hasSuffix("ignore") {
+            return true
+        }
+        if nameLower.hasPrefix(".env.")
+            || nameLower.hasPrefix(".eslintrc.")
+            || nameLower.hasPrefix(".prettierrc.")
+            || nameLower.hasPrefix(".babelrc.")
+            || nameLower.hasPrefix("dockerfile.")
+            || nameLower.hasPrefix("containerfile.")
+        {
+            return true
+        }
+        return wellKnownTextFilenames.contains(nameLower)
     }
 
     public init(wireKind: String, path: String? = nil) {
@@ -166,7 +209,17 @@ public struct DetectedFileMention: Identifiable, Equatable, Hashable, Sendable {
 /// Detects URLs, `file://` links, `ToolCall(path:line)` citations, `path/to/file.ext:line`,
 /// and `bare.ext` tokens in terminal or agent text, mirroring Rust's `terminal_targets`.
 public enum TerminalLinks {
-    private static let maxExtensionLength = 12
+    private static let maxExtensionLength = 24
+
+    private static let wellKnownBareExtensionlessFilenames: Set<String> = [
+        "Makefile", "makefile", "GNUmakefile", "Dockerfile", "dockerfile",
+        "Containerfile", "Justfile", "justfile", "Rakefile", "Gemfile",
+        "Podfile", "Fastfile", "Brewfile", "Procfile", "Vagrantfile",
+        "Jenkinsfile", "Caddyfile", "Taskfile", "Tiltfile", "Earthfile",
+        "gradlew", "mvnw", "LICENSE", "LICENCE", "COPYING", "NOTICE",
+        "AUTHORS", "CONTRIBUTORS", "README", "CHANGELOG", "CODEOWNERS",
+        "OWNERS",
+    ]
 
     public static func detect(in text: String) -> [DetectedTerminalLink] {
         let utf8 = text.utf8
@@ -229,6 +282,7 @@ public enum TerminalLinks {
             let runStart = index
             var runEnd = index
             var sawDot = false
+            var sawSlash = false
             var allIdent = isAsciiAlphabetic(byte)
 
             while runEnd < endIndex {
@@ -238,6 +292,9 @@ public enum TerminalLinks {
                 }
                 if b == UInt8(ascii: ".") {
                     sawDot = true
+                    allIdent = false
+                } else if b == UInt8(ascii: "/") {
+                    sawSlash = true
                     allIdent = false
                 } else if allIdent && !(isAsciiAlnum(b) || b == UInt8(ascii: "_")) {
                     allIdent = false
@@ -260,16 +317,23 @@ public enum TerminalLinks {
                 }
             }
 
-            if sawDot && !prevWasPathByte {
-                let token = trimPathEndBytes(text[runStart..<runEnd])
-                if let (path, line) = splitPathAndLine(token) {
-                    targets.append(
-                        DetectedTerminalLink(
-                            range: runStart..<token.endIndex,
-                            matchedText: String(token),
-                            kind: .path(path: path, line: line)
+            if !prevWasPathByte {
+                let bareDotCall = !sawSlash && byte == UInt8(ascii: ".") && runEnd < endIndex && utf8[runEnd] == UInt8(ascii: "(")
+                if !bareDotCall {
+                    let token = trimPathEndBytes(text[runStart..<runEnd])
+                    let firstPart = token.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? token
+                    let maybePath = sawDot
+                        || sawSlash
+                        || wellKnownBareExtensionlessFilenames.contains(String(firstPart))
+                    if maybePath, let (path, line) = splitPathAndLine(token) {
+                        targets.append(
+                            DetectedTerminalLink(
+                                range: runStart..<token.endIndex,
+                                matchedText: String(token),
+                                kind: .path(path: path, line: line)
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -466,20 +530,51 @@ public enum TerminalLinks {
 
     private static func looksLikePath(_ path: String) -> Bool {
         let clean = path.hasPrefix("file://") ? String(path.dropFirst("file://".count)) : path
-        guard let dot = clean.lastIndex(of: ".") else { return false }
-        let stem = clean[..<dot]
-        let ext = clean[clean.index(after: dot)...]
-        let name: Substring
-        if let slash = stem.lastIndex(of: "/") {
-            name = stem[stem.index(after: slash)...]
-        } else {
-            name = stem
+        if clean.isEmpty || clean.contains("//") || clean.hasSuffix("/") {
+            return false
         }
-        let extBytes = ext.utf8
-        return !name.isEmpty
-            && !extBytes.isEmpty
-            && extBytes.count <= maxExtensionLength
-            && extBytes.allSatisfy(isAsciiAlnum)
-            && extBytes.contains(where: isAsciiAlphabetic)
+        if clean.contains(where: { ch in
+            ch == "(" || ch == ")" || ch == "[" || ch == "]" || ch == "{" || ch == "}"
+                || ch == "<" || ch == ">" || ch == "\"" || ch == "'" || ch == "`"
+                || ch == "," || ch == ";" || ch == "\0"
+        }) {
+            return false
+        }
+        let hasSlash = clean.contains("/")
+        let base: Substring
+        if let slash = clean.lastIndex(of: "/") {
+            base = clean[clean.index(after: slash)...]
+        } else {
+            base = Substring(clean)
+        }
+        if base.isEmpty || base == "." || base == ".." {
+            return false
+        }
+        if base.hasPrefix(".") {
+            let rest = base.dropFirst()
+            let restBytes = rest.utf8
+            return !rest.isEmpty
+                && !rest.hasPrefix(".")
+                && !rest.hasSuffix(".")
+                && restBytes.allSatisfy { isAsciiAlnum($0) || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: ".") }
+                && restBytes.contains(where: isAsciiAlphabetic)
+        }
+        if let dot = base.lastIndex(of: ".") {
+            let stem = base[..<dot]
+            let ext = base[base.index(after: dot)...]
+            let extBytes = ext.utf8
+            if !stem.isEmpty
+                && !extBytes.isEmpty
+                && (hasSlash || extBytes.count <= maxExtensionLength)
+                && extBytes.allSatisfy({ isAsciiAlnum($0) || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") })
+                && extBytes.contains(where: isAsciiAlphabetic)
+            {
+                return true
+            }
+        }
+        if hasSlash {
+            return base.contains(where: \.isLetter)
+        }
+        return wellKnownBareExtensionlessFilenames.contains(String(base))
     }
 }

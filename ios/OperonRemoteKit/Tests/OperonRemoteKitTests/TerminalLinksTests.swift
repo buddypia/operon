@@ -65,7 +65,40 @@ final class TerminalLinksTests: XCTestCase {
         XCTAssertEqual(TerminalFileKind(path: "src/app.rs"), .code)
         XCTAssertEqual(TerminalFileKind(path: "web/app.ts"), .code)
         XCTAssertEqual(TerminalFileKind(path: "archive.zip"), .other)
+        XCTAssertEqual(TerminalFileKind(path: ".gitignore"), .code)
+        XCTAssertEqual(TerminalFileKind(path: ".dockerignore"), .code)
+        XCTAssertEqual(TerminalFileKind(path: ".editorconfig"), .code)
+        XCTAssertEqual(TerminalFileKind(path: ".clang-format"), .code)
+        XCTAssertEqual(TerminalFileKind(path: "Makefile"), .code)
+        XCTAssertEqual(TerminalFileKind(path: "LICENSE"), .code)
+        XCTAssertEqual(TerminalFileKind(path: "CODEOWNERS"), .code)
+        XCTAssertEqual(TerminalFileKind(path: ".mycustom"), .other)
+        XCTAssertEqual(TerminalFileKind(path: "scripts/mytool"), .other)
+        XCTAssertEqual(TerminalFileKind(path: "data.custom_ext"), .other)
         XCTAssertEqual(TerminalFileKind(wireKind: "video", path: "unknown"), .video)
+    }
+
+    func testDetectsDotfilesExtensionlessAndUnknownPathsAndRejectsFalsePositives() {
+        let validText = "Modified .gitignore. See dir/.env:3, Makefile:10, Read(.dockerignore), scripts/mytool, .mycustom, foo.custom_ext, file.my-format, data.reallylongextension, bin/python3.12"
+        let validKinds = TerminalLinks.detect(in: validText).map(\.kind)
+        XCTAssertEqual(validKinds, [
+            .path(path: ".gitignore", line: nil),
+            .path(path: "dir/.env", line: 3),
+            .path(path: "Makefile", line: 10),
+            .path(path: ".dockerignore", line: nil),
+            .path(path: "scripts/mytool", line: nil),
+            .path(path: ".mycustom", line: nil),
+            .path(path: "foo.custom_ext", line: nil),
+            .path(path: "file.my-format", line: nil),
+            .path(path: "data.reallylongextension", line: nil),
+            .path(path: "bin/python3.12", line: nil),
+        ])
+
+        let rejectedText = ". .. ... .0 .unwrap() 2026/12/30 3/10 src/ license notice warning"
+        XCTAssertTrue(TerminalLinks.detect(in: rejectedText).isEmpty, "Unexpected links in: \(rejectedText)")
+
+        let nested = TerminalLinks.detect(in: "foo(Read(src/main.rs)) bar")
+        XCTAssertEqual(nested.map(\.kind), [.path(path: "src/main.rs", line: nil)])
     }
 
     func testOperonFileURLRoundTripsPathsWithSpacesAndJapanese() {
