@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Create projects by name without a physical folder from the first-launch screen, session column, group menu, new-session sheet, and folder picker. Sessions run in `~` with folder/Git scanning disabled and auto-approve turned off, and a real folder can be linked later via 「フォルダを関連付け…」 (change 410).
+- **iPhone and iPad** — With full control, rename, archive, stop or restart a session from its tab: tap the tab you are on, or touch and hold another tab or a row in the list. Renaming needs this version on the Mac as well (change 434).
+
+### Changed
+- **iPhone and iPad** — The … menu of a session is down to the file list, rename, archive and stop, so the last item is no longer out of reach. What it dropped is in the ＋ menu, the session name at the top and the key list (change 434).
 
 ### Fixed
 - **iPhone and iPad** — With line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).

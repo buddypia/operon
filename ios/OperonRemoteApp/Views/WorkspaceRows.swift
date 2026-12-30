@@ -124,6 +124,7 @@ struct SessionLink: View {
     let session: RemoteSessionEntry
     var inColumn = false
     @State private var showingPinInfo = false
+    @State private var prompt: SessionPrompt?
 
     var body: some View {
         let archived = manager.isArchived(session.id)
@@ -138,6 +139,8 @@ struct SessionLink: View {
             SessionRow(session: session, selected: router.currentSessionId == session.id)
         }
         .buttonStyle(.plain)
+        .contextMenu { SessionActionItems(session: session, prompt: $prompt) }
+        .sessionPrompts($prompt)
         .swipeActions(edge: .trailing, allowsFullSwipe: !pinned) {
             if manager.permissionMode.allowsFullControl && pinned {
                 Button { showingPinInfo = true } label: {

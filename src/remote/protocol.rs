@@ -216,6 +216,12 @@ pub(crate) enum RemoteCommand {
         request_id: String,
         session_id: Uuid,
     },
+    /// Names a session, as the rename on its Mac tab does (change 434).
+    RenameSession {
+        request_id: String,
+        session_id: Uuid,
+        name: String,
+    },
     /// Requests the structured waiting/approval inbox across all open projects.
     GetWaitingInbox {
         request_id: String,
@@ -277,6 +283,10 @@ pub(crate) enum RemoteWorkspaceAction {
     RestartSession {
         session_id: Uuid,
     },
+    RenameSession {
+        session_id: Uuid,
+        name: String,
+    },
     RefreshUsage,
     RefreshModels,
 }
@@ -314,6 +324,12 @@ impl RemoteWorkspaceAction {
             }),
             RemoteCommand::RestartSession { session_id, .. } => Some(Self::RestartSession {
                 session_id: *session_id,
+            }),
+            RemoteCommand::RenameSession {
+                session_id, name, ..
+            } => Some(Self::RenameSession {
+                session_id: *session_id,
+                name: name.clone(),
             }),
             RemoteCommand::RefreshUsage { .. } => Some(Self::RefreshUsage),
             RemoteCommand::RefreshModels { .. } => Some(Self::RefreshModels),
@@ -501,6 +517,7 @@ impl RemoteCommand {
             Self::SetSessionArchived { .. } => "set_session_archived",
             Self::StopSession { .. } => "stop_session",
             Self::RestartSession { .. } => "restart_session",
+            Self::RenameSession { .. } => "rename_session",
             Self::GetWaitingInbox { .. } => "get_waiting_inbox",
             Self::RefreshUsage { .. } => "refresh_usage",
             Self::RefreshModels { .. } => "refresh_models",
@@ -528,6 +545,7 @@ impl RemoteCommand {
             | Self::SetSessionArchived { request_id, .. }
             | Self::StopSession { request_id, .. }
             | Self::RestartSession { request_id, .. }
+            | Self::RenameSession { request_id, .. }
             | Self::GetWaitingInbox { request_id }
             | Self::RefreshUsage { request_id }
             | Self::RefreshModels { request_id }
@@ -551,6 +569,7 @@ impl RemoteCommand {
             | Self::SetSessionArchived { session_id, .. }
             | Self::StopSession { session_id, .. }
             | Self::RestartSession { session_id, .. }
+            | Self::RenameSession { session_id, .. }
             | Self::ReadRemoteFile { session_id, .. }
             | Self::ListSessionFiles { session_id, .. } => Some(*session_id),
             Self::GetSnapshot { .. }
@@ -798,7 +817,8 @@ pub(crate) fn check_command_permission(
         | RemoteCommand::AddProject { .. }
         | RemoteCommand::SetSessionArchived { .. }
         | RemoteCommand::StopSession { .. }
-        | RemoteCommand::RestartSession { .. } => {
+        | RemoteCommand::RestartSession { .. }
+        | RemoteCommand::RenameSession { .. } => {
             if mode.allows_full_control() {
                 Ok(())
             } else {

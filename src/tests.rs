@@ -126839,6 +126839,137 @@ pub(crate) fn remote_418_stopped_session_leaves_snapshot_while_siblings_stay() {
     });
 }
 
+/// The phone's rename is the Mac tab's: the name is kept on disk, no automatic
+/// name replaces it, and the phone reads it back (change 434).
+#[test]
+pub(crate) fn remote_434_a_phone_renames_a_session_as_its_mac_tab_does() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-434-rename");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+        let index = app.store.sessions.iter().position(|s| s.id == first);
+        app.store.sessions[index.unwrap()].auto_named = true;
+        let second_name = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.id == second)
+            .map(|s| s.name.clone());
+        // A rename open on the Mac is not taken over by the phone's.
+        app.renaming_session = Some(second);
+        app.rename_input = "書きかけ".to_owned();
+
+        let wire: RemoteCommand = serde_json::from_str(&format!(
+            r#"{{"type":"rename_session","request_id":"r1","session_id":"{first}","name":"  請求書の\n修正 "}}"#
+        ))
+        .unwrap();
+        assert_eq!(wire.action_name(), "rename_session");
+        assert_eq!(wire.request_id(), Some("r1"));
+        assert_eq!(wire.target_session_id(), Some(first));
+        for mode in [
+            RemotePermissionMode::ReadOnly,
+            RemotePermissionMode::ChatAndApprove,
+        ] {
+            assert!(check_command_permission(mode, &wire).is_err());
+        }
+        assert!(check_command_permission(RemotePermissionMode::FullControl, &wire).is_ok());
+        let action = RemoteWorkspaceAction::from_command(&wire).expect("a window action");
+        assert_eq!(app.apply_remote_workspace_action(&action), Ok(None));
+
+        let renamed = |app: &OperonApp| {
+            let session = app.store.sessions.iter().find(|s| s.id == first).unwrap();
+            (session.name.clone(), session.auto_named)
+        };
+        assert_eq!(renamed(&app), ("請求書の 修正".to_owned(), false));
+        let saved = fs::read_to_string(&app.data_file).unwrap();
+        assert!(saved.contains("請求書の 修正"), "the name is on disk");
+        assert_eq!(app.renaming_session, Some(second));
+        assert_eq!(app.rename_input, "書きかけ");
+        let layout = app.remote_layout();
+        let snapshot = app.agent_snapshot(0);
+        let event = crate::remote::bridge::snapshot_event(
+            None,
+            RemotePermissionMode::FullControl,
+            &snapshot,
+            &layout,
+        );
+        let RemoteEvent::Snapshot { sessions, .. } = event else {
+            panic!("not a snapshot");
+        };
+        let shown = |id: Uuid| sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
+        assert_eq!(shown(first).as_deref(), Some("請求書の 修正"));
+        assert_eq!(
+            shown(second),
+            second_name,
+            "the other session keeps its own"
+        );
+
+        let mut rename = |session_id: Uuid, name: &str| {
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::RenameSession {
+                session_id,
+                name: name.to_owned(),
+            })
+        };
+        assert_eq!(
+            rename(first, " \n "),
+            Err("セッション名は空にできません。前の名前のままにしました。".to_owned())
+        );
+        assert_eq!(
+            rename(Uuid::new_v4(), "x"),
+            Err("セッションが見つかりません。".to_owned())
+        );
+        assert_eq!(rename(first, &"長".repeat(200)), Ok(None));
+        assert_eq!(renamed(&app).0.chars().count(), 80);
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// 「停止」 was the last of twelve rows and fell off the screen. The toolbar menu
+/// repeats nothing the title, the dock or its ＋ menu opens, except in read-only,
+/// which draws no ＋; tabs, rows and the toolbar share one list (change 434).
+#[test]
+pub(crate) fn remote_434_ios_session_menu_is_short_and_on_every_tab() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
+    let read = |file: &str| fs::read_to_string(views.join(file)).unwrap();
+    let between = |text: &str, from: &str, to: &str| -> String {
+        text.split_once(from)
+            .and_then(|(_, rest)| rest.split_once(to))
+            .unwrap_or_else(|| panic!("{from}"))
+            .0
+            .to_owned()
+    };
+    let screen = read("SessionView.swift");
+    let toolbar = between(
+        &screen,
+        "private var toolbar: some ToolbarContent {",
+        "Image(systemName: \"ellipsis.circle\")",
+    );
+    let menu = toolbar
+        .split_once("            Menu {")
+        .expect("the menu")
+        .1;
+    let read_only = between(
+        menu,
+        "if !manager.permissionMode.allowsChatAndApprove {",
+        "\n                }\n",
+    );
+    assert_eq!(read_only.matches("Label(").count(), 3);
+    assert_eq!(menu.matches("Label(").count(), 4, "one row besides those");
+    assert!(menu.contains("SessionActionItems(session: session, prompt: $sessionPrompt)"));
+
+    let tabs = between(&screen, "private struct SessionTabs: View {", "\n}\n");
+    assert!(tabs.contains(".contextMenu { actions(tab) }"));
+    assert!(tabs.contains("Menu { actions(tab) }"));
+    assert!(tabs.contains("SessionActionItems(session: tab, prompt: $prompt)"));
+    assert!(read("WorkspaceRows.swift")
+        .contains(".contextMenu { SessionActionItems(session: session, prompt: $prompt) }"));
+
+    let actions = read("SessionActions.swift");
+    assert!(actions.contains("if manager.canManageSessions {"));
+    assert!(actions.contains("manager.renameSession("));
+    assert!(actions.contains("manager.stopSession("));
+}
+
 #[test]
 pub(crate) fn terminal_overlay_preserves_scroll_to_when_find_bar_is_closed() {
     let palette = AppTheme::Dark.palette();
