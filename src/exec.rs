@@ -79,17 +79,18 @@ fn apply_runtime_command_path(command: &mut Command) {
     }
 }
 
-/// `run_command_with_output_limit`, plus a flag another thread sets to kill the
+/// `run_command_with_output_limit`, plus a flag another thread sets to stop the
 /// child: the model download's 「中止」 and app exit (change 157). The poll
-/// below never sleeps past 25 ms, so the child dies within that of the flag.
+/// below never sleeps past 25 ms, so the child is asked to end within that of
+/// the flag, and one that will not is killed `STOPPED_GROUP_GRACE` later.
 ///
-/// `timeout` is a bound on the whole call, not only on the child (change 336).
+/// `timeout` and that grace bound the whole call, not only the child (change 336).
 /// A program the child starts inherits its stdout and stderr, and a pipe does
 /// not end while any holder keeps it open: waiting for the end of the child's
 /// output used to wait for the grandchild too, so a timeout that killed the
 /// child could still hang its caller — and a background job's key with it —
 /// for as long as the grandchild lived. The child leads a process group of its
-/// own, so a kill reaches what it started; and the output is read only until a
+/// own, so a stop reaches what it started; and the output is read only until a
 /// deadline, so a holder that left the group cannot keep the call either.
 pub(crate) fn run_command_cancellable(
     command: &mut Command,
@@ -136,20 +137,20 @@ pub(crate) fn run_command_cancellable(
             if guard.output.stdout.truncated {
                 drop(guard);
                 output_limited = true;
-                break kill_process_group(&mut child)?;
+                break stop_process_group(&mut child)?;
             }
         }
         match child.try_wait()? {
             Some(status) => break status,
             None if cancel.load(Ordering::Acquire) => {
                 cancelled = true;
-                break kill_process_group(&mut child)?;
+                break stop_process_group(&mut child)?;
             }
             None => {
                 let now = Instant::now();
                 if now >= deadline {
                     timed_out = true;
-                    break kill_process_group(&mut child)?;
+                    break stop_process_group(&mut child)?;
                 }
                 if yield_spins > 0 {
                     yield_spins -= 1;
@@ -177,7 +178,7 @@ pub(crate) fn run_command_cancellable(
                 if guard.output.stdout.truncated {
                     drop(guard);
                     output_limited = true;
-                    break kill_process_group(&mut child)?;
+                    break stop_process_group(&mut child)?;
                 }
             }
         }
@@ -510,18 +511,45 @@ impl CapturedOutput {
     }
 }
 
-/// Kills `child` and every process still in its group, then reaps it.
-fn kill_process_group(
+/// How long a command being stopped gets to clean up before it is killed. One
+/// that ends when asked is gone in milliseconds, so only one that will not is
+/// waited for this long (change 435).
+const STOPPED_GROUP_GRACE: Duration = Duration::from_secs(5);
+
+/// Asks `child` and every process in its group to end, kills what is left after
+/// `STOPPED_GROUP_GRACE`, and reaps `child`.
+///
+/// Asked first because of git: it removes the lock files it holds when it is
+/// asked to end and leaves them when it is killed, and every later git in that
+/// repository then fails with 「File exists」 until a person deletes the file
+/// (change 435). The wait is for the group and not for `child`: the process
+/// holding the lock may be one `child` started, and `child` is gone before it.
+fn stop_process_group(
     child: &mut std::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: killpg takes two integers and touches no memory. `group` is
-        // the id of a child spawned with `process_group(0)` and not yet reaped
-        // — `try_wait` has just answered `None`, and only `wait` below reaps
-        // it — so the id still names that child's group and no other.
-        unsafe {
-            libc::killpg(group, libc::SIGKILL);
+        // Whether `signal` reached a process of the group that is still running.
+        // Signal 0 reaches it without a trace, and on macOS it reaches nobody
+        // once the only one left is `child`, ended and not yet reaped.
+        let signal_group = |signal| {
+            // SAFETY: killpg takes two integers and touches no memory. `group`
+            // is the id of a child spawned with `process_group(0)` and not yet
+            // reaped — `try_wait` has just answered `None`, and only `wait`
+            // below reaps it — so the id still names that child's group and no
+            // other.
+            unsafe { libc::killpg(group, signal) == 0 }
+        };
+        signal_group(libc::SIGTERM);
+        let deadline = Instant::now() + STOPPED_GROUP_GRACE;
+        let mut poll_sleep = Duration::from_millis(1);
+        let mut yield_spins = 4_u8;
+        while signal_group(0) {
+            match poll_pause(poll_sleep, deadline, &mut yield_spins) {
+                Some(next) => poll_sleep = next,
+                None => break,
+            }
         }
+        signal_group(libc::SIGKILL);
     }
     let _ = child.kill();
     child.wait()

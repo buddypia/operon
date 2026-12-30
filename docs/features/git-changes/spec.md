@@ -37,6 +37,8 @@
 - Word marks are bounded by `DIFF_WORD_TOKEN_LIMIT` (128 tokens per side) and computed during parsing, not per frame.
 - Selection of ticked files is settled when the changes arrive, not while drawing.
 - Every child process goes through the `exec` helpers with a timeout.
+- Asking for the status takes no lock in the repository: `git_command` sets `GIT_OPTIONAL_LOCKS=0` (change 435, `git_435_asking_for_the_status_never_writes_the_index`).
+- Operon's commit and merge start no automatic git maintenance, which would run inside their deadline; the agents' and the person's own git still do (change 435, `git_435_no_maintenance_runs_inside_a_commit_or_a_merge`).
 
 ## Code and tests
 - Symbols:

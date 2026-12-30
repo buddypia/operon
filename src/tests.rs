@@ -65053,6 +65053,225 @@ pub(crate) fn cancelled_command_is_killed_and_reported() {
     );
 }
 
+/// Runs `command` and stops it by the cancel flag once `ready` exists, so the
+/// stop lands on the moment a test is about rather than on a guessed one.
+fn cancelled_once_ready(command: &mut Command, ready: &Path) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&cancel);
+    let marker = ready.to_path_buf();
+    let watcher = thread::spawn(move || {
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while !marker.exists() && Instant::now() < give_up {
+            thread::sleep(Duration::from_millis(5));
+        }
+        setter.store(true, Ordering::Release);
+    });
+    let result = run_command_cancellable(command, Duration::from_secs(120), 4096, 4096, &cancel);
+    watcher.join().unwrap();
+    assert!(ready.exists(), "the command never got ready");
+    let error = result.unwrap_err();
+    assert!(
+        error.downcast_ref::<CommandCancelled>().is_some(),
+        "{error}"
+    );
+}
+
+/// A repository with one commit, holding the tracked file `a`.
+fn repository_435(label: &str) -> PathBuf {
+    let root = temporary_directory(label);
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Operon test"],
+        &["config", "user.email", "test@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+        &["config", "core.hooksPath", ".git/hooks"],
+    ] {
+        git_in(&root, arguments);
+    }
+    fs::write(root.join("a"), "one").unwrap();
+    git_in(&root, &["add", "a"]);
+    git_in(&root, &["commit", "-q", "-m", "one"]);
+    root
+}
+
+/// Change 435: git takes its lock files back when it is asked to end and leaves
+/// them when it is killed, and every later git then fails on 「File exists」.
+#[test]
+pub(crate) fn exec_435_a_stopped_git_leaves_no_lock_behind() {
+    let root = repository_435("435-git");
+    // `commit -a` holds index.lock for as long as its hook runs.
+    let hook = root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\n: > .git/ready\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("a"), "two").unwrap();
+
+    cancelled_once_ready(
+        git_command(&root).args(["commit", "-q", "-a", "-m", "two"]),
+        &root.join(".git/ready"),
+    );
+
+    assert!(
+        !root.join(".git/index.lock").exists(),
+        "止めた git が index.lock を残しています"
+    );
+    fs::remove_file(&hook).unwrap();
+    git_in(&root, &["commit", "-q", "-a", "-m", "two"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: every way of stopping a command asks first, and a program the
+/// command started gets the time to clean up even though the command itself is
+/// gone at once.
+#[test]
+pub(crate) fn exec_435_every_stop_lets_the_whole_group_clean_up() {
+    let root = temporary_directory("435-group");
+    let holds_a_lock = |name: &str, then: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.current_dir(&root).args([
+            "-c",
+            &format!(
+                "(trap 'sleep 0.1; rm -f {name}.lock; exit' TERM; \
+                 : > {name}.lock; : > {name}.ready; while :; do sleep 0.05; done) & \
+                 while [ ! -e {name}.ready ]; do sleep 0.01; done; {then} exec sleep 60"
+            ),
+        ]);
+        command
+    };
+    let assert_cleaned_up = |name: &str| {
+        assert!(root.join(format!("{name}.ready")).exists(), "{name}");
+        assert!(
+            !root.join(format!("{name}.lock")).exists(),
+            "{name}: 止めたコマンドの子がロックを残しています"
+        );
+    };
+
+    cancelled_once_ready(&mut holds_a_lock("cancel", ""), &root.join("cancel.ready"));
+    assert_cleaned_up("cancel");
+
+    let limited = run_command_with_output_limit(
+        &mut holds_a_lock("output", "echo 0123456789;"),
+        Duration::from_secs(120),
+        4,
+        1024,
+    )
+    .unwrap();
+    assert!(limited.stdout_truncated);
+    assert_cleaned_up("output");
+
+    // A deadline counts from before the command starts, so on a busy machine it
+    // can pass before there is a lock to leave: a longer one then.
+    let mut deadline = Duration::from_secs(1);
+    while !root.join("timeout.ready").exists() {
+        assert!(deadline < Duration::from_secs(300), "never got ready");
+        let error =
+            run_command_with_timeout(&mut holds_a_lock("timeout", ""), deadline).unwrap_err();
+        assert!(
+            error.to_string().contains("タイムアウトしました"),
+            "{error}"
+        );
+        deadline *= 2;
+    }
+    assert_cleaned_up("timeout");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: asking first is not leaving it to the command. One that ignores
+/// the request, and one it started that does, are killed all the same.
+#[test]
+pub(crate) fn exec_435_a_group_that_will_not_end_is_killed() {
+    let root = temporary_directory("435-stubborn");
+    let mut command = Command::new("/bin/sh");
+    command.current_dir(&root).args([
+        "-c",
+        "trap '' TERM; (while :; do sleep 0.05; done) & echo $! > child; echo $$ > parent; \
+         : > ready; while :; do sleep 0.05; done",
+    ]);
+    cancelled_once_ready(&mut command, &root.join("ready"));
+    for name in ["parent", "child"] {
+        let pid = fs::read_to_string(root.join(name)).unwrap();
+        let running = || {
+            Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        // An orphan is reaped by launchd, a moment after it is killed.
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while running() && Instant::now() < give_up {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!running(), "{name} is still running");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: asking for the status takes no lock. Git otherwise rewrites the
+/// index as it answers, behind a lock the person's own git trips over and a
+/// stop can leave there.
+#[test]
+pub(crate) fn git_435_asking_for_the_status_never_writes_the_index() {
+    let root = repository_435("435-status");
+    let index = root.join(".git/index");
+    // The same content under a new time: what makes git want to refresh.
+    let aged = fs::File::options()
+        .write(true)
+        .open(root.join("a"))
+        .unwrap();
+    aged.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(aged);
+    let before = fs::read(&index).unwrap();
+    let status = git_output(&root, &["status", "--porcelain"]).unwrap();
+    assert_eq!(status.trim(), "");
+    assert!(
+        fs::read(&index).unwrap() == before,
+        "git status が index を書き換えています"
+    );
+    // The setup is one git would refresh, or the check above proves nothing.
+    git_in(&root, &["update-index", "--refresh"]);
+    assert!(fs::read(&index).unwrap() != before);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: a commit and a merge are given a deadline, and git's automatic
+/// maintenance runs inside them. It packs every ref, one lock after another, so
+/// a deadline that lands there leaves locks and calls finished work a failure.
+#[test]
+pub(crate) fn git_435_no_maintenance_runs_inside_a_commit_or_a_merge() {
+    let root = repository_435("435-maintenance");
+    // Every `--auto` run writes a commit graph, whatever the repository holds:
+    // the one task that can be asked for that way and leaves a file to look for.
+    for (key, value) in [
+        ("maintenance.gc.enabled", "false"),
+        ("maintenance.commit-graph.enabled", "true"),
+        ("maintenance.commit-graph.auto", "-1"),
+        ("maintenance.autoDetach", "false"),
+    ] {
+        git_in(&root, &["config", key, value]);
+    }
+    let maintained = root.join(".git/objects/info/commit-graphs");
+    let linked = temporary_directory("435-linked").join("tree");
+    let linked_name = linked.display().to_string();
+    git_in(
+        &root,
+        &["worktree", "add", "-q", "-b", "side", &linked_name],
+    );
+    fs::write(linked.join("b"), "two").unwrap();
+    git_in(&linked, &["add", "b"]);
+    git_record_staged(&linked, "two").unwrap();
+    assert!(!maintained.exists(), "コミットが自動整理を走らせています");
+    git_land_worktree(&root, &linked, "side", false).unwrap();
+    assert!(!maintained.exists(), "マージが自動整理を走らせています");
+    // The configuration does ask for it, or the two above prove nothing.
+    git_in(&root, &["maintenance", "run", "--auto", "--quiet"]);
+    assert!(maintained.exists());
+    fs::remove_dir_all(linked.parent().unwrap()).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 pub(crate) fn output_limited_command_behaves_as_before() {
     let output = run_command_with_output_limit(
