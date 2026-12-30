@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **iPhone and iPad** — With line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).
+- A git command that Operon stops, because it took too long or wrote too much, no longer leaves a lock file such as `index.lock` in your repository, where it made every later git command fail with “File exists” (change 435). Operon's status checks also stop taking that lock, and its commits and merges no longer wait for git's automatic maintenance.
 - Switching to a session's tab puts the keyboard in its terminal, so you can type straight away (change 412). This covers a click on the tab, ⇧⌘] / ⇧⌘[, ⌃Tab, closing or reopening a tab, and opening a session from Home, the history or the command palette. Until now the terminal had to be clicked first.
 - Operon says when macOS refuses its notifications, and Settings → Notifications opens the page of System Settings that allows them (change 409). Until now it showed no sign of the refusal, and the only notifications left to click came from elsewhere, such as a hook of the CLI, which cannot open the session.
 
