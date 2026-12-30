@@ -446,19 +446,28 @@ pub(crate) const METER_SCAN_FILE_LIMIT: usize = 256;
 /// Context fullness percentage at which the live session meter shifts to the
 /// warning ink.
 pub(crate) const METER_CONTEXT_WARN_PERCENT: u8 = 80;
-/// What one hook post may carry. A Claude `Stop` payload holds the last
-/// assistant message and stays well under this; anything larger is not a hook
-/// event this app understands and is answered 413.
-pub(crate) const HOOK_BODY_MAX_BYTES: usize = 64 * 1024;
+/// What one hook post may carry. Claude's `PostToolUse` holds the whole result
+/// of the tool — a large file read, a picture — and dropping the post loses the
+/// state change with it. A post of this size takes the script about 0.4 s of
+/// its 1.5 (change 433); a larger one is answered 413.
+pub(crate) const HOOK_BODY_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const HOOK_HEADER_MAX_BYTES: usize = 8 * 1024;
-/// How long a hook-reported state outranks the screen. Silence is not
-/// evidence: past this the screen heuristic decides again, and the state is
-/// never promoted to "done" by the clock alone.
+/// How long a hook-reported state speaks for the session after the last event
+/// that bore it out. Silence is not evidence: past this the screen decides
+/// alone, and the state is never promoted to "done" by the clock alone. A
+/// question has no such limit.
 pub(crate) const HOOK_STALE_AFTER_SECONDS: u64 = 30 * 60;
-/// How long the hooks must have been quiet about a Working turn before an idle
-/// screen may end it (change 340). Longer than one poll, so a prompt still on
-/// screen when the turn's first event lands is not read as its end.
-pub(crate) const HOOK_WORKING_SCREEN_GRACE_SECONDS: u64 = 15;
+/// How long the hooks must have been quiet before a screen that says otherwise
+/// may correct them (changes 340, 433). Longer than one poll, so a prompt still
+/// on screen when the turn's first event lands is not read as its end, and
+/// longer than the 6 to 8 seconds Antigravity CLI keeps its spinner up after
+/// the Stop.
+pub(crate) const HOOK_SCREEN_GRACE_SECONDS: u64 = 15;
+/// How long a turn that a Codex server reported waits for a session to show it
+/// (change 433). Enough for the polls that have to agree, as far apart as they
+/// are behind other windows. A turn the person called off sends no Stop, and is
+/// forgotten after this.
+pub(crate) const STRAY_TURN_SECONDS: u64 = 30;
 pub(crate) const HOOK_LAST_MESSAGE_MAX_CHARS: usize = 200;
 /// How much of another CLI's settings file the installer will read. Every one
 /// seen is a few kilobytes; a file past this is left alone with a notice.
@@ -783,8 +792,12 @@ pub(crate) const AGENTS_SEND_MAX_CHARS: usize = 4_000;
 pub(crate) const AGENTS_WAIT_SECONDS_DEFAULT: u64 = 600;
 pub(crate) const AGENTS_WAIT_SECONDS_MAX: u64 = 3_600;
 /// How long `wait` lets a state it started in stand before accepting it: a
-/// turn a `send` just started takes this long, at most, to be reported.
-pub(crate) const AGENTS_WAIT_SETTLE_SECONDS: u64 = 5;
+/// turn a `send` just started takes this long, at most, to be reported. Where
+/// no hook reports it that is one look at the screens, as far apart as they are
+/// behind other windows, one look at the states, and the time both take
+/// (change 433).
+pub(crate) const AGENTS_WAIT_SETTLE_SECONDS: u64 =
+    SESSION_POLL_INTERVAL_UNFOCUSED.as_secs() + AGENTS_SNAPSHOT_CHECK_SECONDS + 2;
 /// Titles a brief lists at most: pinned, then verified, then freshest.
 pub(crate) const KNOWLEDGE_BRIEF_ENTRIES: usize = 10;
 /// Under Codex's ~2,500-token hook-context cap even at one token per Japanese

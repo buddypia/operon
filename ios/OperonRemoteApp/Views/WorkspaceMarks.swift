@@ -210,8 +210,8 @@ extension RemoteSessionEntry {
     }
 }
 
-/// Only a turn actually in progress moves. A plain shell marked "running"
-/// can sit at its prompt all day and has no status dot on the Mac either.
+/// Only a turn actually in progress moves. A plain shell can sit at its prompt
+/// all day and has no status dot there on the Mac either.
 struct SessionMark: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -221,7 +221,7 @@ struct SessionMark: View {
     var body: some View {
         AgentMark(agent: session.agent, size: size)
             .overlay(alignment: .bottomTrailing) {
-                if session.state != "running" || !["terminal", "existing terminal"].contains(session.agent) {
+                if session.state != "at-prompt" || !["terminal", "existing terminal"].contains(session.agent) {
                     let side = max(13, size * 0.62)
                     Group {
                         if session.state == "working" && !reduceMotion && scenePhase == .active {

@@ -7114,19 +7114,9 @@ impl OperonApp {
                                                                 if let Some(acc) = session_account {
                                                                     ui.label(acc.menu_label());
                                                                 }
-                                                                let view = session_status_view(
-                                                                    &self.store.sessions,
-                                                                    session,
-                                                                    self.cancellation_pending(*id),
-                                                                    self.session_activity_for(*id),
-                                                                    self.awaiting_first_request.contains(id),
-                                                                );
+                                                                let view = self.status_view(session);
                                                                 ui.label(&view.label);
-                                                                ui.label(self.with_working_time(
-                                                                    &view.hint,
-                                                                    *id,
-                                                                    Instant::now(),
-                                                                ));
+                                                                ui.label(&view.hint);
                                                             },
                                                         );
                                                         if let Some(acc) = session_account {
@@ -8006,20 +7996,10 @@ impl OperonApp {
                                         if let Some(session) =
                                             self.store.sessions.iter().find(|s| s.id == id)
                                         {
-                                            let view = session_status_view(
-                                                &self.store.sessions,
-                                                session,
-                                                self.cancellation_pending(id),
-                                                self.session_activity_for(id),
-                                                self.awaiting_first_request.contains(&id),
-                                            );
+                                            let view = self.status_view(session);
                                             ui.label(&title);
                                             ui.label(&view.label);
-                                            ui.label(self.with_working_time(
-                                                &view.hint,
-                                                id,
-                                                Instant::now(),
-                                            ));
+                                            ui.label(&view.hint);
                                         } else {
                                             ui.label(&title);
                                         }
@@ -8757,6 +8737,19 @@ impl OperonApp {
             .unwrap_or_default();
         let turns_count = turns.len();
         let active_turn = self.active_prompt_turn.get(&session_id).copied();
+        // Nothing reports an interrupted turn as over (change 340), nor the last
+        // one of an agent that has gone, so what the agent is doing decides.
+        let sessions = &self.store.sessions;
+        let in_turn = match sessions.iter().find(|session| session.id == session_id) {
+            Some(session)
+                if session.status == SessionStatus::Active
+                    && self.terminal_front_for(session).is_none() =>
+            {
+                self.session_activity_for(session_id)
+                    .map(|activity| activity != AgentActivity::Idle)
+            }
+            _ => Some(false),
+        };
 
         // The frame, the title, and the count are the side panel's tab now,
         // and the jump to the newest line is on the terminal it scrolls.
@@ -8783,17 +8776,18 @@ impl OperonApp {
                 ui.spacing_mut().item_spacing.y = SPACE_SM;
                 for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
+                    let is_running = is_latest && in_turn.unwrap_or(!turn.completed);
                     let is_selected = active_turn == Some(turn.turn);
                     let card_fill = if is_selected {
                         palette.raised
-                    } else if is_latest && !turn.completed {
+                    } else if is_running {
                         palette.card
                     } else {
                         palette.panel
                     };
                     let card_stroke = if is_selected {
                         egui::Stroke::new(1.5_f32, palette.selection_border)
-                    } else if is_latest && !turn.completed {
+                    } else if is_running {
                         egui::Stroke::new(1.0_f32, palette.accent)
                     } else {
                         egui::Stroke::new(1.0_f32, palette.border_subtle)
@@ -8830,17 +8824,17 @@ impl OperonApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if turn.completed {
-                                            ui.label(
-                                                RichText::new(tr("✓ 完了"))
-                                                    .size(11.5)
-                                                    .color(palette.success),
-                                            );
-                                        } else {
+                                        if is_running {
                                             ui.label(
                                                 RichText::new(tr("● 実行中"))
                                                     .size(11.5)
                                                     .color(palette.accent),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(tr("✓ 完了"))
+                                                    .size(11.5)
+                                                    .color(palette.success),
                                             );
                                         }
                                     },
@@ -9322,8 +9316,8 @@ impl OperonApp {
         let msg = format_code_context_for_agent(&doc.path, start, end, &snippet, None);
         if let Some(target) = self.diff_comment_target(project_id) {
             let (tid, tmux) = (target.id, target.tmux_name.clone());
-            if self.session_activity_for(tid) == Some(AgentActivity::Working) {
-                self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
+            if let Some(refusal) = self.agent_send_refusal(tid) {
+                self.notice = Some(refusal.into());
                 return;
             }
             self.send_to_agent(tid, tmux, AgentSend::CodeContext, move || msg);

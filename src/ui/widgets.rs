@@ -1217,7 +1217,13 @@ pub(crate) enum SessionStatusKind {
     Idle,
     /// Idle before the conversation's first request (change 308).
     NotStarted,
+    /// Live, with nothing known of what it is doing.
     Running,
+    /// A terminal with only a shell in front, waiting for a command
+    /// (change 433).
+    AtPrompt,
+    /// A terminal with a command in front that is not an agent.
+    RunningCommand,
     Blocked,
     Ready,
     Queued,
@@ -1233,7 +1239,7 @@ impl SessionStatusKind {
     /// the app draws iterates the states — a session is in one of them — so
     /// this list exists for the tests and is compiled only for them.
     #[cfg(test)]
-    pub(crate) const ALL: [SessionStatusKind; 15] = [
+    pub(crate) const ALL: [SessionStatusKind; 17] = [
         SessionStatusKind::Stopping,
         SessionStatusKind::Starting,
         SessionStatusKind::Working,
@@ -1241,6 +1247,8 @@ impl SessionStatusKind {
         SessionStatusKind::Idle,
         SessionStatusKind::NotStarted,
         SessionStatusKind::Running,
+        SessionStatusKind::AtPrompt,
+        SessionStatusKind::RunningCommand,
         SessionStatusKind::Blocked,
         SessionStatusKind::Ready,
         SessionStatusKind::Queued,
@@ -1257,9 +1265,9 @@ impl SessionStatusKind {
             SessionStatusKind::Starting => ICON_STATUS_STARTING,
             SessionStatusKind::Working => ICON_STATUS_RUNNING,
             SessionStatusKind::Waiting => ICON_ATTENTION,
-            SessionStatusKind::Idle => ICON_STATUS_IDLE,
+            SessionStatusKind::Idle | SessionStatusKind::AtPrompt => ICON_STATUS_IDLE,
             SessionStatusKind::NotStarted => ICON_STATUS_NOT_STARTED,
-            SessionStatusKind::Running => ICON_STATUS_RUNNING,
+            SessionStatusKind::Running | SessionStatusKind::RunningCommand => ICON_STATUS_RUNNING,
             SessionStatusKind::Blocked => ICON_ATTENTION,
             SessionStatusKind::Ready => ICON_STATUS_QUEUED,
             SessionStatusKind::Queued => ICON_PENDING,
@@ -1275,9 +1283,11 @@ impl SessionStatusKind {
         match self {
             SessionStatusKind::Stopping | SessionStatusKind::Stopped => StatusMark::Stop,
             SessionStatusKind::Starting => StatusMark::Power,
-            SessionStatusKind::Working | SessionStatusKind::Running => StatusMark::Progress,
+            SessionStatusKind::Working
+            | SessionStatusKind::Running
+            | SessionStatusKind::RunningCommand => StatusMark::Progress,
             SessionStatusKind::Waiting | SessionStatusKind::Blocked => StatusMark::Attention,
-            SessionStatusKind::Idle => StatusMark::Pause,
+            SessionStatusKind::Idle | SessionStatusKind::AtPrompt => StatusMark::Pause,
             SessionStatusKind::NotStarted => StatusMark::Dot,
             SessionStatusKind::Ready => StatusMark::Play,
             SessionStatusKind::Queued => StatusMark::Hourglass,
@@ -1311,8 +1321,10 @@ impl SessionStatusKind {
             SessionStatusKind::Starting => StatusTone::Info,
             SessionStatusKind::Working => StatusTone::Running,
             SessionStatusKind::Waiting => StatusTone::Attention,
-            SessionStatusKind::Idle | SessionStatusKind::NotStarted => StatusTone::Idle,
-            SessionStatusKind::Running => StatusTone::Running,
+            SessionStatusKind::Idle
+            | SessionStatusKind::NotStarted
+            | SessionStatusKind::AtPrompt => StatusTone::Idle,
+            SessionStatusKind::Running | SessionStatusKind::RunningCommand => StatusTone::Running,
             SessionStatusKind::Blocked => StatusTone::Attention,
             SessionStatusKind::Ready => StatusTone::Info,
             SessionStatusKind::Queued => StatusTone::Attention,
@@ -1335,14 +1347,16 @@ impl SessionStatusKind {
             | SessionStatusKind::Blocked
             | SessionStatusKind::Failed
             | SessionStatusKind::Lost => Some(SessionStatusGroup::NeedsYou),
-            // Live, with nothing to do — after a turn, or before the first.
-            SessionStatusKind::Idle | SessionStatusKind::NotStarted => {
-                Some(SessionStatusGroup::Free)
-            }
+            // Live, with nothing to do — after a turn, or before the first — or
+            // a terminal with no command running.
+            SessionStatusKind::Idle
+            | SessionStatusKind::NotStarted
+            | SessionStatusKind::AtPrompt => Some(SessionStatusGroup::Free),
             // In flight, including queued and stopping states.
             SessionStatusKind::Starting
             | SessionStatusKind::Working
             | SessionStatusKind::Running
+            | SessionStatusKind::RunningCommand
             | SessionStatusKind::Ready
             | SessionStatusKind::Queued
             | SessionStatusKind::Stopping
@@ -1350,6 +1364,12 @@ impl SessionStatusKind {
             // Cleanly exited or explicitly cancelled: retired to History (`すべて`).
             SessionStatusKind::Done | SessionStatusKind::Stopped => None,
         }
+    }
+
+    /// Whether an instruction can be handed to the agent now. アイドル holds
+    /// terminals with no agent in them as well.
+    pub(crate) fn takes_a_request(self) -> bool {
+        matches!(self, Self::Idle | Self::NotStarted)
     }
 }
 
@@ -1457,7 +1477,7 @@ impl SessionStatusGroup {
     pub(crate) fn hint_id(self) -> &'static str {
         match self {
             Self::NeedsYou => "回答待ち・異常終了・前提が壊れて止まっているセッション",
-            Self::Free => "未開始、またはターンを終えて次の依頼を出せるセッション",
+            Self::Free => "未開始・ターン終了後のセッションと、何も動いていないターミナル",
             Self::Busy => "実行中・起動中・順番待ちのセッション",
         }
     }
@@ -1519,20 +1539,12 @@ pub(crate) fn session_status_kind(
     }
 }
 
+/// What to say about a session in state `kind`.
 pub(crate) fn session_status_view(
     sessions: &[Session],
     session: &Session,
-    cancellation_pending: bool,
-    activity: Option<AgentActivity>,
-    awaiting_first_request: bool,
+    kind: SessionStatusKind,
 ) -> SessionStatusView {
-    let kind = session_status_kind(
-        sessions,
-        session,
-        cancellation_pending,
-        activity,
-        awaiting_first_request,
-    );
     let hint = match kind {
         SessionStatusKind::Stopping => tr("ターミナルの終了待ち").to_owned(),
         SessionStatusKind::Starting => tr("tmux と CLI を準備中").to_owned(),
@@ -1541,6 +1553,8 @@ pub(crate) fn session_status_view(
         SessionStatusKind::Idle => tr("ターンを終え、次の依頼を出せます").to_owned(),
         SessionStatusKind::NotStarted => tr("まだ最初の依頼を受けていません").to_owned(),
         SessionStatusKind::Running => tr("ターミナル稼働中").to_owned(),
+        SessionStatusKind::AtPrompt => tr("コマンドは動いていません").to_owned(),
+        SessionStatusKind::RunningCommand => tr("コマンドを実行中").to_owned(),
         // The only hint that is not a constant: it names the prerequisite,
         // which is data, and is why `hint` lives on the view and not on the
         // kind.
@@ -1777,16 +1791,20 @@ pub(crate) fn session_mark_texture(
     agent: &str,
 ) -> Option<egui::TextureHandle> {
     match agent {
-        "terminal" | "existing terminal" => png_texture(ctx, "terminal-mark", TERMINAL_MARK),
+        agent if is_plain_terminal(agent) => png_texture(ctx, "terminal-mark", TERMINAL_MARK),
         _ => agent_icon_texture(ctx, agent),
     }
 }
 
 /// Whether a session's mark carries a state dot (change 283). A plain
-/// terminal is `Running` for as long as its shell lives, so a dot there would
-/// repeat one fact on every terminal; it speaks once that changes.
+/// terminal waits at its prompt most of the time, so a dot there would repeat
+/// one fact on every terminal; it speaks once that changes.
 pub(crate) fn session_mark_speaks(agent: &str, kind: SessionStatusKind) -> bool {
-    !(matches!(agent, "terminal" | "existing terminal") && kind == SessionStatusKind::Running)
+    !(is_plain_terminal(agent)
+        && matches!(
+            kind,
+            SessionStatusKind::Running | SessionStatusKind::AtPrompt
+        ))
 }
 
 /// A session's one mark (change 283): its CLI's mark, with its state as a

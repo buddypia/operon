@@ -527,30 +527,27 @@ const STOPPED_GROUP_GRACE: Duration = Duration::from_secs(5);
 fn stop_process_group(
     child: &mut std::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // Whether `signal` reached a process of the group that is still running.
-        // Signal 0 reaches it without a trace, and on macOS it reaches nobody
-        // once the only one left is `child`, ended and not yet reaped.
-        let signal_group = |signal| {
-            // SAFETY: killpg takes two integers and touches no memory. `group`
-            // is the id of a child spawned with `process_group(0)` and not yet
-            // reaped — `try_wait` has just answered `None`, and only `wait`
-            // below reaps it — so the id still names that child's group and no
-            // other.
-            unsafe { libc::killpg(group, signal) == 0 }
-        };
-        signal_group(libc::SIGTERM);
-        let deadline = Instant::now() + STOPPED_GROUP_GRACE;
-        let mut poll_sleep = Duration::from_millis(1);
-        let mut yield_spins = 4_u8;
-        while signal_group(0) {
-            match poll_pause(poll_sleep, deadline, &mut yield_spins) {
-                Some(next) => poll_sleep = next,
-                None => break,
-            }
+    use rustix_openpty::rustix::process::{
+        kill_process_group, test_kill_process_group, Pid, Signal,
+    };
+
+    // The child was spawned with `process_group(0)` and is not reaped yet —
+    // `try_wait` has just answered `None`, and only `wait` below reaps it — so
+    // its id still names its own group and no other.
+    let group = Pid::from_child(child);
+    let _ = kill_process_group(group, Signal::TERM);
+    let deadline = Instant::now() + STOPPED_GROUP_GRACE;
+    let mut poll_sleep = Duration::from_millis(1);
+    let mut yield_spins = 4_u8;
+    // Whether a process of the group is still running: on macOS the question
+    // reaches nobody once the only one left is `child`, ended and not yet reaped.
+    while test_kill_process_group(group).is_ok() {
+        match poll_pause(poll_sleep, deadline, &mut yield_spins) {
+            Some(next) => poll_sleep = next,
+            None => break,
         }
-        signal_group(libc::SIGKILL);
     }
+    let _ = kill_process_group(group, Signal::KILL);
     let _ = child.kill();
     child.wait()
 }

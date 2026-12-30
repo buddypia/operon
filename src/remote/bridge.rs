@@ -1529,7 +1529,7 @@ pub(crate) fn execute_remote_command_with_redaction(
             let result = target_host
                 .capture_with_cursor(&entry.tmux_name)
                 .and_then(|screen| {
-                    approval_inputs(&screen.output, &entry.state, *action)
+                    approval_inputs(&entry.agent, &screen.output, &entry.state, *action)
                         .map_err(|reason| anyhow!(reason))
                 })
                 .and_then(|inputs| target_host.send_input(&entry.tmux_name, &inputs));

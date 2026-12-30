@@ -61,6 +61,9 @@ pub(crate) const AGENT_STATE_WAITING: &str = "waiting";
 pub(crate) const AGENT_STATE_WORKING: &str = "working";
 /// Up, at its prompt, and not yet given a first request (change 308).
 pub(crate) const AGENT_STATE_NOT_STARTED: &str = "not-started";
+/// The terminal waits at the shell's prompt, where the agent has left it or
+/// none was started: nothing there takes an instruction (change 433).
+pub(crate) const AGENT_STATE_AT_PROMPT: &str = "at-prompt";
 
 /// The word a state is published as, or `None` for the two that belong to
 /// history rather than to the workspace.
@@ -72,7 +75,8 @@ pub(crate) fn agent_state_token(kind: SessionStatusKind) -> Option<&'static str>
         SessionStatusKind::Waiting => AGENT_STATE_WAITING,
         SessionStatusKind::Idle => AGENT_STATE_IDLE,
         SessionStatusKind::NotStarted => AGENT_STATE_NOT_STARTED,
-        SessionStatusKind::Running => "running",
+        SessionStatusKind::AtPrompt => AGENT_STATE_AT_PROMPT,
+        SessionStatusKind::Running | SessionStatusKind::RunningCommand => "running",
         SessionStatusKind::Blocked => "blocked",
         SessionStatusKind::Ready => "ready",
         SessionStatusKind::Queued => "queued",
@@ -488,6 +492,19 @@ fn agents_read(
     }
 }
 
+/// There is nobody to hand anything to, or to wait for.
+fn ended(entry: &AgentEntry) -> CliOutcome {
+    let message = if entry.state == AGENT_STATE_AT_PROMPT {
+        tf!(
+            "{name} ではエージェントが動いていません。",
+            name = entry.name
+        )
+    } else {
+        tf!("{name} は終了しました。", name = entry.name)
+    };
+    fail(AGENTS_EXIT_TARGET, message)
+}
+
 fn agents_send(
     rest: &[String],
     caller: &AgentCaller,
@@ -538,6 +555,9 @@ fn agents_send(
             ),
         )
     };
+    if entry.state == AGENT_STATE_AT_PROMPT {
+        return ended(entry);
+    }
     // Free to take an instruction: after a turn, or before the first one.
     if entry.state != AGENT_STATE_IDLE && entry.state != AGENT_STATE_NOT_STARTED {
         return busy(&entry.state);
@@ -546,10 +566,21 @@ fn agents_send(
     // screen right now has the last word on whether a turn has begun. It can
     // only withhold a send, never grant one the snapshot did not.
     match host.visible_screen(&entry.tmux_name) {
-        Ok(screen) => match detect_agent_activity(&screen) {
-            AgentActivity::Working => return busy(AGENT_STATE_WORKING),
-            AgentActivity::AwaitingInput => return busy(AGENT_STATE_WAITING),
-            AgentActivity::Idle => {}
+        Ok(screen) => match read_screen_state(&entry.agent, &screen) {
+            ScreenState::Working => return busy(AGENT_STATE_WORKING),
+            ScreenState::Asking => return busy(AGENT_STATE_WAITING),
+            ScreenState::Ready if !starts_another_session(&screen) => {}
+            // The keys would land in whatever covers the composer.
+            ScreenState::Ready | ScreenState::Hidden => {
+                return fail(
+                    AGENTS_EXIT_BUSY,
+                    tf!(
+                        "{name} の画面に入力欄が出ていないため送信しません。",
+                        name = entry.name
+                    ),
+                )
+            }
+            ScreenState::Unknown => {}
         },
         Err(error) => return terminal_failure(&error),
     }
@@ -639,11 +670,11 @@ fn agents_wait(
                 state = current.state
             ));
         }
-        if matches!(current.state.as_str(), "failed" | "lost") {
-            return fail(
-                AGENTS_EXIT_TARGET,
-                tf!("{name} は終了しました。", name = current.name),
-            );
+        if matches!(
+            current.state.as_str(),
+            "failed" | "lost" | AGENT_STATE_AT_PROMPT
+        ) {
+            return ended(&current);
         }
         if host.now() >= deadline {
             if until.reached(&current.state) {

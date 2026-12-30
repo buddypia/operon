@@ -1,0 +1,18 @@
+# Change 433. agent and terminal status follow what is really running
+
+state:
+  route: "bugfix"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "status-detection agents-cli session-lifecycle needs-you diff-notes"
+  remaining: "filed"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

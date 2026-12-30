@@ -30,6 +30,7 @@ pub(crate) use project_groups::*;
 pub(crate) mod project_rename;
 pub(crate) mod relaunch;
 pub(crate) mod screens;
+pub(crate) mod session_activity;
 pub(crate) mod session_crumb;
 pub(crate) mod session_order;
 
@@ -928,6 +929,13 @@ pub(crate) struct OperonApp {
     /// The token this process minted for each session's current launch. An
     /// event carrying an older one belongs to a process that has been replaced.
     pub(crate) hook_launch_tokens: HashMap<Uuid, String>,
+    /// What is known of the processes in each session's panes: whose hook
+    /// events count, and what a terminal has in front when it is not an agent
+    /// (change 433). In memory only: a poll and the next event tell it again.
+    pub(crate) pane_facts: HashMap<Uuid, PaneFacts>,
+    /// Turns a Codex server reported that no session has taken up yet, by
+    /// conversation (change 433).
+    pub(crate) stray_turns: HashMap<String, StrayTurn>,
     pub(crate) hook_installs: Vec<HookInstall>,
     pub(crate) hook_settings: HookSettings,
     pub(crate) hooks_enabled: bool,
@@ -1613,6 +1621,8 @@ impl OperonApp {
             attention_order: Vec::new(),
             terminal_focus_request: None,
             hook_launch_tokens: HashMap::new(),
+            pane_facts: HashMap::new(),
+            stray_turns: HashMap::new(),
             hook_installs: Vec::new(),
             hook_settings,
             hooks_enabled,
@@ -2297,6 +2307,7 @@ impl OperonApp {
                     for (session_id, obs) in readings.clis {
                         self.adopt_terminal_cli_observed(session_id, obs);
                     }
+                    self.apply_pane_readings(readings.panes);
                     self.terminal_prelaid.extend(laid_out);
                     self.apply_session_poll(
                         readings.states,
@@ -4215,7 +4226,15 @@ impl OperonApp {
                 id: session.id,
                 tmux_name: session.tmux_name.clone(),
                 agent: session.agent.clone(),
-                from_terminal: terminal_provenance(session).is_some(),
+                // A CLI that a script runs is a step of the script.
+                from_terminal: terminal_provenance(session).is_some()
+                    && session.agent != RUN_SCRIPT_AGENT
+                    && !self.setup_sessions.contains(&session.id),
+                cli_pid: self
+                    .pane_facts
+                    .get(&session.id)
+                    .and_then(|facts| facts.owner.as_ref()?.process)
+                    .map(|(pid, _)| pid),
                 transcript: session.native_session_path.clone(),
                 working: self.session_activity_for(session.id) == Some(AgentActivity::Working),
             })
@@ -4245,8 +4264,7 @@ impl OperonApp {
             .sessions
             .iter()
             .filter(|session| {
-                session.status == SessionStatus::Active
-                    && matches!(session.agent.as_str(), "terminal" | "existing terminal")
+                session.status == SessionStatus::Active && is_plain_terminal(&session.agent)
             })
             .map(|session| {
                 (
@@ -4279,7 +4297,7 @@ impl OperonApp {
     pub(crate) fn apply_session_poll(
         &mut self,
         states: Vec<(Uuid, TmuxObservation)>,
-        activities: Vec<(Uuid, AgentActivity)>,
+        activities: Vec<(Uuid, ScreenState)>,
         previews: Vec<(Uuid, ConversationPreview)>,
         output: Vec<(Uuid, UiResult<TerminalCapture>)>,
     ) {
@@ -4446,9 +4464,7 @@ impl OperonApp {
                 previous_store.get_or_insert_with(|| self.store.clone());
                 let session = &mut self.store.sessions[idx];
                 if next == SessionStatus::Exited {
-                    if !reopen_shell
-                        || !matches!(session.agent.as_str(), "terminal" | "existing terminal")
-                    {
+                    if !reopen_shell || !is_plain_terminal(&session.agent) {
                         completed.push((id, session.name.clone()));
                     }
                     if !reopen_shell && !self.setup_sessions.contains(&id) {
@@ -4517,97 +4533,6 @@ impl OperonApp {
             poll_now,
         );
         self.apply_session_activities(activities);
-    }
-
-    /// Keep the quote each session row draws in step with what its terminal is
-    /// showing.
-    ///
-    /// A screen with nothing quotable on it leaves the previous quote alone.
-    /// Mid-turn output routinely fills a pane edge to edge, and a row that
-    /// blanked every time an agent ran `ls` would be flickering rather than
-    /// reporting. The cost is bounded and visible: after a conversation is
-    /// cleared, the row keeps quoting the exchange before it until the next one
-    /// arrives. A session that stops being polled loses its quote outright.
-    pub(crate) fn apply_session_previews(&mut self, previews: Vec<(Uuid, ConversationPreview)>) {
-        self.session_previews
-            .retain(|id, _| previews.iter().any(|(polled, _)| polled == id));
-        for (id, preview) in previews {
-            if !preview.is_empty() {
-                self.session_previews.insert(id, preview);
-            }
-        }
-    }
-
-    /// Turn each polled run state into the notification its change deserves.
-    ///
-    /// Trackers live only in memory: after a restart the first reading is a
-    /// baseline, so restarting Operon beside an idle session cannot claim
-    /// that session just finished something.
-    pub(crate) fn apply_session_activities(&mut self, activities: Vec<(Uuid, AgentActivity)>) {
-        // Trackers are folded in either way — they are what the session list
-        // reads — but only an enabled notification setting may leave the app.
-        let notifications_enabled = self.store.notifications_enabled;
-        for (session, body) in self.session_activity_notifications(activities) {
-            if notifications_enabled {
-                self.send_notification(session, body);
-            }
-        }
-    }
-
-    pub(crate) fn session_activity_notifications(
-        &mut self,
-        activities: Vec<(Uuid, AgentActivity)>,
-    ) -> Vec<(Uuid, String)> {
-        self.session_activity
-            .retain(|id, _| activities.iter().any(|(polled, _)| polled == id));
-        // A reading nobody has confirmed for half an hour stops speaking for
-        // the session. Dropping it here, rather than letting it age forward,
-        // is what lets the screen take the question back — and dropping the
-        // tracker with it makes the next screen reading a baseline, so the
-        // handover cannot announce a turn that ended while nobody was looking.
-        let now = Instant::now();
-        let stale: Vec<Uuid> = self
-            .hook_status
-            .iter()
-            .filter(|(_, status)| !hook_status_is_fresh(status, now))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in stale {
-            self.hook_status.remove(&id);
-            self.session_activity.remove(&id);
-        }
-        let mut bodies = Vec::new();
-        for (id, activity) in activities {
-            // While the CLI is reporting for itself, the screen is a second
-            // opinion nobody asked for: it would settle two polls late and
-            // notify a second time for the same turn. Except that an
-            // interrupted turn sends no Stop (change 340).
-            if let Some(status) = self.hook_status.get(&id) {
-                let tracker = self.session_activity.entry(id).or_default();
-                if hooked_turn_ended_on_screen(tracker, status, activity, now) {
-                    self.hook_status.remove(&id);
-                }
-                continue;
-            }
-            let notice = {
-                let tracker = self.session_activity.entry(id).or_default();
-                let notice = observe_agent_activity(tracker, activity);
-                if tracker.settled == Some(AgentActivity::Working) {
-                    self.awaiting_first_request.remove(&id);
-                }
-                notice
-            };
-            let Some(notice) = notice else {
-                continue;
-            };
-            let Some(session) = self.store.sessions.iter().find(|session| session.id == id) else {
-                continue;
-            };
-            let body = activity_notification_body(notice, &session.name, &session.agent);
-            self.note_session_activity_change(id);
-            bodies.push((id, body));
-        }
-        bodies
     }
 
     // ── the CLIs' own status hooks ──────────────────────────────────────────
@@ -4691,216 +4616,6 @@ impl OperonApp {
         });
     }
 
-    /// The identity the next launch of this session carries into its pane.
-    /// `None` while the mechanism is off, which is what stops the scripts from
-    /// posting at all: they exit as soon as the session variable is missing.
-    pub(crate) fn mint_hook_environment(&mut self, session_id: Uuid) -> Option<HookEnvironment> {
-        // Every launch passes here, hooks on or off: a new process starts no
-        // conversation until its CLI says so.
-        self.awaiting_first_request.remove(&session_id);
-        if !self.hooks_enabled {
-            return None;
-        }
-        let session = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)?;
-        let launch_token = Uuid::new_v4().simple().to_string();
-        self.hook_launch_tokens
-            .insert(session_id, launch_token.clone());
-        // A new launch is a new turn's worth of evidence; whatever the previous
-        // process last said about this session is no longer about this process.
-        self.hook_status.remove(&session_id);
-        Some(HookEnvironment {
-            session: session.tmux_name.clone(),
-            launch_token,
-            endpoint: hook_endpoint_path(&self.data_file),
-            socket: hook_socket_path(&self.data_file),
-            // Launch time, not the draw path: the SessionStart hook asks this
-            // executable for the project's knowledge brief (change 258).
-            executable: std::env::current_exe().ok(),
-        })
-    }
-
-    pub(crate) fn drain_hook_events(&mut self) {
-        let events: Vec<HookEvent> = match &self.hook_events {
-            Some(receiver) => receiver.try_iter().collect(),
-            None => return,
-        };
-        for event in events {
-            self.apply_hook_event(event);
-        }
-    }
-
-    pub(crate) fn apply_hook_event(&mut self, event: HookEvent) {
-        // A usage reading is about the account, not about a pane: it is not an
-        // agent state and never reaches the state machine. It also arrives from
-        // a script whose only job is to forward what the CLI already said, so
-        // it is not gated on a launch token — a pane that outlived this process
-        // still knows the true numbers.
-        if event.event == STATUSLINE_EVENT {
-            self.record_statusline_limits(&event);
-            if let Some(hint) = extract_hook_workspace_hint(&event) {
-                if let Some(session_id) = self
-                    .store
-                    .sessions
-                    .iter()
-                    .find(|session| session.tmux_name == event.session)
-                    .map(|session| session.id)
-                {
-                    self.request_session_workspace_sync(session_id, hint);
-                }
-            }
-            return;
-        }
-        let Some(session_id) = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.tmux_name == event.session)
-            .map(|session| session.id)
-        else {
-            return;
-        };
-        // A token this process minted and does not recognise belongs to a
-        // process that has since been replaced. No token recorded at all means
-        // the pane outlived the Operon that launched it, and its word is the
-        // best evidence there is.
-        if self
-            .hook_launch_tokens
-            .get(&session_id)
-            .is_some_and(|token| *token != event.launch_token)
-        {
-            return;
-        }
-        let workspace_hint = extract_hook_workspace_hint(&event);
-        if event.event == "CwdChanged" {
-            if let Some(hint) = workspace_hint {
-                self.request_session_workspace_sync(session_id, hint);
-            }
-            return;
-        }
-        if let Some(hint) = workspace_hint {
-            if event.event == "Stop" {
-                self.meter_jobs.recheck_workspace(session_id);
-                self.last_plan_poll = None;
-            }
-            self.request_session_workspace_sync(session_id, hint);
-        } else if event.event == "Stop" {
-            self.last_plan_poll = None;
-        }
-        let Some(reading) = normalise_hook_event(&event) else {
-            return;
-        };
-        self.adopt_native_identity(session_id, &reading);
-
-        // Record user prompt turns for session timeline navigation
-        if event.event == "UserPromptSubmit"
-            || (event.source == CliProvider::Gemini && event.event == "PreInvocation")
-        {
-            let prompt = event
-                .payload
-                .get("prompt")
-                .and_then(|p| p.as_str())
-                .or_else(|| event.payload.get("user_prompt").and_then(|p| p.as_str()))
-                .or_else(|| event.payload.get("query").and_then(|p| p.as_str()));
-            if let Some(prompt) = prompt {
-                self.record_prompt_turn(session_id, prompt.to_string());
-            }
-        } else if reading.activity == AgentActivity::Idle {
-            self.mark_prompt_turn_completed(session_id);
-        }
-        let (status, notice) =
-            apply_hook_reading(self.hook_status.get(&session_id), reading, Instant::now());
-        // Read off the state the reading left, not the reading: a late tool
-        // post from the turn before a `/clear` is turned away (change 301) and
-        // must not end the wait for a first request either.
-        if status.new_conversation {
-            self.awaiting_first_request.insert(session_id);
-        } else {
-            self.awaiting_first_request.remove(&session_id);
-        }
-        self.hook_status.insert(session_id, status);
-        let Some(notice) = notice else {
-            return;
-        };
-        // The mark is not the notification: it is what is left when the
-        // notification was missed, so it does not ask whether notifications
-        // are on.
-        self.note_session_activity_change(session_id);
-        if !self.store.notifications_enabled {
-            return;
-        }
-        let Some(session) = self
-            .store
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-        else {
-            return;
-        };
-        let body = activity_notification_body(notice, &session.name, &session.agent);
-        self.send_notification(session_id, body);
-    }
-
-    /// The conversation the CLI says this terminal is on.
-    ///
-    /// Worth writing down the moment it arrives: the alternative this replaces
-    /// matches a transcript's timestamp against the launch and refuses a tie,
-    /// and Claude rotates the id on `/clear` without the file names saying so.
-    pub(crate) fn adopt_native_identity(&mut self, session_id: Uuid, reading: &HookReading) {
-        let Some(native_id) = reading.session_id.clone() else {
-            return;
-        };
-        if !is_safe_cli_session_id(&native_id) {
-            return;
-        }
-        let path = reading.transcript_path.as_ref().map(PathBuf::from);
-        let hook_cwd = reading
-            .cwd
-            .clone()
-            .filter(|cwd| !cwd.as_os_str().is_empty());
-        // Asked before the store is cloned: every hook event repeats the reading.
-        let Some(index) = self.store.sessions.iter().position(|session| {
-            // The kind changes even when the reported ID is the one already
-            // recorded (change 270).
-            let kind_changed =
-                session.agent != reading.source.agent() && terminal_provenance(session).is_some();
-            let id_changed = session.native_session_id.as_deref() != Some(native_id.as_str());
-            let path_changed = path.is_some() && session.native_session_path != path;
-            let cwd_changed = hook_cwd.is_some()
-                && (session.native_session_cwd.is_none() || id_changed || kind_changed)
-                && session.native_session_cwd != hook_cwd;
-            session.id == session_id && (kind_changed || id_changed || path_changed || cwd_changed)
-        }) else {
-            return;
-        };
-        let previous_store = self.store.clone();
-        let session = &mut self.store.sessions[index];
-        let kind_changed =
-            session.agent != reading.source.agent() && terminal_provenance(session).is_some();
-        let id_changed = session.native_session_id.as_deref() != Some(native_id.as_str());
-        take_cli_kind(session, reading.source);
-        if kind_changed && session.launched_at.is_none() {
-            session.launched_at = Some(now());
-        }
-        session.native_session_id = Some(native_id);
-        if path.is_some() {
-            session.native_session_path = path;
-        }
-        if hook_cwd.is_some()
-            && (session.native_session_cwd.is_none() || id_changed || kind_changed)
-        {
-            session.native_session_cwd = hook_cwd;
-        }
-        if !self.persist() {
-            self.store = previous_store;
-        } else {
-            self.sync_prompt_turns_from_sources(session_id);
-        }
-    }
-
     /// The CLI the session poll saw in front of a terminal (change 271): the
     /// terminal takes its kind the moment it is seen, rather than when that
     /// CLI's hook speaks, which for Codex is never and for Antigravity is the
@@ -4916,20 +4631,9 @@ impl OperonApp {
                 started_at: None,
                 cwd: None,
                 native_session_id: None,
+                runs_once: false,
             },
         );
-    }
-
-    /// The activity a row draws: what the hooks reported while that is fresh,
-    /// otherwise what the screen settled on.
-    pub(crate) fn session_activity_for(&self, session_id: Uuid) -> Option<AgentActivity> {
-        self.fresh_hook_status(session_id)
-            .map(|status| status.activity)
-            .or_else(|| {
-                self.session_activity
-                    .get(&session_id)
-                    .and_then(|tracker| tracker.settled)
-            })
     }
 
     pub(crate) fn send_notification(&mut self, session: Uuid, body: String) {
@@ -7342,9 +7046,9 @@ impl OperonApp {
         self.scheduled_auto_restore.remove(&session_id);
         self.last_auto_restore.remove(&session_id);
         self.auto_restore_streak.remove(&session_id);
-        self.hook_status.remove(&session_id);
-        self.awaiting_first_request.remove(&session_id);
+        self.forget_cli_state(session_id);
         self.hook_launch_tokens.remove(&session_id);
+        self.pane_facts.remove(&session_id);
         self.clear_session_ended_timestamp(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;
@@ -9000,18 +8704,14 @@ impl OperonApp {
     /// project, most recently launched first.
     ///
     /// Not the selected session — somebody reading a diff is often looking at
-    /// something else — and not a plain terminal, which has no agent to read
-    /// the message. When there is no answer the send refuses rather than
-    /// picking a surprising one.
+    /// something else — and not one with no agent in it to read the message.
+    /// When there is no answer the send refuses rather than picking a
+    /// surprising one.
     pub(crate) fn diff_comment_target(&self, project: Uuid) -> Option<&Session> {
         self.store
             .sessions
             .iter()
-            .filter(|session| {
-                session.project_id == project
-                    && session.status == SessionStatus::Active
-                    && session.agent != "terminal"
-            })
+            .filter(|session| session.project_id == project && self.has_an_agent(session))
             .max_by_key(|session| session.launched_at.unwrap_or(session.created_at))
     }
 
@@ -9025,10 +8725,9 @@ impl OperonApp {
         };
         let session_id = target.id;
         let tmux_name = target.tmux_name.clone();
-        // Mid-turn is exactly when a paste gets cut in half, and half a review
-        // read as a whole one is worse than being asked to wait.
-        if self.session_activity_for(session_id) == Some(AgentActivity::Working) {
-            self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
+        // Half a review read as a whole one is worse than being asked to wait.
+        if let Some(refusal) = self.agent_send_refusal(session_id) {
+            self.notice = Some(refusal.into());
             return;
         }
         let annotated = self.annotated_diff_comments(project, true);
@@ -9413,8 +9112,8 @@ impl OperonApp {
         };
         let session_id = target.id;
         let tmux_name = target.tmux_name.clone();
-        if self.session_activity_for(session_id) == Some(AgentActivity::Working) {
-            self.notice = Some(tr("エージェントの応答が終わるまで待ってください。").into());
+        if let Some(refusal) = self.agent_send_refusal(session_id) {
+            self.notice = Some(refusal.into());
             return;
         }
         self.send_to_agent(session_id, tmux_name, AgentSend::CommitFix, prompt);

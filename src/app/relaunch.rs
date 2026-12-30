@@ -196,6 +196,12 @@ pub(crate) fn relaunch_kind(session: &Session) -> Option<RelaunchKind> {
         .map(|_| RelaunchKind::Resume(provider))
 }
 
+/// Whether an agent kind is a terminal no CLI has been seen in: one the person
+/// opened, or one found running after a restart.
+pub(crate) fn is_plain_terminal(agent: &str) -> bool {
+    matches!(agent, "terminal" | "existing terminal")
+}
+
 /// Interactive terminal and agent kinds whose pane should stay usable as a
 /// login shell when the person ends its top-level command (change 288): every
 /// CLI a + menu starts, Grok and OpenCode included (change 375). One-shot
@@ -679,7 +685,7 @@ impl OperonApp {
             self.store = previous_store;
             return attempt;
         }
-        self.hook_status.remove(&session_id);
+        self.forget_cli_state(session_id);
         self.background_tasks
             .remove(&BackgroundKey::NativeSessionResolution(session_id));
         RelaunchAttempt::Launched
@@ -792,8 +798,13 @@ impl OperonApp {
                 self.hang_trackers.remove(&id);
                 continue;
             }
-            let activity = self.session_activity_for(id).unwrap_or(AgentActivity::Idle);
-            let hook_updated_at = self.hook_status.get(&id).map(|h| h.received_at);
+            let status = self.hook_status.get(&id);
+            // A turn whose answer is out sits still while its agents work.
+            let activity = self
+                .session_activity_for(id)
+                .filter(|_| !status.is_some_and(|status| status.background))
+                .unwrap_or(AgentActivity::Idle);
+            let hook_updated_at = status.map(|h| h.received_at);
             let signal = HangSignal {
                 activity,
                 screen_hash: sample.screen_hash,
@@ -1923,9 +1934,9 @@ impl OperonApp {
             return;
         };
         let previous_store = self.store.clone();
+        let kind_changed = self.store.sessions[index].agent != obs.provider.agent();
         let sync_cwd = {
             let session = &mut self.store.sessions[index];
-            let kind_changed = session.agent != obs.provider.agent();
             let new_explicit_id = obs.native_session_id.is_some()
                 && session.native_session_id != obs.native_session_id;
             let newer_run = obs.started_at.is_some_and(|started| {
@@ -1963,6 +1974,15 @@ impl OperonApp {
             self.store = previous_store;
             return;
         }
+        // What the CLI before it was doing is not what this one is doing.
+        if kind_changed {
+            let facts = self.pane_facts.entry(session_id).or_default();
+            let heard = facts.owner.as_ref().map(|owner| owner.source);
+            if heard != Some(obs.provider) {
+                facts.owner = None;
+                self.forget_cli_state(session_id);
+            }
+        }
         if let Some(cwd) = sync_cwd {
             self.request_session_workspace_sync(
                 session_id,
@@ -1989,7 +2009,7 @@ impl OperonApp {
             let Some(index) = self.store.sessions.iter().position(|session| {
                 session.id == *session_id
                     && session.status == SessionStatus::Active
-                    && matches!(session.agent.as_str(), "terminal" | "existing terminal")
+                    && is_plain_terminal(&session.agent)
                     && session.worktree_path.as_deref() != Some(cwd.as_path())
             }) else {
                 continue;

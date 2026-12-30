@@ -6098,11 +6098,19 @@ ctx:0% used/100% left | left:1M/1M | working | Gemini 3.7 Flash (High)";
 ────────────────────────────────
 ? for shortcuts                                  Gemini 3.7 Flash · hig
 ctx:3% used/97% left | left:1M/1M | idle | Gemini 3.7 Flash (High)";
-    for working in [codex_working, claude_working, antigravity_working] {
-        assert_eq!(detect_agent_activity(working), AgentActivity::Working);
+    for (agent, working) in [
+        ("codex", codex_working),
+        ("claude", claude_working),
+        ("gemini", antigravity_working),
+    ] {
+        assert_eq!(read_screen_state(agent, working), ScreenState::Working);
     }
-    for idle in [codex_idle, claude_idle, antigravity_idle] {
-        assert_eq!(detect_agent_activity(idle), AgentActivity::Idle);
+    for (agent, idle) in [
+        ("codex", codex_idle),
+        ("claude", claude_idle),
+        ("gemini", antigravity_idle),
+    ] {
+        assert_eq!(read_screen_state(agent, idle), ScreenState::Ready);
     }
 }
 #[test]
@@ -6119,13 +6127,10 @@ pub(crate) fn reads_a_prompt_that_needs_an_answer_as_awaiting_input() {
 ❯ 1. Yes
   2. Yes, and don't ask again for rm commands
   3. No, and tell Claude what to do differently";
+    assert_eq!(read_screen_state("codex", codex_trust), ScreenState::Asking);
     assert_eq!(
-        detect_agent_activity(codex_trust),
-        AgentActivity::AwaitingInput
-    );
-    assert_eq!(
-        detect_agent_activity(claude_approval),
-        AgentActivity::AwaitingInput
+        read_screen_state("claude", claude_approval),
+        ScreenState::Asking
     );
 }
 /// Whole screens as the three CLIs actually drew them, captured from a
@@ -6384,7 +6389,7 @@ pub(crate) fn ignores_interrupt_hints_that_scrolled_above_the_footer() {
         screen.push_str(&format!("output line {line}\n"));
     }
     screen.push_str("› Ask Codex to do anything\n");
-    assert_eq!(detect_agent_activity(&screen), AgentActivity::Idle);
+    assert_eq!(read_screen_state("codex", &screen), ScreenState::Ready);
 }
 #[test]
 pub(crate) fn announces_a_finished_turn_only_after_one_was_running() {
@@ -6476,6 +6481,12 @@ pub(crate) fn names_the_agent_and_session_in_activity_notifications() {
         activity_notification_body(ActivityNotice::Finished, "nightly", "custom"),
         "カスタム CLI が完了しました: nightly"
     );
+    for (agent, name) in [("grok", "Grok Build"), ("opencode", "OpenCode")] {
+        assert_eq!(
+            activity_notification_body(ActivityNotice::Finished, "nightly", agent),
+            format!("{name} が完了しました: nightly")
+        );
+    }
 }
 #[test]
 pub(crate) fn builds_codex_goal_command() {
@@ -9906,16 +9917,16 @@ pub(crate) fn announces_a_finished_turn_once_per_managed_session() {
         None,
     );
     let mut announced = Vec::new();
-    for activity in [
-        AgentActivity::Idle,
-        AgentActivity::Idle,
-        AgentActivity::Working,
-        AgentActivity::Idle,
-        AgentActivity::Idle,
-        AgentActivity::Idle,
-        AgentActivity::Idle,
+    for screen in [
+        ScreenState::Ready,
+        ScreenState::Ready,
+        ScreenState::Working,
+        ScreenState::Ready,
+        ScreenState::Ready,
+        ScreenState::Ready,
+        ScreenState::Ready,
     ] {
-        announced.extend(app.session_activity_notifications(vec![(session_id, activity)]));
+        announced.extend(app.session_activity_notifications(vec![(session_id, screen)]));
     }
     assert_eq!(
         announced,
@@ -14217,13 +14228,31 @@ pub(crate) fn shortens_legacy_mechanism_names_into_a_title() {
     assert_eq!(session_title(&named), "ログイン不具合の調査");
 }
 
+/// What the row says of a session doing this.
+fn status_view_of(
+    sessions: &[Session],
+    session: &Session,
+    cancellation_pending: bool,
+    activity: Option<AgentActivity>,
+    awaiting_first_request: bool,
+) -> SessionStatusView {
+    let kind = session_status_kind(
+        sessions,
+        session,
+        cancellation_pending,
+        activity,
+        awaiting_first_request,
+    );
+    session_status_view(sessions, session, kind)
+}
+
 /// The list has to separate "still thinking" from "waiting on you": both
 /// are a running tmux session, and only one of them needs an answer.
 #[test]
 pub(crate) fn reports_what_a_session_is_actually_doing() {
     let session = test_session(Uuid::new_v4(), SessionStatus::Active);
     let sessions = vec![session.clone()];
-    let working = session_status_view(
+    let working = status_view_of(
         &sessions,
         &session,
         false,
@@ -14233,7 +14262,7 @@ pub(crate) fn reports_what_a_session_is_actually_doing() {
     // The kind, not the word: four words name fourteen states (change 090),
     // and the distinction this test guards is the state's.
     assert_eq!(working.kind, SessionStatusKind::Working);
-    let awaiting = session_status_view(
+    let awaiting = status_view_of(
         &sessions,
         &session,
         false,
@@ -14245,7 +14274,7 @@ pub(crate) fn reports_what_a_session_is_actually_doing() {
     assert_ne!(working.tone, awaiting.tone);
     // A stop that has been asked for outranks whatever the screen shows.
     assert_eq!(
-        session_status_view(
+        status_view_of(
             &sessions,
             &session,
             true,
@@ -14260,7 +14289,7 @@ pub(crate) fn reports_what_a_session_is_actually_doing() {
     let mut blocked = test_session(Uuid::new_v4(), SessionStatus::Queued);
     blocked.depends_on = vec![parent.id];
     let queued = vec![parent, blocked.clone()];
-    let blocked_view = session_status_view(&queued, &blocked, false, None, false);
+    let blocked_view = status_view_of(&queued, &blocked, false, None, false);
     assert_eq!(blocked_view.kind, SessionStatusKind::Blocked);
     assert!(blocked_view.hint.contains("test"));
 }
@@ -14902,13 +14931,13 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
     prepare_tmux_for_retry(&gone_name).unwrap();
 }
 
-/// `active, dead, status, device, name` rows with the two fields the pane
-/// listing carries in between, on a pane that never changes.
+/// `active, dead, status, device, name` rows with the fields the pane listing
+/// carries in between, on a pane that never changes.
 fn pane_listing_381(rows: &str) -> String {
     rows.lines()
         .map(|row| {
             let mut fields: Vec<&str> = row.splitn(5, '\t').collect();
-            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane");
+            fields.insert(4, "1700000000\t%1:1:80x24:0:0,0:0\t4321\t/tmp/pane");
             fields.join("\t") + "\n"
         })
         .collect()
@@ -14959,9 +14988,9 @@ pub(crate) fn poll_344_one_listing_reads_every_session() {
         TmuxState::Gone,
         "名前の一部が一致したセッションを同じセッションとして読みました"
     );
-    assert_eq!(panes.device("operon-alive"), Some("ttys003"));
-    assert_eq!(panes.device("operon-two"), Some("ttys006"));
-    assert_eq!(panes.device("operon-gone"), None);
+    assert_eq!(device_381(&panes, "operon-alive"), Some("ttys003"));
+    assert_eq!(device_381(&panes, "operon-two"), Some("ttys005"));
+    assert_eq!(device_381(&panes, "operon-gone"), None);
     let refused = |stderr: &str| tmux_panes_result(false, "", stderr).observation("operon-alive");
     assert_eq!(
         refused("no server running on /tmp/tmux-501/default").state,
@@ -15021,8 +15050,8 @@ pub(crate) fn poll_344_the_listing_agrees_with_tmux_per_session() {
     command.args(["list-panes", "-t", &live, "-F", "#{pane_tty}"]);
     let output = run_command_with_timeout(&mut command, Duration::from_secs(5)).unwrap();
     let listing = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(panes.device(&live).is_some());
-    assert_eq!(panes.device(&live), pane_device(&listing));
+    assert!(device_381(&panes, &live).is_some());
+    assert_eq!(device_381(&panes, &live), pane_device(&listing));
     kill_tmux_session(&live);
     kill_tmux_session(&dead);
 }
@@ -15104,9 +15133,14 @@ fn panes_381(sessions: &[Session381]) -> TmuxPanes {
         panes = tmux_panes();
         sessions
             .iter()
-            .all(|session| panes.device(&session.0).is_some())
+            .all(|session| device_381(&panes, &session.0).is_some())
     }));
     panes
+}
+
+/// The device of a session's first pane with a program in it.
+fn device_381<'a>(panes: &'a TmuxPanes, name: &str) -> Option<&'a str> {
+    Some(panes.live(name).first()?.device.as_str())
 }
 
 fn tmux_381(arguments: &[&str]) -> Command {
@@ -15482,6 +15516,7 @@ fn polled_381(id: Uuid, session: &Session381) -> PolledSession {
         tmux_name: session.0.clone(),
         agent: "claude".into(),
         from_terminal: false,
+        cli_pid: None,
         transcript: None,
         working: false,
     }
@@ -15577,6 +15612,7 @@ pub(crate) fn runtime_381_when_a_reading_stands() {
         cli: None,
         cli_pid: None,
         adopted_cli: None,
+        front: None,
         pane_cwd: None,
         process: None,
     };
@@ -15683,7 +15719,7 @@ pub(crate) fn runtime_381_one_ps_reads_every_terminal() {
     let panes = panes_381(&sessions);
     let mut devices: Vec<&str> = sessions
         .iter()
-        .filter_map(|session| panes.device(&session.0))
+        .filter_map(|session| device_381(&panes, &session.0))
         .collect();
     assert_eq!(devices.len(), 2);
     devices.push("ttys99999");
@@ -16192,7 +16228,8 @@ pub(crate) fn runtime_381_where_a_client_is_sent_on_to() {
 /// about the session on it, nor about one whose line may be missing its name.
 #[test]
 pub(crate) fn runtime_381_a_line_cut_short_says_nothing() {
-    let whole = "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\t/tmp/pane\toperon-one\n";
+    let whole =
+        "1\t0\t\t/dev/ttys001\t1700000000\t%1:1:80x24:0:0,0:0\t4321\t/tmp/pane\toperon-one\n";
     let fields: Vec<_> = whole.trim_end().split('\t').collect();
     let state =
         |listing: &str, name: &str| tmux_panes_result(true, listing, "").observation(name).state;
@@ -16224,6 +16261,7 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
         tmux_name: tmux_name.clone(),
         agent: "claude".into(),
         from_terminal: false,
+        cli_pid: None,
         transcript: None,
         working: true,
     }];
@@ -16250,13 +16288,14 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
             mark: mark.clone(),
             at: now,
             screen: Some(ScreenReading {
-                activity: AgentActivity::Working,
+                state: ScreenState::Working,
                 preview: quote.clone(),
                 hash: 7,
             }),
             cli: None,
             cli_pid: None,
             adopted_cli: None,
+            front: None,
             pane_cwd: None,
             process: None,
         },
@@ -16266,7 +16305,7 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
         },
     );
     let line = format!(
-        "1\t0\t\t\t{}\t{}\t/tmp/pane\t{tmux_name}\n",
+        "1\t0\t\t\t{}\t{}\t4321\t/tmp/pane\t{tmux_name}\n",
         now - 5,
         mark.shape.trim_end()
     );
@@ -16295,9 +16334,9 @@ pub(crate) fn runtime_381_a_poll_without_an_answer_changes_nothing() {
     }
     // Neither was read again: there is no such session to read.
     poll((true, &line, ""));
-    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    let ended = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     assert!(ended.is_empty(), "one reading is not yet an end");
-    let ended = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    let ended = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     assert_eq!(ended.len(), 1, "the end of the turn was not announced");
     fs::remove_dir_all(&root).ok();
 }
@@ -18066,7 +18105,7 @@ pub(crate) fn a_poll_that_loses_a_terminal_persists_it_without_reporting_a_failu
         load_store(&app.data_file).unwrap().sessions[0].status,
         SessionStatus::Lost
     );
-    let view = session_status_view(
+    let view = status_view_of(
         &app.store.sessions,
         &app.store.sessions[0],
         false,
@@ -18364,25 +18403,26 @@ pub(crate) fn reads_run_state_from_the_live_pane_rather_than_its_scrollback() {
         &[],
     )
     .unwrap();
-    let mut working = AgentActivity::Idle;
+    let read = || read_screen_state("codex", &tmux_capture_screen(&name).unwrap_or_default());
+    let mut working = ScreenState::Unknown;
     for _ in 0..280 {
         std::thread::sleep(Duration::from_millis(50));
-        working = detect_agent_activity(&tmux_capture_screen(&name).unwrap_or_default());
-        if working == AgentActivity::Working {
+        working = read();
+        if working == ScreenState::Working {
             break;
         }
     }
-    let mut scrolled = AgentActivity::Working;
+    let mut scrolled = ScreenState::Working;
     for _ in 0..280 {
         std::thread::sleep(Duration::from_millis(50));
-        scrolled = detect_agent_activity(&tmux_capture_screen(&name).unwrap_or_default());
-        if scrolled == AgentActivity::Idle {
+        scrolled = read();
+        if scrolled == ScreenState::Unknown {
             break;
         }
     }
     let _ = tmux_command().args(["kill-session", "-t", &name]).output();
-    assert_eq!(working, AgentActivity::Working);
-    assert_eq!(scrolled, AgentActivity::Idle);
+    assert_eq!(working, ScreenState::Working);
+    assert_eq!(scrolled, ScreenState::Unknown);
 }
 #[test]
 pub(crate) fn observes_a_nonzero_tmux_pane_exit_status() {
@@ -40487,6 +40527,7 @@ fn hook_event(source: CliProvider, event: &str, payload: serde_json::Value) -> H
         launch_token: "tok".to_owned(),
         event: event.to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload,
     }
 }
@@ -41045,6 +41086,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         launch_token: String::new(),
         event: "PreToolUse".to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload: serde_json::json!({ "tool_name": "Bash", "session_id": "conv-1" }),
     });
     let session = app.store.sessions[0].clone();
@@ -41062,7 +41104,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
 
     // The screen says idle at the same moment. While the hooks are fresh the
     // screen is not consulted at all, so nothing is announced.
-    let bodies = app.session_activity_notifications(vec![(session_id, AgentActivity::Idle)]);
+    let bodies = app.session_activity_notifications(vec![(session_id, ScreenState::Ready)]);
     assert!(bodies.is_empty(), "{bodies:?}");
     assert_eq!(
         app.session_activity_for(session_id),
@@ -41074,13 +41116,13 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
     if let Some(status) = app.hook_status.get_mut(&session_id) {
         status.received_at = Instant::now() - Duration::from_secs(HOOK_STALE_AFTER_SECONDS + 1);
     }
-    let bodies = app.session_activity_notifications(vec![(session_id, AgentActivity::Idle)]);
+    let bodies = app.session_activity_notifications(vec![(session_id, ScreenState::Ready)]);
     assert!(bodies.is_empty(), "古い状態から通知が出ました: {bodies:?}");
     assert!(app.hook_status.is_empty());
     // Idle needs the screen's usual two agreeing polls before it settles, and
     // the handover does not shortcut that — the first poll is the baseline.
     assert_eq!(app.session_activity_for(session_id), None);
-    let bodies = app.session_activity_notifications(vec![(session_id, AgentActivity::Idle)]);
+    let bodies = app.session_activity_notifications(vec![(session_id, ScreenState::Ready)]);
     assert!(
         bodies.is_empty(),
         "引き継ぎ直後に通知が出ました: {bodies:?}"
@@ -41100,6 +41142,7 @@ pub(crate) fn a_fresh_hook_state_outranks_the_screen_and_a_stale_one_yields() {
         launch_token: "stale".to_owned(),
         event: "PreToolUse".to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload: serde_json::json!({ "tool_name": "Bash" }),
     });
     assert!(app.hook_status.is_empty(), "古いトークンが採用されました");
@@ -41403,6 +41446,8 @@ pub(crate) fn every_session_status_kind_belongs_to_exactly_one_group() {
             | SessionStatusKind::Idle
             | SessionStatusKind::NotStarted
             | SessionStatusKind::Running
+            | SessionStatusKind::AtPrompt
+            | SessionStatusKind::RunningCommand
             | SessionStatusKind::Blocked
             | SessionStatusKind::Ready
             | SessionStatusKind::Queued
@@ -41479,6 +41524,17 @@ pub(crate) fn every_session_status_kind_belongs_to_exactly_one_group() {
         let kind = session_status_kind(&others, session, false, None, false);
         reachable.insert(format!("{kind:?}"));
     }
+    // And the two that need to know what a terminal has in front (change 433).
+    let root = temporary_directory("status-kinds-front");
+    let mut app = test_app(root.join("store-v2.json"));
+    let mut terminal = test_session(Uuid::new_v4(), SessionStatus::Active);
+    terminal.agent = "terminal".to_owned();
+    for front in [TerminalFront::Shell, TerminalFront::Command] {
+        app.pane_facts.entry(terminal.id).or_default().front = Some(front);
+        let kind = app.session_status_kind_for(&terminal);
+        reachable.insert(format!("{kind:?}"));
+    }
+    fs::remove_dir_all(&root).ok();
     assert_eq!(
         reachable, kinds,
         "SessionStatusKind::ALL and the states the app can actually be in disagree"
@@ -57499,7 +57555,7 @@ pub(crate) fn every_status_label_is_one_of_the_four_group_words() {
         );
     }
     let session = test_session(Uuid::new_v4(), SessionStatus::Active);
-    let view = session_status_view(
+    let view = status_view_of(
         std::slice::from_ref(&session),
         &session,
         false,
@@ -61155,16 +61211,8 @@ pub(crate) fn a_pinned_session_shows_what_its_agent_last_said() {
     queue_first_only(&mut app, first);
     let now = Instant::now();
     let status = |activity| HookStatus {
-        activity,
-        boundary: false,
-        new_conversation: false,
-        tool: None,
         last_message: Some("テストを追加しますか？".to_owned()),
-        started_at: now,
-        received_at: now,
-        completed_transcript: None,
-        seen_tool_ids: Vec::new(),
-        awaiting_call: None,
+        ..HookStatus::of(activity, now)
     };
     app.hook_status.insert(first, status(AgentActivity::Idle));
     let texts = pinned_layout(&mut app, second);
@@ -61283,16 +61331,8 @@ pub(crate) fn the_palette_finds_a_session_by_what_its_agent_last_said() {
     app.hook_status.insert(
         first,
         HookStatus {
-            activity: AgentActivity::Idle,
-            boundary: false,
-            new_conversation: false,
-            tool: None,
             last_message: Some("migration 0042 を適用しますか".to_owned()),
-            started_at: now,
-            received_at: now,
-            completed_transcript: None,
-            seen_tool_ids: Vec::new(),
-            awaiting_call: None,
+            ..HookStatus::of(AgentActivity::Idle, now)
         },
     );
     app.command_search = "0042".to_owned();
@@ -71229,10 +71269,10 @@ pub(crate) fn the_idle_group_word_does_not_read_as_waiting_on_you() {
     assert_eq!(translation_for(Language::Ko, "要対応"), Some("확인 필요"));
     assert_eq!(
         SessionStatusGroup::Free.hint_id(),
-        "未開始、またはターンを終えて次の依頼を出せるセッション"
+        "未開始・ターン終了後のセッションと、何も動いていないターミナル"
     );
     let session = test_session(Uuid::new_v4(), SessionStatus::Active);
-    let view = session_status_view(
+    let view = status_view_of(
         std::slice::from_ref(&session),
         &session,
         false,
@@ -71252,8 +71292,8 @@ pub(crate) fn the_idle_group_word_does_not_read_as_waiting_on_you() {
     for (id, en, ko) in [
         (
             SessionStatusGroup::Free.hint_id(),
-            "Sessions not started yet or that finished their turn",
-            "시작 전이거나 턴을 마치고 다음 요청을 보낼 수 있는 세션",
+            "Sessions not started or done with their turn, and terminals running nothing",
+            "시작 전이거나 턴을 마친 세션과 아무것도 실행하지 않는 터미널",
         ),
         (
             "ターンを終え、次の依頼を出せます",
@@ -80487,6 +80527,8 @@ fn session_tab_status_badges_are_distinct_vectors() {
         (SessionStatusKind::Idle, StatusMark::Pause),
         (SessionStatusKind::NotStarted, StatusMark::Dot),
         (SessionStatusKind::Running, StatusMark::Progress),
+        (SessionStatusKind::AtPrompt, StatusMark::Pause),
+        (SessionStatusKind::RunningCommand, StatusMark::Progress),
         (SessionStatusKind::Blocked, StatusMark::Attention),
         (SessionStatusKind::Ready, StatusMark::Play),
         (SessionStatusKind::Queued, StatusMark::Hourglass),
@@ -80614,18 +80656,7 @@ fn sidebar_251_filters_drive_real_rows() {
 }
 
 fn sidebar_251_hook(activity: AgentActivity) -> HookStatus {
-    HookStatus {
-        activity,
-        boundary: false,
-        new_conversation: false,
-        tool: None,
-        last_message: None,
-        started_at: Instant::now(),
-        received_at: Instant::now(),
-        completed_transcript: None,
-        seen_tool_ids: Vec::new(),
-        awaiting_call: None,
-    }
+    HookStatus::of(activity, Instant::now())
 }
 
 #[test]
@@ -80688,10 +80719,16 @@ fn sidebar_251_filter_combinations() {
     assert_eq!(app.status_filter, [false, true, false]);
     app.clear_session_filters();
     assert!(!app.has_session_filters());
-    // A stale waiting hook must not keep promising a permission prompt.
+    // A question stands for as long as nobody answers it, and a waiting hook
+    // must not keep promising one the screen no longer shows (change 433).
     app.status_filter[SessionStatusGroup::NeedsYou.index()] = true;
     app.hook_status.get_mut(&first).unwrap().received_at =
         Instant::now() - Duration::from_secs(24 * 3600);
+    app.session_activity_notifications(vec![(first, ScreenState::Asking)]);
+    assert!(app.session_matches_filters(&waiting));
+    for _ in 0..ACTIVITY_CONFIRMATIONS {
+        app.session_activity_notifications(vec![(first, ScreenState::Ready)]);
+    }
     assert!(!app.session_matches_filters(&waiting));
     fs::remove_dir_all(root).ok();
 }
@@ -85316,6 +85353,7 @@ fn relaunch_270_report(app: &mut OperonApp, tmux_name: &str, source: CliProvider
             _ => "SessionStart",
         }
         .to_owned(),
+        ancestors: Vec::new(),
         payload: serde_json::json!({ "source": "startup", "session_id": id }),
         cwd: None,
     });
@@ -87851,6 +87889,7 @@ pub(crate) fn a_terminal_takes_the_kind_of_the_cli_seen_running_in_it() {
                         pid: Some(100),
                         started_at: None,
                         cwd: None,
+                        runs_once: false,
                         native_session_id: None,
                     },
                 )
@@ -90368,15 +90407,15 @@ fn session_283_tab_leads_with_one_mark() {
 
 #[test]
 fn session_283_running_terminal_says_nothing() {
+    // Live and nothing more to say, or waiting for a command (change 433).
+    let quiet = [SessionStatusKind::Running, SessionStatusKind::AtPrompt];
     for agent in ["terminal", "existing terminal"] {
-        assert!(
-            !session_mark_speaks(agent, SessionStatusKind::Running),
-            "{agent}"
-        );
         for kind in SessionStatusKind::ALL {
-            if kind != SessionStatusKind::Running {
-                assert!(session_mark_speaks(agent, kind), "{agent} {kind:?}");
-            }
+            assert_eq!(
+                session_mark_speaks(agent, kind),
+                !quiet.contains(&kind),
+                "{agent} {kind:?}"
+            );
         }
     }
     for agent in ["claude", "codex", "gemini"] {
@@ -93349,7 +93388,7 @@ fn status_291_groups_are_three_and_done_stopped_avoid_finished_word() {
     );
 
     let done_session = test_session(Uuid::new_v4(), SessionStatus::Exited);
-    let done_view = session_status_view(
+    let done_view = status_view_of(
         std::slice::from_ref(&done_session),
         &done_session,
         false,
@@ -93360,7 +93399,7 @@ fn status_291_groups_are_three_and_done_stopped_avoid_finished_word() {
     assert_eq!(done_view.hint, tr("ターミナルは正常に終了しました"));
 
     let stopped_session = test_session(Uuid::new_v4(), SessionStatus::Cancelled);
-    let stopped_view = session_status_view(
+    let stopped_view = status_view_of(
         std::slice::from_ref(&stopped_session),
         &stopped_session,
         false,
@@ -99092,9 +99131,8 @@ pub(crate) fn pane_303_adopted_or_untracked_cli_recovers_conversation_on_crash_a
 /// event grows with every session and project on file.
 #[test]
 pub(crate) fn a_repeated_hook_reading_copies_no_store() {
-    let source = include_str!("app.rs");
-    let start = source.find("fn adopt_native_identity").unwrap();
-    let body = &source[start..start + source[start..].find("fn adopt_terminal_cli").unwrap()];
+    let source = include_str!("app/session_activity.rs");
+    let body = &source[source.find("fn adopt_native_identity").unwrap()..];
     let unchanged_return = body.find("}) else {\n            return;").unwrap();
     let copy = body.find("self.store.clone()").unwrap();
     assert!(
@@ -101744,6 +101782,7 @@ fn unstarted_308_hook(
         launch_token: String::new(),
         event: event.to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload,
     });
 }
@@ -101789,7 +101828,6 @@ fn unstarted_308_a_new_conversation_is_read_from_session_start() {
     );
     for payload in [
         serde_json::json!({ "source": "resume" }),
-        serde_json::json!({ "source": "compact" }),
         serde_json::json!({ "source": "fork" }),
         serde_json::json!({}),
     ] {
@@ -101797,6 +101835,16 @@ fn unstarted_308_a_new_conversation_is_read_from_session_start() {
             new_conversation(CliProvider::Codex, "SessionStart", payload.clone()),
             Some(false),
             "Codex {payload}"
+        );
+    }
+    // Compacting happens in the middle of a turn, and says nothing about it
+    // (change 433).
+    for provider in [CliProvider::Claude, CliProvider::Codex, CliProvider::Grok] {
+        let payload = serde_json::json!({ "source": "compact" });
+        assert_eq!(
+            new_conversation(provider, "SessionStart", payload),
+            None,
+            "{provider:?}"
         );
     }
     for (provider, event, payload) in [
@@ -101845,6 +101893,7 @@ fn unstarted_308_a_new_conversation_is_read_from_session_start() {
 fn unstarted_308_a_session_is_not_started_until_its_first_request() {
     let root = temporary_directory("unstarted-308-first-request");
     let (mut app, claude, codex) = app_with_two_sessions(&root);
+    app.store.sessions[1].agent = "codex".to_owned();
 
     unstarted_308_hook(
         &mut app,
@@ -102001,7 +102050,7 @@ fn unstarted_308_the_mark_outlives_a_stale_hook_but_not_a_turn_or_a_launch() {
         status.received_at = Instant::now() - Duration::from_secs(HOOK_STALE_AFTER_SECONDS + 1);
     }
     for _ in 0..ACTIVITY_CONFIRMATIONS {
-        app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+        app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     }
     assert!(app.hook_status.is_empty(), "古いフックの状態が残っています");
     assert_eq!(app.session_activity_for(id), Some(AgentActivity::Idle));
@@ -102012,10 +102061,10 @@ fn unstarted_308_the_mark_outlives_a_stale_hook_but_not_a_turn_or_a_launch() {
     );
 
     // The hooks are silent and the screen sees a turn: it has started.
-    app.session_activity_notifications(vec![(id, AgentActivity::Working)]);
+    app.session_activity_notifications(vec![(id, ScreenState::Working)]);
     assert_eq!(unstarted_308_kind(&app, id), SessionStatusKind::Working);
     for _ in 0..ACTIVITY_CONFIRMATIONS {
-        app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+        app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     }
     assert_eq!(unstarted_308_kind(&app, id), SessionStatusKind::Idle);
 
@@ -102058,7 +102107,8 @@ fn unstarted_308_the_mark_outlives_a_stale_hook_but_not_a_turn_or_a_launch() {
 /// the hooks' Working used to outrank an idle prompt for thirty minutes. Once
 /// the hooks have been quiet for a while, an idle screen on enough polls in a
 /// row ends the turn, without a notice. A Working that has just arrived, a
-/// screen still working in between, a question, or one idle reading do not.
+/// screen still working in between, or one idle reading do not. Closing a
+/// question with Esc says as little, and ends the same way (change 433).
 fn hook_340_an_interrupted_turn_ends_on_the_screen() {
     let root = temporary_directory("hook-340-interrupted");
     let (mut app, id, _) = app_with_two_sessions(&root);
@@ -102080,7 +102130,7 @@ fn hook_340_an_interrupted_turn_ends_on_the_screen() {
     // The prompt can still be on screen when the turn's first event lands.
     quiet(&mut app, 0);
     for _ in 0..=ACTIVITY_CONFIRMATIONS {
-        let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+        let bodies = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
         assert!(bodies.is_empty());
     }
     assert_eq!(
@@ -102091,11 +102141,7 @@ fn hook_340_an_interrupted_turn_ends_on_the_screen() {
 
     // Quiet for a minute: a working screen in between starts the count again.
     quiet(&mut app, 60);
-    for screen in [
-        AgentActivity::Idle,
-        AgentActivity::Working,
-        AgentActivity::Idle,
-    ] {
+    for screen in [ScreenState::Ready, ScreenState::Working, ScreenState::Ready] {
         app.session_activity_notifications(vec![(id, screen)]);
     }
     assert_eq!(
@@ -102103,23 +102149,23 @@ fn hook_340_an_interrupted_turn_ends_on_the_screen() {
         Some(AgentActivity::Working),
         "続けて読めていないアイドルでターンを終わらせました"
     );
-    let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
-    assert!(
-        !app.hook_status.contains_key(&id),
+    let bodies = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
+    assert_eq!(
+        app.session_activity_for(id),
+        Some(AgentActivity::Idle),
         "中断されたターンがフックの作業中のまま残っています"
     );
-    assert_eq!(app.session_activity_for(id), Some(AgentActivity::Idle));
     assert!(
         bodies.is_empty(),
         "中断を完了として通知しました: {bodies:?}"
     );
-    let bodies = app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+    let bodies = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     assert!(
         bodies.is_empty(),
         "画面に戻ったときに通知しました: {bodies:?}"
     );
 
-    // A question the hooks reported is not something the screen can close.
+    // Neither does closing a question with Esc.
     let permission = serde_json::json!({ "tool_name": "Bash" });
     unstarted_308_hook(
         &mut app,
@@ -102128,13 +102174,25 @@ fn hook_340_an_interrupted_turn_ends_on_the_screen() {
         "PermissionRequest",
         permission,
     );
-    quiet(&mut app, 60);
     for _ in 0..=ACTIVITY_CONFIRMATIONS {
-        app.session_activity_notifications(vec![(id, AgentActivity::Idle)]);
+        app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
     }
     assert_eq!(
         app.session_activity_for(id),
+        Some(AgentActivity::AwaitingInput),
+        "まだ描かれていない質問を画面が閉じました"
+    );
+    quiet(&mut app, 60);
+    app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
+    assert_eq!(
+        app.session_activity_for(id),
         Some(AgentActivity::AwaitingInput)
+    );
+    let bodies = app.session_activity_notifications(vec![(id, ScreenState::Ready)]);
+    assert_eq!(app.session_activity_for(id), Some(AgentActivity::Idle));
+    assert!(
+        bodies.is_empty(),
+        "取り消しを完了として通知しました: {bodies:?}"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -102191,16 +102249,16 @@ fn unstarted_308_has_its_own_mark_word_and_hint() {
     }
     let session = test_session(Uuid::new_v4(), SessionStatus::Active);
     let sessions = std::slice::from_ref(&session);
-    let view = session_status_view(sessions, &session, false, Some(AgentActivity::Idle), true);
+    let view = status_view_of(sessions, &session, false, Some(AgentActivity::Idle), true);
     assert_eq!(view.kind, kind);
     assert_eq!(view.hint, tr("まだ最初の依頼を受けていません"));
     assert!(!view.hint.contains("ターン"), "{}", view.hint);
-    let idle = session_status_view(sessions, &session, false, Some(AgentActivity::Idle), false);
+    let idle = status_view_of(sessions, &session, false, Some(AgentActivity::Idle), false);
     assert_eq!(idle.kind, SessionStatusKind::Idle);
     assert_eq!(idle.hint, tr("ターンを終え、次の依頼を出せます"));
     assert_eq!(
         SessionStatusGroup::Free.hint_id(),
-        "未開始、またはターンを終えて次の依頼を出せるセッション"
+        "未開始・ターン終了後のセッションと、何も動いていないターミナル"
     );
 }
 
@@ -117245,6 +117303,7 @@ pub(crate) fn grok_356_hook_events_map_to_activity() {
             launch_token: String::new(),
             event: event.to_owned(),
             cwd: None,
+            ancestors: Vec::new(),
             payload,
         })
     };
@@ -121417,8 +121476,11 @@ pub(crate) fn chal2_b6_tmux_panes_and_extended_ps_edge_cases() {
             exit_status: Some(3)
         }
     );
-    assert_eq!(panes.device("mix-dead-then-alive"), Some("ttys001"));
-    assert_eq!(panes.device("inactive-alive-active-dead"), Some("ttys006"));
+    assert_eq!(device_381(&panes, "mix-dead-then-alive"), Some("ttys002"));
+    assert_eq!(
+        device_381(&panes, "inactive-alive-active-dead"),
+        Some("ttys005")
+    );
 
     // 2. parse_ps_cpu_centis boundary cases.
     assert_eq!(parse_ps_cpu_centis("0:00.00"), Some(0));
@@ -127470,7 +127532,15 @@ pub(crate) fn remote_agent_digest_extracts_claude_prompt_and_messages() {
 
 /// The keys `approval_inputs` answers with, as one readable line.
 fn approval_keys_396(screen: &str, action: crate::remote::protocol::ApprovalAction) -> String {
-    match crate::remote::agent_view::approval_inputs(screen, "waiting", action) {
+    approval_keys_of_396("claude", screen, action)
+}
+
+fn approval_keys_of_396(
+    agent: &str,
+    screen: &str,
+    action: crate::remote::protocol::ApprovalAction,
+) -> String {
+    match crate::remote::agent_view::approval_inputs(agent, screen, "waiting", action) {
         Ok(inputs) => inputs
             .iter()
             .map(|input| match input {
@@ -127649,7 +127719,7 @@ pub(crate) fn remote_396_nothing_is_pressed_on_a_guess() {
         "送った番号付きの依頼は選択肢ではない"
     );
     assert!(
-        crate::remote::agent_view::approval_inputs(answered, "idle", Digit2).is_err(),
+        crate::remote::agent_view::approval_inputs("claude", answered, "idle", Digit2).is_err(),
         "答えたあとの Enter が入力欄に届く"
     );
     let gone = "⏺ Done.\n────\n❯ \n────\n";
@@ -133027,6 +133097,7 @@ pub(crate) fn statusline_readings_are_filed_per_account() {
             launch_token: String::new(),
             event: STATUSLINE_EVENT.to_owned(),
             cwd: None,
+            ancestors: Vec::new(),
             payload: serde_json::json!({
                 "rate_limits": { "five_hour": { "used_percentage": used } }
             }),
@@ -134589,6 +134660,7 @@ fn plan_usage_antigravity_prefers_reset_time_and_ignores_stale_session_snapshots
             launch_token: String::new(),
             event: STATUSLINE_EVENT.to_owned(),
             cwd: None,
+            ancestors: Vec::new(),
             payload,
         });
     };
@@ -135740,6 +135812,7 @@ fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_bucket
         launch_token: String::new(),
         event: STATUSLINE_EVENT.to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload: serde_json::json!({
             "rate_limits": {
                 "five_hour": { "used_percentage": 15.0, "resets_at": now_ts + 3600 },
@@ -135753,6 +135826,7 @@ fn usage_merge_rate_limits_keeps_unexpired_weekly_and_parses_extra_claude_bucket
         launch_token: String::new(),
         event: STATUSLINE_EVENT.to_owned(),
         cwd: None,
+        ancestors: Vec::new(),
         payload: serde_json::json!({
             "rate_limits": {
                 "five_hour": { "used_percentage": 22.0, "resets_at": now_ts + 3600 }
@@ -143282,6 +143356,13 @@ pub(crate) fn crash_416_claude_registry_tmux_priority_and_hook_cwd_semantics() {
         tool_use_id: None,
         tool_call: None,
         tool_finished: false,
+        child: false,
+        prompted: false,
+        turn_started: false,
+        turn_ended: false,
+        background: false,
+        turn_paused: false,
+        step_ended: false,
     };
     let id1 = Uuid::new_v4().to_string();
     let id2 = Uuid::new_v4().to_string();
@@ -143787,6 +143868,7 @@ pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
             pid: Some(500),
             started_at: Some(newer),
             cwd: Some(wt.clone()),
+            runs_once: false,
             native_session_id: None,
         },
     );
@@ -143816,6 +143898,7 @@ pub(crate) fn crash_416_process_args_parsers_and_same_provider_relaunch() {
             pid: Some(501),
             started_at: Some(newer),
             cwd: Some(wt.clone()),
+            runs_once: false,
             native_session_id: Some("new-explicit-id".into()),
         },
     );
@@ -144108,7 +144191,7 @@ pub(crate) fn remote_422_space_approval_and_shift_enter_reach_tmux_as_keys() {
         serde_json::json!("space")
     );
     assert_eq!(
-        approval_inputs("❯ Option A\n", "waiting", ApprovalAction::Space).unwrap(),
+        approval_inputs("claude", "❯ Option A\n", "waiting", ApprovalAction::Space).unwrap(),
         vec![TerminalInput::Key("Space".to_owned())]
     );
 
@@ -144956,8 +145039,9 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
 fn auto_cleanup_423_observer_reports_window_activity_for_alive_panes() {
     let id = Uuid::new_v4();
     let expected_ts = 1_790_000_123u64;
-    let stdout =
-        format!("1\t0\t\t/dev/ttys999\t{expected_ts}\t%0:1:80x24:0:0,0:0\t/tmp\toperon-423\n");
+    let stdout = format!(
+        "1\t0\t\t/dev/ttys999\t{expected_ts}\t%0:1:80x24:0:0,0:0\t4321\t/tmp\toperon-423\n"
+    );
     let panes = tmux_panes_result(true, &stdout, "");
     let observer = SessionObserver::default();
     let readings = observer.observe(
@@ -144966,6 +145050,7 @@ fn auto_cleanup_423_observer_reports_window_activity_for_alive_panes() {
             tmux_name: "operon-423".into(),
             agent: "terminal".into(),
             from_terminal: true,
+            cli_pid: None,
             transcript: None,
             working: false,
         }],
@@ -147881,4 +147966,4591 @@ fn terminal_439_open_path_falls_back_to_finder_when_default_app_fails() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+// ── Change 433: what a session is doing ─────────────────────────────────────
+//
+// The frames below have the rows the CLIs of 2026-12-29 and 30 drew, where they
+// drew them. What was said in them, the folders and the accounts are made up.
+
+const RULE_433: &str = "────────────────────────────────────────────────────────────";
+
+/// Claude Code: `above` stands over the composer, `draft` is typed in it, and
+/// `hint` ends the last row.
+fn claude_433(above: &str, draft: &str, hint: &str) -> String {
+    format!(
+        "⏺ The file is in place.\n\n{above}\n\n{RULE_433}\n❯\u{a0}{draft}\n{RULE_433}\n  \
+         my status line\n  ⏵⏵ bypass permissions on (shift+tab to cycle){hint}\n"
+    )
+}
+
+/// Antigravity CLI: `hint` is the left end of the row under the composer.
+fn agy_433(above: &str, draft: &str, hint: &str) -> String {
+    format!(
+        "  The file is in place.\n\n{above}\n{RULE_433}\n> {draft}\n────── ctx 14% ──\n{hint:<34}\
+         auto · Gemini 3.7 Flash · high\n  my status line\n"
+    )
+}
+
+fn codex_433(above: &str, draft: &str, below: &str) -> String {
+    format!("• The file is in place.\n\n{above}\n\n{RULE_433}\n› {draft}\n{RULE_433}\n  {below}\n")
+}
+
+fn opencode_433(above: &str, draft: &str, below: &str) -> String {
+    format!(
+        "  The file is in place.\n\n{above}\n\n  ┃\n  ┃  {draft}\n  ┃\n  ┃  Build  Gemini 4 Neon\n  \
+         ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n   {below}\n"
+    )
+}
+
+fn grok_433(above: &str, draft: &str, below: &str) -> String {
+    format!(
+        "  The file is in place.\n\n{above}\n\n  ╭──────────────────────╮\n  │ ❯ {draft}\n  \
+         ╰─ Grok 4.7 (xhigh) ───╯\n  {below}\n"
+    )
+}
+
+/// Each frame, by what it shows, read as the CLI that drew it.
+fn reads_433(agent: &str, frames: &[(&str, String, ScreenState)]) {
+    for (shown, frame, state) in frames {
+        assert_eq!(
+            read_screen_state(agent, frame),
+            *state,
+            "{agent}: {shown}\n{frame}"
+        );
+    }
+}
+
+/// What this change began with. Every CLI takes the next message while it
+/// works, and the key hint its state was read from makes room for the draft.
+#[test]
+fn status_433_writing_to_a_working_agent_does_not_end_its_turn() {
+    for draft in ["", "次はテストも足して", "/model", "一行目\n  二行目"] {
+        let empty = draft.is_empty();
+        let claude_hint = if empty { " · esc to interrupt" } else { "" };
+        reads_433(
+            "claude",
+            &[
+                (
+                    "a turn that runs",
+                    claude_433("✢ Percolating… (9s · ↓ 86 tokens)", draft, claude_hint),
+                    ScreenState::Working,
+                ),
+                (
+                    "a turn that has just begun, with a tip under it",
+                    claude_433(
+                        "✻ Percolating…\n  ⎿  Tip: Use /btw to ask a side question",
+                        draft,
+                        claude_hint,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a turn of over a minute, with hooks running",
+                    claude_433(
+                        "· Mulling… (running PreToolUse hooks… 3/6 · 1m 2s · ↓ 279 tokens)",
+                        draft,
+                        claude_hint,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a finished turn",
+                    claude_433("✻ Brewed for 59s · done 0:00", draft, ""),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+        let (busy, free) = if empty {
+            ("esc to cancel", "? for shortcuts")
+        } else {
+            ("", "")
+        };
+        reads_433(
+            "gemini",
+            &[
+                (
+                    "a turn that runs",
+                    agy_433("⣻ Working... 1s", draft, busy),
+                    ScreenState::Working,
+                ),
+                (
+                    "a turn that says what it is thinking",
+                    agy_433("⣾ Weighing the two layouts", draft, busy),
+                    ScreenState::Working,
+                ),
+                (
+                    "a turn below a complaint about the status line",
+                    agy_433(
+                        "⣷ 0/5 steps · Running command... 5s\n⚠ Statusline Error",
+                        draft,
+                        busy,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a finished turn",
+                    agy_433("", draft, free),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+        reads_433(
+            "codex",
+            &[
+                (
+                    "a turn that runs",
+                    codex_433(
+                        "• Working (7s • esc to interrupt)",
+                        draft,
+                        "? for shortcuts",
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a finished turn",
+                    codex_433("• PONG", draft, "? for shortcuts"),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+        reads_433(
+            "opencode",
+            &[
+                (
+                    "a turn that runs",
+                    opencode_433("", draft, "⬝⬝⬝■■■■■ esc interrupt        ctrl+p commands"),
+                    ScreenState::Working,
+                ),
+                (
+                    "a turn Esc was pressed on once",
+                    opencode_433(
+                        "",
+                        draft,
+                        "⬝⬝⬝■■■■■ esc again to interrupt  ctrl+p commands",
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a finished turn",
+                    opencode_433(
+                        "  ▣  Build · Gemini 4 Neon · 53.8s",
+                        draft,
+                        "~/work:main        ctrl+p commands",
+                    ),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+        reads_433(
+            "grok",
+            &[
+                (
+                    "a turn that runs",
+                    grok_433(
+                        "  ⠸ Waiting for response… 0.4s                    0.4s [stop]",
+                        draft,
+                        "Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts",
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a first turn, which names no key yet",
+                    grok_433(
+                        "  ⠹ Starting session… 9.1s\n  ▾ Queued 1",
+                        draft,
+                        "Shift+Tab:mode  │  Ctrl+x:shortcuts",
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "a finished turn",
+                    grok_433(
+                        "  Worked for 53s",
+                        draft,
+                        "Shift+Tab:mode  │  Ctrl+x:shortcuts",
+                    ),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+    }
+
+    // Sent while the turn runs, the message waits behind it.
+    reads_433(
+        "claude",
+        &[(
+            "a queued message",
+            claude_433(
+                "  次はテストも足して\n  ⎿  Queued · ctrl+x ctrl+s to send now\n✻ Mulling… (31s · ↓ 1.2k tokens)",
+                "Press up to edit queued messages",
+                " · esc to interrupt",
+            ),
+            ScreenState::Working,
+        )],
+    );
+    reads_433(
+        "gemini",
+        &[
+            (
+                "a queued message",
+                agy_433(
+                    "⣷ Generating...\n▸ 次はテストも足して (alt+m to send immediately)",
+                    "",
+                    "  Press up to edit queued messages",
+                ),
+                ScreenState::Working,
+            ),
+            (
+                "a queued message, with the turn row scrolled away",
+                agy_433("", "", "  Press up to edit queued messages"),
+                ScreenState::Working,
+            ),
+        ],
+    );
+    reads_433(
+        "codex",
+        &[(
+            "a queued message",
+            codex_433(
+                "• Working (12s • esc to interrupt)\n\n• Messages to be submitted after next tool call \
+                 (press esc to interrupt and send immediately)\n  ↳ 次はテストも足して",
+                "",
+                "tab to queue message",
+            ),
+            ScreenState::Working,
+        )],
+    );
+}
+
+/// A question takes the composer's place, and an answer is what it is waiting
+/// for whatever key the CLI offers for refusing it. `esc to cancel` read as a
+/// turn that runs, in every CLI but one.
+#[test]
+fn status_433_a_question_on_screen_is_not_a_turn() {
+    reads_433(
+        "claude",
+        &[
+            (
+                "a permission",
+                format!(
+                    "⏺ Bash(touch a.txt)\n  ⎿  Running…\n\n{RULE_433}\n Bash command · from the \
+                     general-purpose agent\n Create empty file a.txt\n{RULE_433}\n touch a.txt\n\
+                     {RULE_433}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow \
+                     access to work from this project\n   3. No\n\n tab to amend · esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "its question tool",
+                format!(
+                    "{RULE_433}\n  Ask · Drinks\n\n  Which do you prefer?\n\n  ❯ 1. Tea\n      Hot\n    \
+                     2. Coffee\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc \
+                     to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "a plan",
+                format!(
+                    "{RULE_433}\n Ready to code?\n\n Here is Claude's plan:\n  1. Rename it\n\n Would you \
+                     like to proceed?\n\n ❯ 1. Yes, and use auto mode\n   2. Tell Claude what to \
+                     change\n\n ctrl+g to edit in Vim · ~/plans/rename.md · esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "a page to fetch, which offers no key to amend it",
+                format!(
+                    "⏺ Fetch(https://example.com/)\n\n{RULE_433}\n Fetch\n Claude wants to fetch content \
+                     from example.com\n\n url: https://example.com/\n\n Do you want to allow Claude to \
+                     fetch this content?\n ❯ 1. Yes\n   2. No, and tell Claude what to do \
+                     differently\n\n enter to confirm · esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "the answers to several questions, to be sent",
+                format!(
+                    "{RULE_433}\n  Ask  Colour ✔   Sizes ✔   Submit\n\n  Review your answers\n\n   ● \
+                     Which colour?\n     → Red\n\n  Ready to submit your answers?\n\n  ❯ 1. Submit \
+                     answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · \
+                     esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to trust the folder",
+                format!(
+                    "{RULE_433}\n Trust this folder?\n\n │ ~/work\n\n Files here can run code without \
+                     asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm \
+                     · esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to read files outside it",
+                "  Allow external CLAUDE.md file imports?\n\n  ~/notes.md\n\n  ❯ No, disable external \
+                 imports\n    Yes, allow external imports\n\n  enter to confirm · esc to disable\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to start a server the project names",
+                format!(
+                    "{RULE_433}\n  New MCP server found in this project: alpha\n\n    Use this MCP \
+                     server\n    Use this and all future MCP servers in this project\n  ❯ Continue \
+                     without using this MCP server\n\n  enter to confirm · esc to reject\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "which of several servers to start",
+                format!(
+                    "{RULE_433}\n  2 new MCP servers found in this project\n  Select any you wish to \
+                     enable.\n\n  ❯ [✔] alpha\n    [✔] beta\n\n       Enable selected\n\n  space to \
+                     select · esc to reject all\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to go without permissions",
+                format!(
+                    "{RULE_433}\n  WARNING: Claude Code running in Bypass Permissions mode\n\n  ❯ No, \
+                     exit\n    Yes, I accept\n\n  enter to confirm · esc to cancel\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "the first thing it asks at all",
+                " Let's get started.\n\n Choose the text style that looks best with your terminal\n\n ❯ \
+                 ✔ Auto (match terminal)\n     Dark mode\n\n ↑/↓ to navigate · enter to continue · \
+                 ctrl+t to disable highlighting\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "how to sign in",
+                " Select login method:\n\n ❯ 1. Claude account with subscription · Individual, Team, or \
+                 Enterprise\n\n   2. Anthropic Console account · API usage billing\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+    reads_433(
+        "gemini",
+        &[
+            (
+                "a permission",
+                format!(
+                    "Tool\n{RULE_433}\ntool:exit_plan_mode\n\nGrant requested permission?\n\n> 1. Yes, \
+                     grant permission\n  2. Yes, and always grant permission for this tool\n  4. No, deny \
+                     permission\n  ↑/↓ Navigate · tab Amend\nesc to cancel       auto · Gemini 3.7 Flash\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "its question tool",
+                format!(
+                    "Question\n{RULE_433}\nQuestion 1/1: Which do you prefer?\n> 1. Tea\n  2. Coffee\n  3. \
+                     Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel       auto · \
+                     Gemini 3.7 Flash\n"
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "a permission with more choices and status rows than fit in its tail",
+                format!(
+                    "Tool\n{RULE_433}\ntool:run_command\n\nGrant requested permission?\n\n> 1. Yes, \
+                     grant permission\n{}  6. No, and always deny permission\n  ↑/↓ Navigate · tab \
+                     Amend\nesc to cancel       auto · Gemini 3.7 Flash\n  one\n  two\n  three\n",
+                    "  2. Yes, and always grant permission for\n     'tool:run_command'\n".repeat(4)
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "an agent behind the one on screen that needs an answer",
+                agy_433(
+                    "⣻ Working... 1s",
+                    "",
+                    "esc to cancel   ⚑ 1 needs you · alt+[ agents",
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to trust the folder",
+                "Do you trust the contents of this project?\n\nAntigravity CLI requires permission to \
+                 read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ \
+                 Navigate · enter Confirm\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+    reads_433(
+        "codex",
+        &[
+            (
+                "a command to approve",
+                "• Working (9s • esc to interrupt)\n\n  Would you like to run the following \
+                 command?\n\n  $ touch a.txt\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do \
+                 differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to trust the folder",
+                "  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and \
+                 continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ⌃c quit\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "where to reopen a conversation",
+                "  Working directory · resume\n\n› 1. Use session directory\n  2. Use current \
+                 directory\n\n  enter continue · esc use session · ⌃c quit\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to run hooks it does not know",
+                "  Hooks need review\n  2 hooks are new or changed.\n\n\n  1. Review hooks\n› 2. Trust \
+                 all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · \
+                 esc skip\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "how to sign in",
+                "  Welcome to Codex, OpenAI's command-line coding agent\n\n  Choose how you want to use \
+                 Codex.\n\n> 1. Sign in with ChatGPT\n     Usage included with Plus plans\n\n  2. Sign in \
+                 with Device Code\n\n  Press enter to continue\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to move to a new model",
+                "  Meet GPT-6 Sol\n  Our latest Sol is more intelligent.\n\n› 1. Try new model\n  2. Use \
+                 existing model\n\n  enter/esc confirm · ⌃c quit\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+    reads_433(
+        "opencode",
+        &[
+            (
+                "a permission",
+                "  ┃  △ Permission required\n  ┃    ← Edit a.txt\n  ┃\n  ┃  $ touch a.txt\n  ┃\n  ┃   Allow \
+                 once   Always allow   Reject   ctrl+f fullscreen  ⇆ select  enter confirm\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "a permission over a long change",
+                format!(
+                    "  ┃  △ Permission required\n  ┃    ← Edit a.txt\n{}  ┃   Allow once   Always allow   \
+                     Reject   ctrl+f fullscreen  ⇆ select  enter confirm\n",
+                    "  ┃  + one more line\n".repeat(20)
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "its question tool",
+                "  ┃  Which do you prefer?\n  ┃\n  ┃  1. Tea\n  ┃  2. Coffee\n  ┃\n  ┃  ↑↓ select  enter \
+                 submit   esc dismiss\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+    reads_433(
+        "grok",
+        &[
+            (
+                "a permission",
+                "  ◆ Running 6 pre_tool_use hooks… 3.0s                 35s ⇣36.2k [stop]\n\n  ┃  ›  Allow \
+                 `touch`?\n  ┃  │ touch a.txt\n  ┃  1 (○) Always allow: touch a.txt\n  ┃  3 (●) Yes, \
+                 proceed\n  ┃  4 (○) No, reject (type to add feedback)\n\n  1/5:select │ Tab:next option │ \
+                 Ctrl+c:cancel │ Esc:scrollback\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "its question tool",
+                "  ◆ Waiting for answers: Which do you prefer?…   55s [stop]\n\n  ┃  Which do you \
+                 prefer?\n  ┃  1 (○) Tea\n  ┃  2 (○) Coffee\n  ┃  ↑/↓ navigate · y copy   Enter:submit\n\n  \
+                 Tab:next answer │ Esc:scrollback │ Shift+x:dismiss\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to trust the folder",
+                "  Do you trust the contents of this directory?\n\n    Yes, proceed   y\n    No, quit   \
+                 n\n"
+                    .to_owned(),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+}
+
+/// A menu, a transcript or a scrolled-back screen covers the rows that would
+/// tell, so it says nothing either way.
+#[test]
+fn status_433_a_covered_screen_says_nothing() {
+    let scrolled = |state: &str, draft: &str, hint: &str| {
+        claude_433(
+            &format!("{state}\n{:>58}", "Jump to bottom · fn+↓ to scroll"),
+            draft,
+            hint,
+        )
+        .replace("scroll\n\n", "scroll\n")
+    };
+    reads_433(
+        "claude",
+        &[
+            (
+                "a menu",
+                "  Select model\n\n  ❯ 1. Default\n    2. Opus\n\n  ↑/↓ to navigate · enter to save · esc \
+                 to cancel\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+            (
+                "a menu with the key of its first screens",
+                format!(
+                    "{}\n  Rewind\n\n    fix it\n  ❯ (current)\n\n  ↑/↓ to navigate · enter to \
+                     continue · esc to cancel\n",
+                    RULE_433.replace('─', "▔")
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "the login a person asks for",
+                format!(
+                    "{}\n  Login\n\n  Select login method:\n\n  ❯ 1. Claude account with \
+                     subscription\n\n  esc to cancel\n",
+                    RULE_433.replace('─', "▔")
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "a menu it can be left from",
+                "  Settings\n\n  ❯ Theme   dark\n\n  ↓ to navigate · ↑ to switch tabs · esc to go back\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+            (
+                "the transcript of a finished turn that quotes a question",
+                "  Do you want to proceed?\n\n  Showing detailed transcript · ctrl+o to toggle · ctrl+e to \
+                 show all        verbose\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+            (
+                "the transcript of a turn that runs",
+                "  Reading the file.\n\n  working · Showing detailed transcript · ctrl+o to toggle\n"
+                    .to_owned(),
+                ScreenState::Working,
+            ),
+            (
+                "scrolled back with a draft, which hides both signs",
+                scrolled("  the middle of an answer", "続き", ""),
+                ScreenState::Hidden,
+            ),
+            (
+                "scrolled back while a turn runs",
+                scrolled("  the middle of an answer", "", " · esc to interrupt"),
+                ScreenState::Working,
+            ),
+            (
+                "scrolled back after a turn",
+                scrolled("  the middle of an answer", "", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "an answer that is out, with Stop hooks that can send it back",
+                claude_433("✻ Mulling… (running Stop hooks… 3/5 · 57s)", "", " · esc to interrupt"),
+                ScreenState::Hidden,
+            ),
+        ],
+    );
+    reads_433(
+        "gemini",
+        &[
+            (
+                "a menu",
+                "Settings\n\n> Theme\n  Keys\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Go \
+                 Back/Close\n                     auto · Gemini 3.7 Flash\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+            (
+                "the list of commands, which has `esc to cancel` under it",
+                agy_433(
+                    "",
+                    "/",
+                    "> /add-dir    Add a folder\n  /agents     List agents\n  ↑/↓ Navigate · enter Select \
+                     · tab Complete\nesc to cancel",
+                ),
+                ScreenState::Hidden,
+            ),
+        ],
+    );
+    reads_433(
+        "codex",
+        &[(
+            "a list",
+            "  Select Model and Effort\n\n› 1. gpt-5.6-luna (current)\n  2. gpt-5.6-sol\n\n  Press enter to \
+             select or esc to dismiss\n"
+                .to_owned(),
+            ScreenState::Hidden,
+        )],
+    );
+}
+
+/// The words of a question, a spinner or a hint decide nothing where a
+/// conversation merely has them in it.
+#[test]
+fn status_433_a_conversation_that_quotes_the_markers_is_idle() {
+    let quoted =
+        "Press esc to interrupt, or esc to cancel.\n  Do you want to proceed? 1. Yes 2. No\n  \
+                  The row `✻ Honking… (9s · ↓ 499 tokens)` is the turn.\n  ⚑ 1 needs you";
+    reads_433(
+        "claude",
+        &[
+            (
+                "quoted",
+                claude_433(&format!("⏺ {quoted}\n\n✻ Brewed for 12s"), "", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "an interrupted turn, whose row is still there",
+                claude_433(
+                    "✻ Mulling… (9s · ↓ 86 tokens)\n  ⎿  Interrupted · What should Claude do instead?",
+                    "",
+                    "",
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "a wait for a workflow that stays in the conversation",
+                claude_433(
+                    "✻ Waiting for 1 dynamic workflow to finish\n\n⏺ It is done.\n\n✻ Brewed for 3m 2s",
+                    "",
+                    "",
+                ),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+    reads_433(
+        "gemini",
+        &[
+            (
+                "quoted",
+                agy_433(&format!("  {quoted}"), "", "? for shortcuts"),
+                ScreenState::Ready,
+            ),
+            (
+                "an interrupted turn",
+                agy_433(
+                    "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+                    "",
+                    "? for shortcuts",
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "a command left running in the background",
+                agy_433("", "", "? for shortcuts   1 task(s) · /tasks"),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+    reads_433(
+        "codex",
+        &[(
+            "quoted",
+            codex_433(
+                &format!("• {quoted}\n• That is all."),
+                "",
+                "? for shortcuts",
+            ),
+            ScreenState::Ready,
+        )],
+    );
+    reads_433(
+        "opencode",
+        &[(
+            "quoted",
+            opencode_433(
+                &format!("  {quoted}\n  ▣  Build · Gemini 4 Neon · 53.8s · interrupted"),
+                "",
+                "~/work:main        ctrl+p commands",
+            ),
+            ScreenState::Ready,
+        )],
+    );
+    reads_433(
+        "grok",
+        &[(
+            "quoted",
+            grok_433(
+                &format!("  {quoted}\n  Turn cancelled by user in 13s."),
+                "",
+                "Shift+Tab:mode  │  Ctrl+x:shortcuts",
+            ),
+            ScreenState::Ready,
+        )],
+    );
+}
+
+/// Codex can list its sessions to the left of the conversation, with a rule
+/// between the two on every row.
+#[test]
+fn status_433_codex_is_read_beside_its_list_of_sessions() {
+    let beside = |conversation: String| {
+        conversation
+            .lines()
+            .map(|row| format!("  session  1h   │ {row}\n"))
+            .collect::<String>()
+    };
+    reads_433(
+        "codex",
+        &[
+            (
+                "a turn that runs",
+                beside(codex_433(
+                    "• Working (7s • esc to interrupt)",
+                    "次はテストも足して",
+                    "? for shortcuts",
+                )),
+                ScreenState::Working,
+            ),
+            (
+                "a finished turn",
+                beside(codex_433("• PONG", "", "? for shortcuts")),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+}
+
+/// A command of the person's own may be one of the CLIs behind a wrapper, or no
+/// agent at all.
+#[test]
+fn status_433_a_command_of_ones_own_is_read_as_what_it_looks_like() {
+    let boxed = |above: &str| {
+        format!(
+            "{above}\n\n╭──────────────╮\n│ > 続き\n╰──────────────╯\n~/work   no sandbox   auto\n"
+        )
+    };
+    reads_433(
+        "custom",
+        &[
+            (
+                "Claude Code at work",
+                claude_433("✢ Percolating… (9s · ↓ 86 tokens)", "続き", ""),
+                ScreenState::Working,
+            ),
+            (
+                "Claude Code done, its answer ending in an offer",
+                claude_433("⏺ Do you want to try it?\n\n✻ Brewed for 59s", "続き", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "Antigravity CLI at work, whose composer looks like Claude Code's",
+                agy_433("⣻ Working... 1s", "続き", ""),
+                ScreenState::Working,
+            ),
+            (
+                "Antigravity CLI done",
+                agy_433("", "続き", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "Grok Build at work",
+                grok_433("  ⠸ Waiting for response… 0.4s   0.4s [stop]", "続き", ""),
+                ScreenState::Working,
+            ),
+            (
+                "Gemini CLI at work, in a box like Grok Build's",
+                boxed("⠏ Thinking... (esc to cancel, 5s)"),
+                ScreenState::Working,
+            ),
+            ("Gemini CLI done", boxed("✦ PONG"), ScreenState::Ready),
+            (
+                "Codex CLI at work, over an answer that asks",
+                codex_433(
+                    "• Would you like to proceed? Do you want to see the diff?\n\n• Working (7s • esc to \
+                     interrupt)",
+                    "続き",
+                    "",
+                ),
+                ScreenState::Working,
+            ),
+            (
+                "Codex CLI done, its answer asking",
+                codex_433("• Would you like to proceed? Do you want to see the diff?", "続き", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "OpenCode at work, over an answer that asks",
+                opencode_433("  Do you want to see the diff?", "続き", "⬝⬝⬝■■■■■ esc interrupt"),
+                ScreenState::Working,
+            ),
+            (
+                "OpenCode done, its answer asking",
+                opencode_433("  Do you want to see the diff?", "続き", "ctrl+p commands"),
+                ScreenState::Ready,
+            ),
+            (
+                "a menu of Claude Code's over an answer that quotes another's question",
+                format!(
+                    "⏺ It says `Yes, proceed` there.\n\n✻ Brewed for 59s\n\n{}\n  Skills\n\n  No skills \
+                     yet\n\n  esc to close\n",
+                    RULE_433.replace('─', "▔")
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "the list of commands of Antigravity CLI",
+                agy_433(
+                    "",
+                    "/",
+                    "> /add-dir    Add a folder\n  /agents     List agents\n  ↑/↓ Navigate · enter Select \
+                     · tab Complete\nesc to cancel",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "Copilot CLI at work, in Claude Code's composer",
+                claude_433("● Thinking (Esc to cancel · 312 B)", "続き", ""),
+                ScreenState::Working,
+            ),
+            (
+                "a build",
+                "$ make\ncc -o a a.c\n".to_owned(),
+                ScreenState::Unknown,
+            ),
+        ],
+    );
+
+    // One that never looked like an agent has no state to show, and one that
+    // did goes quiet when it stops looking like one.
+    let polls = |agent: &str, screens: &[ScreenState]| {
+        let mut tracker = ActivityTracker::default();
+        let mut told = Vec::new();
+        for screen in screens {
+            told.extend(observe_screen(&mut tracker, agent, *screen));
+        }
+        (tracker.settled, told)
+    };
+    let unknown = [ScreenState::Unknown; 4];
+    assert_eq!(polls("custom", &unknown), (None, Vec::new()));
+    assert_eq!(
+        polls("claude", &unknown),
+        (Some(AgentActivity::Idle), Vec::new())
+    );
+    let seen = [
+        ScreenState::Working,
+        ScreenState::Unknown,
+        ScreenState::Unknown,
+    ];
+    assert_eq!(
+        polls("custom", &seen),
+        (Some(AgentActivity::Idle), vec![ActivityNotice::Finished])
+    );
+    // A covered screen neither settles nor breaks what was being counted.
+    let covered = [
+        ScreenState::Working,
+        ScreenState::Ready,
+        ScreenState::Hidden,
+        ScreenState::Ready,
+    ];
+    assert_eq!(
+        polls("claude", &covered),
+        (Some(AgentActivity::Idle), vec![ActivityNotice::Finished])
+    );
+    assert_eq!(
+        polls("claude", &covered[..3]),
+        (Some(AgentActivity::Working), Vec::new())
+    );
+}
+
+/// Claude Code draws the commands a `/` offers, and the files an `@` does, over
+/// the row of the turn, and a draft takes the hint under the composer away. A
+/// turn that ran read as over for as long as the list was open.
+#[test]
+fn status_433_a_list_over_the_composer_is_not_the_end_of_a_turn() {
+    use ScreenState::{Hidden, Ready, Working};
+    // Straight on the composer, where a turn leaves a blank row.
+    let on_composer =
+        |above: &str, draft: &str| claude_433(above, draft, "").replace("\n\n──", "\n──");
+    let commands = "  ❯ /final-review        Final quality gate before a commit, for\n                         \
+                    any stack\n    /html-artifacts      Create a self-contained HTML file";
+    let files =
+        "    + .git/\n    + notes.txt\n    ◇ docs:skill://docs      Looks a library up\n    * \
+                 builder (agent)        Research and analysis";
+    let notice = "                                          ◐ medium · /effort";
+    let running = "✢ Percolating… (9s · ↓ 86 tokens)";
+    let done = "✻ Brewed for 59s · done 0:00";
+    let stopped = "❯ 直して\n  ⎿  Interrupted · What should Claude do instead?";
+    for (shown, above, draft, state) in [
+        ("commands", commands.to_owned(), "/", Hidden),
+        ("files", files.to_owned(), "@", Hidden),
+        (
+            "commands under a turn",
+            format!("{running}\n\n{commands}"),
+            "/",
+            Working,
+        ),
+        (
+            "a notice over a draft",
+            format!("{done}\n{notice}"),
+            "次の依頼",
+            Ready,
+        ),
+        (
+            "a notice after an interrupt",
+            format!("{stopped}\n{notice}"),
+            "次の依頼",
+            Ready,
+        ),
+        (
+            "a notice under a turn",
+            format!("{running}\n{notice}"),
+            "次の依頼",
+            Working,
+        ),
+        // The hint is up while nothing is typed, and would say so.
+        (
+            "rows of an answer",
+            "  1. Yes\n    2. No".to_owned(),
+            "",
+            Ready,
+        ),
+    ] {
+        let frame = on_composer(&above, draft);
+        assert_eq!(
+            read_screen_state("claude", &frame),
+            state,
+            "{shown}\n{frame}"
+        );
+    }
+    // A command that is typed out has no list over it any more.
+    let compact = claude_433(done, "/compact  <optional instructions>", "");
+    assert_eq!(read_screen_state("claude", &compact), Ready);
+    // `?` takes the place of everything under the composer, the hint included.
+    let keys = |above: &str| {
+        claude_433(above, "", "").replace(
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+            "  ! for shell mode        esc twice to clear input\n  / for commands          shift+tab to \
+             cycle modes\n  @ for file paths        ctrl+o to see full transcript",
+        )
+    };
+    assert_eq!(read_screen_state("claude", &keys("")), Hidden);
+    assert_eq!(read_screen_state("claude", &keys(running)), Working);
+}
+
+/// `/tasks`, `/btw` and the like open under a rule of their own, with the end of
+/// the conversation over it, whatever that says. What `/btw` answers is no
+/// question either.
+#[test]
+fn status_433_a_panel_leaves_the_conversation_over_it() {
+    let rule = "▔".repeat(60);
+    let over = |above: &str| {
+        format!(
+            "{above}\n{rule}\n  Background\n\n  No tasks currently running\n\n  ❯ Earlier in this \
+             session (2)\n\n  enter to show · esc to close\n"
+        )
+    };
+    let aside = |above: &str| {
+        format!(
+            "{above}\n{rule}\n  /btw which name is better?\n\n    The new one. Do you want to keep \
+             the old one as well?\n\n  c to copy · f to fork · esc to close\n"
+        )
+    };
+    reads_433(
+        "claude",
+        &[
+            (
+                "over an answer that ends in a question",
+                over("⏺ Do you want to run it again?\n\n✻ Worked for 9s · done 4:00"),
+                ScreenState::Hidden,
+            ),
+            (
+                "over a turn that runs",
+                over("❯ 直して\n\n· Prestidigitating… (25s · ↓ 162 tokens)"),
+                ScreenState::Working,
+            ),
+            (
+                "an answer on the side, with nothing running",
+                aside("⏺ Done.\n\n✻ Worked for 9s · done 4:00"),
+                ScreenState::Hidden,
+            ),
+            (
+                "an answer on the side of a turn",
+                aside("❯ 直して\n\n· Prestidigitating… (25s · ↓ 162 tokens)"),
+                ScreenState::Working,
+            ),
+            (
+                "a permission, under the same rule",
+                format!(
+                    "⏺ Bash(touch a.txt)\n{rule}\n  Bash command\n\n    touch a.txt\n\n  Do you want \
+                     to proceed?\n  ❯ 1. Yes\n    2. No\n\n  Esc to cancel · Tab to amend\n"
+                ),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+}
+
+/// What the person wrote, and what an answer on the side says, stand in the
+/// menus that list them. The keys under a menu tell it from a question, whose
+/// words these are.
+#[test]
+fn status_433_a_menu_is_told_by_its_keys_and_not_by_what_it_lists() {
+    use ScreenState::{Asking, Hidden, Working};
+    let done = "⏺ Do you want to see the diff?\n\n✻ Cooked for 9s · done 7:55";
+    let turn = "❯ 直して\n\n✶ Bloviating…\n  ⎿  Tip: Start small, ask Claude for a plan";
+    let menus = [
+        (
+            "/rewind",
+            "  Rewind\n\n  Restore the code or the conversation to the point before…\n\n    Do you \
+             want to proceed? 1. Yes 2. No\n    No code changes\n\n  ❯ (current)\n\n  ↑/↓ to navigate · \
+             enter to continue · esc to cancel",
+        ),
+        (
+            "its second page",
+            "  Rewind\n\n  Confirm you want to restore to the point before you sent this \
+             message:\n\n  │ Do you want to proceed? 1. Yes 2. No\n\n  ❯ 1. Restore conversation\n    2. \
+             Never mind\n\n  enter to confirm · esc to go back",
+        ),
+        (
+            "ctrl+r",
+            "  Search prompts · everywhere\n\n  ❯ Do you want to proceed? 1. Yes 2. No\n\n  ↑/↓ to \
+             navigate · ctrl+s to change scope · enter to use · esc to cancel",
+        ),
+        (
+            "/login",
+            "  Login\n\n  Select login method:\n\n  ❯ 1. Claude account with subscription\n\n  esc to \
+             cancel",
+        ),
+        (
+            "/btw",
+            "  /btw Do you want to commit this? 1. Yes 2. No\n\n    Would you like to proceed?\n\n  c \
+             to copy · f to fork · esc to close",
+        ),
+        (
+            "/export",
+            "  Export conversation\n\n  ❯ Copy to clipboard\n    Save to file\n\n  ↑/↓ to navigate · \
+             enter to select · esc to cancel",
+        ),
+    ];
+    // Drawn over the whole pane, and on the main screen, where Claude Code
+    // stays when it is told to, or finds that it has to.
+    for rule in ["▔".repeat(60), RULE_433.to_owned()] {
+        for (shown, menu) in menus {
+            for (above, state) in [(done, Hidden), (turn, Working)] {
+                let frame = format!("{above}\n\n{rule}\n{menu}\n");
+                assert_eq!(
+                    read_screen_state("claude", &frame),
+                    state,
+                    "{shown}\n{frame}"
+                );
+            }
+        }
+    }
+    // There `/btw` has no rule over it.
+    let aside = format!("{done}\n\n❯ /btw commit?\n{}\n", menus[4].1);
+    assert_eq!(read_screen_state("claude", &aside), Hidden, "{aside}");
+    // During a turn the composer stays, under the menu. The turn is over it.
+    for (above, state) in [(turn, Working), (done, ScreenState::Ready)] {
+        let frame = claude_433(&format!("{above}\n\n{RULE_433}\n{}", menus[0].1), "", "");
+        assert_eq!(read_screen_state("claude", &frame), state, "{frame}");
+        let aside = claude_433(&format!("{above}\n\n{}", menus[4].1), "", "");
+        assert_eq!(read_screen_state("claude", &aside), state, "{aside}");
+    }
+    // A question stands under the same rule, over the same conversation.
+    let asked =
+        " Bash command\n\n touch a.txt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab \
+                 to amend · esc to cancel";
+    for above in [done, turn] {
+        let frame = format!("{above}\n\n{RULE_433}\n{asked}\n");
+        assert_eq!(read_screen_state("claude", &frame), Asking, "{frame}");
+    }
+}
+
+/// A command the person runs behind `!` has no turn row, and Claude Code's hooks
+/// speak of it only once it is over. It counts its time under its output, which
+/// can end in a time of its own.
+#[test]
+fn status_433_a_command_of_ones_own_in_claude_is_work() {
+    for draft in ["", "次の依頼"] {
+        for output in [
+            "  ⎿  Running… (2s)",
+            "  ⎿  Compiling one\n     Compiling two\n     (1m 2s)",
+            "  ⎿  Compiling one\n     … +2 lines (8s)\n     (ctrl+b twice to run in background)",
+        ] {
+            let frame = claude_433(&format!("! cargo test\n{output}"), draft, "");
+            let read = read_screen_state("claude", &frame);
+            assert_eq!(read, ScreenState::Working, "{frame}");
+        }
+        for over in [
+            "! cargo test\n  ⎿  test result: ok",
+            "! cargo test\n  ⎿  test result: ok (3 passed)",
+            "! npx jest\n  ⎿  PASS src/a.test.ts\n       ✓ renders (3 ms)\n     ✓ built (3s)",
+            "! make\n  ⎿  Compiling one\n     (3s)\n  ⎿  Interrupted · What should Claude do instead?",
+            "⏺ The slowest of them:\n     one (8s)",
+        ] {
+            let frame = claude_433(over, draft, "");
+            let read = read_screen_state("claude", &frame);
+            assert_eq!(read, ScreenState::Ready, "{frame}");
+        }
+    }
+}
+
+/// One session driven by hand: the events its CLI posts and the screens a poll
+/// reads, on a clock of its own.
+struct Turn433 {
+    source: CliProvider,
+    status: Option<HookStatus>,
+    now: Instant,
+    told: Vec<ActivityNotice>,
+}
+
+const WORKING_433: Option<AgentActivity> = Some(AgentActivity::Working);
+const ASKING_433: Option<AgentActivity> = Some(AgentActivity::AwaitingInput);
+const IDLE_433: Option<AgentActivity> = Some(AgentActivity::Idle);
+
+impl Turn433 {
+    fn new(source: CliProvider) -> Self {
+        Self {
+            source,
+            status: None,
+            now: Instant::now(),
+            told: Vec::new(),
+        }
+    }
+
+    fn activity(&self) -> Option<AgentActivity> {
+        self.status.as_ref().map(|status| status.activity)
+    }
+
+    /// The next event, half a second on.
+    fn hook(&mut self, event: &str, payload: serde_json::Value) -> Option<AgentActivity> {
+        self.now += Duration::from_millis(500);
+        if let Some(reading) = normalise_hook_event(&hook_event(self.source, event, payload)) {
+            let (status, notice) = apply_hook_reading(self.status.as_ref(), reading, self.now);
+            self.status = Some(status);
+            self.told.extend(notice);
+        }
+        self.activity()
+    }
+
+    /// What the next polls read, two seconds apart.
+    fn screens(&mut self, screens: &[ScreenState]) -> Option<AgentActivity> {
+        for screen in screens {
+            self.now += SESSION_POLL_INTERVAL;
+            if let Some(status) = &mut self.status {
+                self.told.extend(correct_hook_status(
+                    status,
+                    self.source.agent(),
+                    *screen,
+                    self.now,
+                ));
+            }
+        }
+        self.activity()
+    }
+
+    /// Lets the hooks fall quiet for long enough that the screen is believed.
+    fn quiet(&mut self) {
+        self.now += Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
+    }
+
+    /// What the person has been told since this was last asked.
+    fn told(&mut self) -> Vec<ActivityNotice> {
+        std::mem::take(&mut self.told)
+    }
+}
+
+/// A Claude tool event of the call `id`, sent by the subagent `child` when
+/// there is one. A permission request names no call.
+fn tool_433(tool: &str, id: &str, child: Option<&str>) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "session_id": "lead", "tool_name": tool, "tool_input": { "command": id },
+    });
+    if !id.is_empty() {
+        payload["tool_use_id"] = id.into();
+    }
+    if let Some(child) = child {
+        payload["agent_id"] = child.into();
+    }
+    payload
+}
+
+fn asked_433(tool: &str, id: &str, child: Option<&str>) -> serde_json::Value {
+    let mut payload = tool_433(tool, id, child);
+    payload.as_object_mut().unwrap().remove("tool_use_id");
+    payload
+}
+
+/// Antigravity CLI names the same transcript in every turn of a conversation,
+/// and the one that said its first turn was over kept every later one idle.
+#[test]
+fn status_433_antigravity_works_again_on_the_next_request() {
+    let mut turn = Turn433::new(CliProvider::Gemini);
+    let payload = |tool: Option<&str>, idle: bool| {
+        let mut payload = serde_json::json!({
+            "conversationId": "c1", "transcriptPath": "/tmp/transcript.jsonl", "fullyIdle": idle,
+        });
+        if let Some(tool) = tool {
+            payload["toolCall"] = serde_json::json!({ "name": tool });
+        }
+        payload
+    };
+    for request in 1..=3 {
+        let begun = turn.hook("PreInvocation", payload(None, true));
+        assert_eq!(begun, WORKING_433, "依頼 {request}");
+        let command = payload(Some("run_command"), true);
+        assert_eq!(turn.hook("PreToolUse", command.clone()), WORKING_433);
+        assert_eq!(turn.hook("PostToolUse", command.clone()), WORKING_433);
+        assert!(turn.told().is_empty());
+        assert_eq!(turn.hook("Stop", payload(None, true)), IDLE_433);
+        assert_eq!(turn.told(), [ActivityNotice::Finished], "依頼 {request}");
+        // Its bookkeeping comes after the Stop, and its spinner stays up for
+        // some seconds more.
+        assert_eq!(turn.hook("PostInvocation", payload(None, true)), IDLE_433);
+        assert_eq!(turn.hook("PostToolUse", command), IDLE_433);
+        assert_eq!(turn.screens(&[ScreenState::Working; 4]), IDLE_433);
+        assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+        assert!(turn.told().is_empty(), "依頼 {request}");
+    }
+
+    // It answers while something the turn started still runs, and no event
+    // says when that ends. The screen does, bookkeeping or not. A step that
+    // follows the answer is work the person can call off.
+    for (after, told) in [
+        (vec![], vec![ActivityNotice::Finished]),
+        (
+            vec!["PostToolUse", "PostInvocation"],
+            vec![ActivityNotice::Finished],
+        ),
+        (vec!["PreInvocation"], vec![]),
+        (vec!["PreToolUse", "PostToolUse"], vec![]),
+    ] {
+        turn.hook("PreInvocation", payload(None, true));
+        assert_eq!(turn.hook("Stop", payload(None, false)), WORKING_433);
+        for event in &after {
+            let command = payload(Some("run_command"), true);
+            assert_eq!(turn.hook(event, command), WORKING_433, "{after:?}");
+        }
+        turn.quiet();
+        assert_eq!(turn.screens(&[ScreenState::Ready]), WORKING_433);
+        assert_eq!(turn.screens(&[ScreenState::Ready]), IDLE_433);
+        assert_eq!(turn.told(), told, "{after:?}");
+    }
+    // It can be out before a poll has seen the last permission answered.
+    turn.hook("PreInvocation", payload(None, true));
+    assert_eq!(turn.screens(&[ScreenState::Asking]), WORKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+    assert_eq!(turn.hook("Stop", payload(None, false)), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Working]), WORKING_433);
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+    assert_eq!(
+        turn.told(),
+        [ActivityNotice::NeedsInput, ActivityNotice::Finished]
+    );
+}
+
+/// A subagent stopped at a permission prompt stops its parent with it, on a
+/// screen that shows nothing else. Every event of a subagent used to be thrown
+/// away, so the row said 実行中 for as long as nobody looked.
+#[test]
+fn status_433_a_subagents_question_reaches_the_person() {
+    let mut turn = Turn433::new(CliProvider::Claude);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    turn.hook("PreToolUse", tool_433("Task", "t1", None));
+    let child = Some("a1");
+    assert_eq!(
+        turn.hook("PreToolUse", tool_433("Bash", "b1", child)),
+        WORKING_433
+    );
+    assert!(turn.told().is_empty());
+    assert_eq!(
+        turn.hook("PermissionRequest", asked_433("Bash", "b1", child)),
+        ASKING_433
+    );
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    // Neither its parent nor another subagent answers for it.
+    assert_eq!(
+        turn.hook("PostToolUse", tool_433("Read", "r1", None)),
+        ASKING_433
+    );
+    assert_eq!(
+        turn.hook("PreToolUse", tool_433("Read", "r2", Some("a2"))),
+        ASKING_433
+    );
+    assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+    // Its own call does, by ending.
+    assert_eq!(
+        turn.hook("PostToolUse", tool_433("Bash", "b1", child)),
+        WORKING_433
+    );
+    assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+
+    // What a subagent does otherwise starts nothing and ends nothing.
+    assert_eq!(
+        turn.hook("PreToolUse", tool_433("Read", "r3", Some("a2"))),
+        IDLE_433
+    );
+    turn.hook("UserPromptSubmit", serde_json::json!({ "prompt": "次" }));
+    let mut stopped = serde_json::json!({ "session_id": "lead" });
+    stopped["agent_id"] = "a2".into();
+    assert_eq!(turn.hook("Stop", stopped), WORKING_433);
+    assert!(turn.told().is_empty());
+
+    // The next request goes out only once the person has dealt with it.
+    turn.hook("PermissionRequest", asked_433("Bash", "b2", child));
+    let next = serde_json::json!({ "prompt": "やめて" });
+    assert_eq!(turn.hook("UserPromptSubmit", next), WORKING_433);
+    assert_eq!(
+        turn.hook("PostToolUse", tool_433("Read", "r4", None)),
+        WORKING_433
+    );
+}
+
+/// Claude writes the answers into the input the question went out with, so the
+/// end of the call did not look like the end of that call.
+#[test]
+fn status_433_an_answered_question_goes_back_to_work() {
+    let mut turn = Turn433::new(CliProvider::Claude);
+    let questions = serde_json::json!([{ "question": "どちら？", "options": ["茶", "珈琲"] }]);
+    let call = |answered: bool| {
+        let mut input = serde_json::json!({ "questions": questions });
+        if answered {
+            input["answers"] = serde_json::json!({ "どちら？": "茶" });
+        }
+        serde_json::json!({ "tool_name": "AskUserQuestion", "tool_use_id": "q1", "tool_input": input })
+    };
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "飲み物" }),
+    );
+    assert_eq!(turn.hook("PreToolUse", call(false)), ASKING_433);
+    // Claude asks its permission hooks about the same call.
+    let mut request = call(false);
+    request.as_object_mut().unwrap().remove("tool_use_id");
+    assert_eq!(turn.hook("PermissionRequest", request), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    assert_eq!(turn.hook("PostToolUse", call(true)), WORKING_433);
+    assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+}
+
+/// No event says a permission was given: the next one is the end of the tool,
+/// which may take an hour. The screen has said it long before.
+#[test]
+fn status_433_a_permission_given_or_refused_is_seen_on_the_screen() {
+    let asked = || {
+        let mut turn = Turn433::new(CliProvider::Claude);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "直して" }),
+        );
+        // The request's own post can come first.
+        turn.hook("PermissionRequest", asked_433("Bash", "b1", None));
+        assert_eq!(
+            turn.hook("PreToolUse", tool_433("Bash", "b1", None)),
+            ASKING_433
+        );
+        assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+        turn
+    };
+
+    // The screen still shows the turn that led to it.
+    let mut turn = asked();
+    assert_eq!(turn.screens(&[ScreenState::Working; 3]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+    // Given: it works, and a frame between the two does not count.
+    assert_eq!(turn.screens(&[ScreenState::Working]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Working]), WORKING_433);
+    // The same prompt seen again, before the tool has ended, is the same one.
+    assert_eq!(turn.screens(&[ScreenState::Asking; 2]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    assert_eq!(
+        turn.hook("PostToolUse", tool_433("Bash", "b1", None)),
+        WORKING_433
+    );
+    assert!(turn.told().is_empty());
+    assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+
+    // Refused with Esc, which ends the turn and tells no hook. Nobody waited
+    // for that.
+    let mut turn = asked();
+    turn.screens(&[ScreenState::Asking]);
+    assert_eq!(turn.screens(&[ScreenState::Ready]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Ready]), IDLE_433);
+    assert!(turn.told().is_empty());
+
+    // Out of sight behind a menu, it still waits.
+    let mut turn = asked();
+    turn.screens(&[ScreenState::Asking]);
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Hidden; 9]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Unknown; 9]), ASKING_433);
+
+    // Answered where no poll ever saw it.
+    let mut turn = asked();
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+}
+
+/// Antigravity CLI and OpenCode ask for permission without telling a hook.
+#[test]
+fn status_433_a_question_only_the_screen_shows_is_announced_once() {
+    let mut turn = Turn433::new(CliProvider::Gemini);
+    let payload = serde_json::json!({ "conversationId": "c1", "transcriptPath": "/tmp/t.jsonl" });
+    turn.hook("PreInvocation", payload.clone());
+    assert_eq!(turn.screens(&[ScreenState::Asking]), WORKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    assert_eq!(turn.screens(&[ScreenState::Asking; 5]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    assert!(turn.told().is_empty());
+    assert_eq!(turn.hook("Stop", payload), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+
+    // One that comes up in a session at rest, such as the choice of a model
+    // that asks for a confirmation.
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Asking; 2]), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+    assert!(turn.told().is_empty());
+}
+
+/// Claude's Stop with agents still at work is an answer, not the end: they wake
+/// the conversation again. What only runs beside it is not waited for.
+#[test]
+fn status_433_a_turn_is_not_over_while_its_agents_work() {
+    let stop = |kind: &str, status: Option<&str>| {
+        let mut task = serde_json::json!({ "id": "x1", "type": kind });
+        if let Some(status) = status {
+            task["status"] = status.into();
+        }
+        serde_json::json!({ "last_assistant_message": "調べています", "background_tasks": [task] })
+    };
+    for kind in ["subagent", "workflow", "teammate", "cloud session"] {
+        for status in [Some("running"), None] {
+            let mut turn = Turn433::new(CliProvider::Claude);
+            turn.hook(
+                "UserPromptSubmit",
+                serde_json::json!({ "prompt": "調べて" }),
+            );
+            turn.hook("PreToolUse", tool_433("Task", "t1", None));
+            assert_eq!(turn.hook("Stop", stop(kind, status)), WORKING_433, "{kind}");
+            // What the hint names is what runs, and that call is over.
+            assert_eq!(turn.status.as_ref().unwrap().tool, None);
+            // A post of the turn's last call that lost the race changes nothing.
+            turn.hook("PostToolUse", tool_433("Task", "t1", None));
+            turn.quiet();
+            assert_eq!(
+                turn.screens(&[ScreenState::Ready; 9]),
+                WORKING_433,
+                "{kind}"
+            );
+            assert!(turn.told().is_empty(), "{kind}");
+            // One of the agents stops at a question, and goes on.
+            let child = Some("a1");
+            turn.hook("PermissionRequest", asked_433("Bash", "b1", child));
+            assert_eq!(turn.told(), [ActivityNotice::NeedsInput], "{kind}");
+            turn.hook("PostToolUse", tool_433("Bash", "b1", child));
+            turn.quiet();
+            assert_eq!(
+                turn.screens(&[ScreenState::Ready; 9]),
+                WORKING_433,
+                "{kind}"
+            );
+            // Done, they send a prompt of their own, and that turn is the end.
+            let woken = serde_json::json!({ "prompt": "<task-notification>…" });
+            assert_eq!(turn.hook("UserPromptSubmit", woken), WORKING_433);
+            let last = serde_json::json!({ "background_tasks": [] });
+            assert_eq!(turn.hook("Stop", last), IDLE_433, "{kind}");
+            assert_eq!(turn.told(), [ActivityNotice::Finished], "{kind}");
+        }
+    }
+    for (kind, status) in [
+        ("shell", Some("running")),
+        ("monitor", Some("running")),
+        ("MCP task", Some("running")),
+        ("workflow", Some("completed")),
+    ] {
+        let mut turn = Turn433::new(CliProvider::Claude);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "起動して" }),
+        );
+        assert_eq!(turn.hook("Stop", stop(kind, status)), IDLE_433, "{kind}");
+        assert_eq!(turn.told(), [ActivityNotice::Finished], "{kind}");
+    }
+}
+
+/// A Stop hook of the person's own can send the turn back to work after its end
+/// was announced, with no prompt to say so.
+#[test]
+fn status_433_a_turn_sent_back_by_a_stop_hook_works_again() {
+    let mut turn = Turn433::new(CliProvider::Claude);
+    let begin = |turn: &mut Turn433| {
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "直して" }),
+        );
+        assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+        assert_eq!(turn.told(), [ActivityNotice::Finished]);
+    };
+    begin(&mut turn);
+    turn.screens(&[ScreenState::Hidden, ScreenState::Working]);
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    // Its second Stop is the end the person was told of too early.
+    assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+
+    // A spinner that outlasts the Stop and goes away was never another turn.
+    begin(&mut turn);
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+    assert!(
+        turn.told().is_empty(),
+        "同じターンの終わりを二度知らせました"
+    );
+
+    // One that starts after the session was seen at rest is, and its Stop is
+    // news, even one that comes after the screen has gone idle.
+    begin(&mut turn);
+    turn.quiet();
+    turn.screens(&[ScreenState::Ready]);
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    turn.quiet();
+    assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+    assert_eq!(turn.told(), []);
+    assert_eq!(turn.hook("Stop", serde_json::json!({})), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+}
+
+/// The screen corrects the hooks only after it has said the same thing twice in
+/// a row, and only once the hooks have been quiet where a frame that has not
+/// been drawn over would look the same.
+#[test]
+fn status_433_the_screen_corrects_what_the_hooks_left_wrong() {
+    use ScreenState::{Asking, Hidden, Ready, Unknown, Working};
+    // What the hooks said, whether they have been quiet since, what the screen
+    // shows, and what is made of it.
+    type Case = (AgentActivity, bool, &'static [ScreenState], AgentActivity);
+    let (work, ask, idle) = (
+        AgentActivity::Working,
+        AgentActivity::AwaitingInput,
+        AgentActivity::Idle,
+    );
+    let cases: [Case; 20] = [
+        (work, true, &[Ready, Ready], idle),
+        (work, true, &[Ready], work),
+        (work, true, &[Ready, Working, Ready], work),
+        (work, true, &[Ready, Asking, Ready], work),
+        // Hidden between the two breaks nothing and counts for nothing.
+        (work, true, &[Ready, Hidden, Ready], idle),
+        (work, true, &[Ready, Hidden, Unknown], work),
+        (work, false, &[Ready, Ready, Ready], work),
+        (work, false, &[Asking, Asking], ask),
+        (work, false, &[Asking, Working, Asking], work),
+        (idle, true, &[Working, Working], work),
+        (idle, true, &[Working], idle),
+        (idle, false, &[Working, Working, Working], idle),
+        (idle, true, &[Asking, Asking], ask),
+        (idle, false, &[Asking, Asking, Asking], idle),
+        (ask, true, &[Ready, Ready], idle),
+        (ask, true, &[Working, Working], work),
+        (ask, false, &[Ready, Ready, Ready], ask),
+        (ask, false, &[Working, Working, Working], ask),
+        (ask, false, &[Asking, Ready, Ready], idle),
+        (ask, false, &[Asking, Working, Working], work),
+    ];
+    let start = Instant::now();
+    for (was, quiet, screens, becomes) in cases {
+        let mut status = HookStatus::of(was, start);
+        let mut now = start;
+        if quiet {
+            now += Duration::from_secs(HOOK_SCREEN_GRACE_SECONDS);
+        }
+        for screen in screens {
+            now += SESSION_POLL_INTERVAL;
+            correct_hook_status(&mut status, "claude", *screen, now);
+        }
+        assert_eq!(
+            status.activity, becomes,
+            "{was:?} quiet={quiet} {screens:?}"
+        );
+    }
+
+    // A question may wait for as long as the person is away. Work that nothing
+    // has borne out for half an hour is no longer known.
+    let later = start + Duration::from_secs(HOOK_STALE_AFTER_SECONDS);
+    for (activity, fresh) in [(work, false), (idle, false), (ask, true)] {
+        let status = HookStatus::of(activity, start);
+        assert_eq!(hook_status_is_fresh(&status, later), fresh, "{activity:?}");
+    }
+}
+
+/// A command can run, and a question wait, for longer than any event is trusted.
+/// The state went with the event, and the next interruption was announced as a
+/// turn that had finished.
+#[test]
+fn status_433_a_long_turn_is_not_forgotten_while_the_screen_shows_it() {
+    use ScreenState::{Asking, Ready, Working};
+    let fresh = |turn: &Turn433| hook_status_is_fresh(turn.status.as_ref().unwrap(), turn.now);
+    let later = Duration::from_secs(HOOK_STALE_AFTER_SECONDS + 600);
+    let mut turn = Turn433::new(CliProvider::Claude);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    turn.hook("PermissionRequest", asked_433("Bash", "a", None));
+    turn.screens(&[Asking]);
+    assert_eq!(turn.told().len(), 1);
+    // Answered after longer than an event is trusted, and seen at work since.
+    turn.now += later;
+    assert_eq!(turn.screens(&[Working, Working]), WORKING_433);
+    assert!(fresh(&turn));
+    // A command says nothing for as long as it runs.
+    for _ in 0..3 {
+        turn.now += Duration::from_secs(HOOK_STALE_AFTER_SECONDS - 60);
+        assert!(fresh(&turn));
+        assert_eq!(turn.screens(&[Working]), WORKING_433);
+    }
+    // Called off, it is over, and nobody is told that it finished.
+    assert_eq!(turn.screens(&[Ready, Ready]), IDLE_433);
+    assert_eq!(turn.told(), []);
+    // One that neither shows is let go.
+    turn.hook("UserPromptSubmit", serde_json::json!({ "prompt": "次" }));
+    turn.screens(&[Working]);
+    turn.now += later;
+    assert!(!fresh(&turn));
+}
+
+/// An event that is turned away is no word on the state it found, and must not
+/// keep the screen from correcting it.
+#[test]
+fn status_433_a_refused_event_does_not_bear_the_state_out() {
+    let mut turn = Turn433::new(CliProvider::Claude);
+    turn.hook("PreToolUse", tool_433("Bash", "b1", None));
+    turn.hook("Stop", serde_json::json!({}));
+    let heard = turn.status.as_ref().unwrap().received_at;
+    turn.quiet();
+    assert_eq!(
+        turn.hook("PostToolUse", tool_433("Bash", "b1", None)),
+        IDLE_433
+    );
+    assert_eq!(turn.status.as_ref().unwrap().received_at, heard);
+    assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+
+    // A subagent's tools bear out the work of the turn they are part of.
+    let heard = turn.status.as_ref().unwrap().received_at;
+    turn.hook("PreToolUse", tool_433("Read", "r1", Some("a1")));
+    assert!(turn.status.as_ref().unwrap().received_at > heard);
+}
+
+/// Grok Build opens a conversation with `new`, asks through `Notification`, and
+/// like Codex says `compact` in the middle of a turn.
+#[test]
+fn status_433_each_cli_names_its_starts_and_questions_its_own_way() {
+    let started = |source: CliProvider, reason: &str| {
+        let payload = serde_json::json!({ "source": reason });
+        normalise_hook_event(&hook_event(source, "SessionStart", payload))
+            .map(|reading| (reading.activity, reading.new_conversation))
+    };
+    for source in [CliProvider::Claude, CliProvider::Codex, CliProvider::Grok] {
+        for new in ["startup", "clear"] {
+            let read = started(source, new);
+            assert_eq!(read, Some((AgentActivity::Idle, true)), "{source:?} {new}");
+        }
+        let resumed = started(source, "resume");
+        assert_eq!(resumed, Some((AgentActivity::Idle, false)), "{source:?}");
+        assert_eq!(started(source, "compact"), None, "{source:?}");
+    }
+    assert_eq!(
+        started(CliProvider::Grok, "new"),
+        Some((AgentActivity::Idle, true))
+    );
+
+    let mut turn = Turn433::new(CliProvider::Grok);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    for kind in ["permission_prompt", "elicitation_dialog"] {
+        turn.hook(
+            "PreToolUse",
+            serde_json::json!({ "tool_name": "run_terminal_cmd" }),
+        );
+        let notice = serde_json::json!({ "notification_type": kind });
+        assert_eq!(turn.hook("Notification", notice), ASKING_433, "{kind}");
+        assert_eq!(turn.told(), [ActivityNotice::NeedsInput], "{kind}");
+        let done = serde_json::json!({ "tool_name": "run_terminal_cmd" });
+        assert_eq!(turn.hook("PostToolUse", done), WORKING_433, "{kind}");
+    }
+}
+
+/// Tools run side by side, so the word that one of them ended can come right
+/// after a question of another's. The screen then shows a question the person
+/// has been told of.
+#[test]
+fn status_433_a_question_heard_of_and_then_seen_is_announced_once() {
+    let mut turn = Turn433::new(CliProvider::Grok);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    let asked = serde_json::json!({ "notification_type": "permission_prompt" });
+    let ended = serde_json::json!({ "tool_name": "read_file" });
+    for _ in 0..2 {
+        assert_eq!(turn.hook("Notification", asked.clone()), ASKING_433);
+        assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+        assert_eq!(turn.hook("PostToolUse", ended.clone()), WORKING_433);
+        assert_eq!(turn.screens(&[ScreenState::Asking; 2]), ASKING_433);
+        assert_eq!(turn.told(), []);
+        assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+    }
+    // One that only the screen shows is news.
+    assert_eq!(turn.screens(&[ScreenState::Asking; 2]), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+}
+
+/// The next question can come before a poll has seen that the one before was
+/// answered. The person has not been told of it.
+#[test]
+fn status_433_the_question_after_an_answered_one_is_announced() {
+    for source in [CliProvider::Codex, CliProvider::Claude] {
+        let mut turn = Turn433::new(source);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "直して" }),
+        );
+        for id in ["b1", "b2", "b3"] {
+            turn.hook("PreToolUse", tool_433("Bash", id, None));
+            let asked = turn.hook("PermissionRequest", asked_433("Bash", id, None));
+            assert_eq!(asked, ASKING_433, "{source:?} {id}");
+            assert_eq!(turn.told(), [ActivityNotice::NeedsInput], "{source:?} {id}");
+            assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+            // Yes, and it ends at once.
+            turn.hook("PostToolUse", tool_433("Bash", id, None));
+        }
+    }
+    // Claude Code speaks twice of a question of its question tool.
+    let mut turn = Turn433::new(CliProvider::Claude);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    turn.hook("PreToolUse", tool_433("AskUserQuestion", "q1", None));
+    assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+    turn.hook("PostToolUse", tool_433("Read", "r1", None));
+    turn.hook(
+        "PermissionRequest",
+        asked_433("AskUserQuestion", "q1", None),
+    );
+    assert_eq!(turn.activity(), ASKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+}
+
+/// Claude Code sends a Stop for every turn that runs to its end. Work that the
+/// screen shows and no Stop follows was called off, or was no turn: `/compact`,
+/// a command behind `!`. Codex's Stop can go to another session, so there the
+/// screen tells of the end — once, whichever of the two brings it.
+#[test]
+fn status_433_work_that_was_called_off_is_not_announced() {
+    let news = || vec![ActivityNotice::Finished];
+    for (source, by_screen, by_stop) in [
+        (CliProvider::Claude, vec![], news()),
+        (CliProvider::Codex, news(), vec![]),
+    ] {
+        let mut turn = Turn433::new(source);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "直して" }),
+        );
+        turn.hook("Stop", serde_json::json!({}));
+        turn.screens(&[ScreenState::Ready]);
+        assert_eq!(turn.told(), news(), "{source:?}");
+        turn.quiet();
+        // Over at once, it was a redraw, or nothing worth a word.
+        assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+        assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+        assert_eq!(turn.told(), [], "{source:?}");
+        assert_eq!(turn.screens(&[ScreenState::Working; 2]), WORKING_433);
+        turn.quiet();
+        assert_eq!(turn.screens(&[ScreenState::Ready; 2]), IDLE_433);
+        assert_eq!(turn.told(), by_screen, "{source:?}");
+        turn.hook("Stop", serde_json::json!({}));
+        assert_eq!(turn.told(), by_stop, "{source:?}");
+    }
+}
+
+/// The processes a hook ran under, nearest first: what each is, its number, and
+/// the terminal it is on, `-` for none.
+fn chain_433(chain: &str) -> Vec<HookAncestor> {
+    let process = |words: &str| {
+        let words: Vec<&str> = words.split(' ').collect();
+        let [name, pid, terminal] = words[..] else {
+            panic!("{words:?}");
+        };
+        let pid: u32 = pid.parse().unwrap();
+        HookAncestor {
+            pid,
+            started: u64::from(pid) * 1_000,
+            shell: is_shell_name(name),
+            terminal: terminal.parse().ok(),
+            runs_once: false,
+        }
+    };
+    let processes = chain.split(" < ").filter(|words| !words.is_empty());
+    processes.map(process).collect()
+}
+
+/// An event of the conversation `id`, fired below `chain`.
+fn fired_433(source: CliProvider, event: &str, id: &str, chain: &str) -> HookEvent {
+    let mut fired = hook_event(source, event, serde_json::json!({ "session_id": id }));
+    fired.ancestors = chain_433(chain);
+    fired
+}
+
+/// The chains recorded on 2026-12-30. The pane's first process is 100, on
+/// terminal 1: the CLI itself, or the shell the person started it from.
+const OWN_433: &str = "bash 50 - < claude 100 1 < tmux 9 -";
+const NESTED_433: &str = "bash 52 - < claude 300 - < zsh 51 - < claude 100 1 < tmux 9 -";
+const DETACHED_433: &str = "bash 52 - < claude 300 -";
+const LATER_433: &str = "bash 51 - < claude 400 1 < zsh 100 1 < tmux 9 -";
+/// Antigravity CLI gives a tool a terminal of its own.
+const IN_AGY_433: &str = "bash 51 - < claude 400 2 < agy 200 1 < zsh 100 1 < tmux 9 -";
+/// OpenCode runs one on its own terminal.
+const IN_OPENCODE_433: &str =
+    "bash 51 - < claude 400 1 < zsh 52 1 < opencode 200 1 < zsh 100 1 < tmux 9 -";
+/// A program that puts the CLI it runs on a terminal it made.
+const WRAPPED_433: &str = "bash 51 - < claude 400 2 < script 200 1 < sh 100 1 < tmux 9 -";
+/// A conversation the left arrow has moved to the server Claude Code keeps.
+const SERVED_433: &str =
+    "bash 60 - < claude 500 7 < claude 501 - < claude 502 - < claude 100 1 < tmux 9 -";
+const GROK_433: &str = "bash 70 - < sh 71 - < node 600 - < sh 72 - < grok 100 1 < tmux 9 -";
+
+fn owner_433(source: CliProvider, conversation: &str, pid: u32) -> HookOwner {
+    HookOwner {
+        source,
+        conversation: Some(conversation.to_owned()),
+        process: Some((pid, u64::from(pid) * 1_000)),
+    }
+}
+
+/// A pane hands its identity to every process in it, so what a CLI there starts
+/// for itself posts under the same session. Its Stop ended the turn on screen,
+/// and its conversation was written down as the one to reopen.
+#[test]
+fn status_433_only_the_cli_on_screen_speaks_for_its_session() {
+    use CliProvider::{Claude, Codex, Gemini, Grok, OpenCode};
+    // An unknown pane, one whose CLI a poll has seen, one whose CLI has spoken.
+    let unknown = PaneFacts {
+        pids: vec![100],
+        ..PaneFacts::default()
+    };
+    let seen = |source, pid| PaneFacts {
+        cli: Some((source, pid)),
+        ..unknown.clone()
+    };
+    let known = |source, conversation: &str, pid| PaneFacts {
+        owner: Some(owner_433(source, conversation, pid)),
+        ..unknown.clone()
+    };
+    let session = |agent: &str, conversation: Option<&str>| {
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+        session.agent = agent.to_owned();
+        session.native_session_id = conversation.map(str::to_owned);
+        session
+    };
+    let terminal = |agent: &str, conversation: Option<&str>| Session {
+        origin: Some(SessionOrigin::PlainTerminal),
+        ..session(agent, conversation)
+    };
+    let speaks = |source, conversation: &str, chain: &str, session: &Session, pane: &PaneFacts| {
+        let event = fired_433(source, "Stop", conversation, chain);
+        speaks_for_pane(&event, session, pane)
+    };
+
+    // Launched as Claude Code. `/clear` gives the same process another
+    // conversation; `claude -p` in its shell tool is another process, on no
+    // terminal, whether or not anything is known of the pane.
+    let claude = session("claude", Some("mine"));
+    for pane in [&unknown, &seen(Claude, 100), &known(Claude, "mine", 100)] {
+        assert!(speaks(Claude, "mine", OWN_433, &claude, pane), "{pane:?}");
+        assert!(speaks(Claude, "next", OWN_433, &claude, pane), "{pane:?}");
+        assert!(
+            !speaks(Claude, "inner", NESTED_433, &claude, pane),
+            "{pane:?}"
+        );
+        assert!(
+            !speaks(Claude, "inner", DETACHED_433, &claude, pane),
+            "{pane:?}"
+        );
+        // Another CLI is not what it shows, on its terminal or not.
+        assert!(!speaks(Gemini, "g", OWN_433, &claude, pane), "{pane:?}");
+    }
+    // Nor has it ever been heard of when it is the first to speak.
+    let fresh = session("claude", None);
+    assert!(!speaks(Claude, "inner", NESTED_433, &fresh, &unknown));
+    assert!(speaks(Claude, "mine", OWN_433, &fresh, &unknown));
+    // Before a poll has listed the pane's processes, the outermost terminal is
+    // the pane's.
+    let unlisted = PaneFacts::default();
+    assert!(speaks(Claude, "mine", OWN_433, &fresh, &unlisted));
+    assert!(!speaks(
+        Claude,
+        "inner",
+        IN_AGY_433,
+        &terminal("gemini", Some("g")),
+        &unlisted
+    ));
+
+    // A terminal takes whichever CLI the person starts in it, one after the
+    // other, but not the one that CLI starts.
+    let shell = terminal("terminal", None);
+    let after_claude = terminal("claude", Some("mine"));
+    assert!(speaks(Claude, "c", LATER_433, &shell, &unknown));
+    assert!(speaks(
+        Claude,
+        "c",
+        LATER_433,
+        &after_claude,
+        &known(Claude, "mine", 300)
+    ));
+    assert!(speaks(
+        Gemini,
+        "g",
+        "sh 51 1 < agy 400 1 < zsh 100 1",
+        &after_claude,
+        &unknown
+    ));
+    let agy = terminal("gemini", Some("g"));
+    for pane in [&unknown, &seen(Gemini, 200), &known(Gemini, "g", 200)] {
+        assert!(!speaks(Claude, "c", IN_AGY_433, &agy, pane), "{pane:?}");
+    }
+    let opencode = terminal("opencode", Some("o"));
+    for pane in [&seen(OpenCode, 200), &known(OpenCode, "o", 200)] {
+        assert!(
+            !speaks(Claude, "c", IN_OPENCODE_433, &opencode, pane),
+            "{pane:?}"
+        );
+    }
+    // The number of a process that has gone can be another's by now.
+    let mut gone = known(OpenCode, "o", 200);
+    gone.owner.as_mut().unwrap().process = Some((200, 1));
+    assert!(speaks(Claude, "c", IN_OPENCODE_433, &opencode, &gone));
+    // A wrapper that goes by the name of the CLI it starts is not two of them.
+    let named_alike = "bash 51 - < claude 400 1 < claude 200 1 < zsh 100 1 < tmux 9 -";
+    assert!(speaks(Claude, "c", named_alike, &shell, &seen(Claude, 200)));
+
+    // Asked there for one answer, it is a command like any other. What a session
+    // was launched as is the session's, whatever it was asked for.
+    let mut once = fired_433(Claude, "Stop", "c", LATER_433);
+    once.ancestors[1].runs_once = true;
+    for terminal in [&shell, &after_claude] {
+        assert!(
+            !speaks_for_pane(&once, terminal, &unknown),
+            "{}",
+            terminal.agent
+        );
+    }
+    assert!(speaks_for_pane(&once, &fresh, &unknown));
+    let itself = PaneFacts {
+        owner: Some(HookOwner::of(&once)),
+        ..unknown.clone()
+    };
+    assert!(speaks_for_pane(&once, &fresh, &itself));
+    assert!(!speaks_for_pane(
+        &once,
+        &claude,
+        &known(Claude, "mine", 100)
+    ));
+    // Nor is it the session's when the one launched has ended, in a pane of its
+    // own. One that stays to be talked to is.
+    let ended = known(Claude, "mine", 700);
+    assert!(!speaks_for_pane(&once, &claude, &ended));
+    assert!(speaks(Claude, "c", LATER_433, &claude, &ended));
+    // A command of the person's own that asks several, one after the other, is
+    // at work in each.
+    let in_turn = session("my-agent", Some("mine"));
+    assert!(speaks_for_pane(&once, &in_turn, &ended));
+    // One it asks beside the CLI that it keeps is not the session's.
+    let kept = hook_ancestors(std::process::id()).remove(0);
+    let mut beside = known(Claude, "mine", kept.pid);
+    beside.owner.as_mut().unwrap().process = Some((kept.pid, kept.started));
+    assert!(!speaks_for_pane(&once, &in_turn, &beside));
+
+    // A command of the person's own that puts its CLI on another terminal: the
+    // first to speak is the session's, and stays so.
+    let own_command = session("my-agent", None);
+    assert!(speaks(Claude, "c", WRAPPED_433, &own_command, &unknown));
+    let own_command = session("my-agent", Some("c"));
+    let wrapped = known(Claude, "c", 400);
+    assert!(speaks(Claude, "c", WRAPPED_433, &own_command, &unknown));
+    assert!(speaks(Claude, "next", WRAPPED_433, &own_command, &wrapped));
+    let another = WRAPPED_433.replace("claude 400 2", "claude 401 3");
+    assert!(!speaks(Claude, "other", &another, &own_command, &wrapped));
+    // The same typed into a terminal is a command running there.
+    assert!(!speaks(Claude, "c", WRAPPED_433, &shell, &unknown));
+    let running = PaneFacts {
+        front: Some(TerminalFront::Command),
+        ..unknown.clone()
+    };
+    let reopened = terminal("claude", Some("c"));
+    assert!(!speaks(Claude, "c", WRAPPED_433, &reopened, &running));
+    // A shell that was in front when the poll looked may have started it since.
+    assert!(speaks(Claude, "c", LATER_433, &reopened, &running));
+
+    // A script's session is the script, whatever it runs.
+    let script = terminal(RUN_SCRIPT_AGENT, None);
+    assert!(!speaks(Claude, "c", OWN_433, &script, &unknown));
+
+    // Grok Build fires from a helper below the process on screen.
+    let grok = session("grok", Some("g"));
+    assert!(speaks(Grok, "g", GROK_433, &grok, &unknown));
+    assert_eq!(
+        HookOwner::of(&fired_433(Grok, "Stop", "g", GROK_433)),
+        owner_433(Grok, "g", 100)
+    );
+    let within = GROK_433.replace(" < tmux 9 -", "");
+    let nested = format!(
+        "{} < zsh 73 - < grok 200 1 < tmux 9 -",
+        within.replace("100 1", "300 -")
+    );
+    assert!(!speaks(
+        Grok,
+        "inner",
+        &nested,
+        &grok,
+        &known(Grok, "g", 200)
+    ));
+
+    // Codex CLI with its server switched off fires for itself.
+    let codex = session("codex", None);
+    let own = "bash 60 - < codex 100 1 < tmux 9 -";
+    assert!(speaks(Codex, "x", own, &codex, &unknown));
+}
+
+/// What a script posts can lack the processes above it, and what a subagent
+/// posts is about its lead.
+#[test]
+fn status_433_an_event_nobody_can_place_is_taken_by_its_conversation() {
+    use CliProvider::Claude;
+    let mut claude = test_session(Uuid::new_v4(), SessionStatus::Active);
+    claude.agent = "claude".to_owned();
+    claude.native_session_id = Some("mine".to_owned());
+    let unknown = PaneFacts::default();
+    let known = PaneFacts {
+        owner: Some(owner_433(Claude, "mine", 100)),
+        ..PaneFacts::default()
+    };
+    // What the CLI waited for came from one that was there. What it did not
+    // wait for may not have.
+    let blind = |event: &str, id: &str| fired_433(Claude, event, id, "");
+    assert!(speaks_for_pane(&blind("Stop", "other"), &claude, &unknown));
+    assert!(speaks_for_pane(&blind("Stop", "other"), &claude, &known));
+    assert!(!speaks_for_pane(
+        &blind("PostToolUse", "other"),
+        &claude,
+        &known
+    ));
+    assert!(speaks_for_pane(
+        &blind("PostToolUse", "mine"),
+        &claude,
+        &known
+    ));
+    // A teammate in a pane of its own has a conversation of its own.
+    for (id, pane, speaks) in [
+        ("mine", &known, true),
+        ("mate", &known, false),
+        ("mine", &unknown, true),
+        ("mate", &unknown, false),
+    ] {
+        let mut child = fired_433(Claude, "Stop", id, OWN_433);
+        child.payload["agent_id"] = "a1".into();
+        assert_eq!(speaks_for_pane(&child, &claude, pane), speaks, "{id}");
+    }
+}
+
+/// One Codex server runs the hooks of every pane as the pane that started it.
+/// It is told from the `codex exec` an agent runs by what is above it. The one
+/// Claude Code keeps for its background sessions is above two helpers.
+#[test]
+fn status_433_a_clis_server_is_told_from_a_cli_an_agent_runs() {
+    use CliProvider::{Claude, Codex};
+    for (chain, served) in [
+        // Below the Codex that started it, and once that has gone.
+        ("bash 60 - < codex 500 - < codex 100 1 < tmux 9 -", true),
+        (
+            "bash 60 - < codex 500 - < codex 400 1 < zsh 100 1 < tmux 9 -",
+            true,
+        ),
+        ("bash 60 - < codex 500 -", true),
+        // With the server switched off.
+        ("bash 60 - < codex 100 1 < tmux 9 -", false),
+        // Run by a Codex conversation, by Claude Code, and by a `codex exec`.
+        (
+            "bash 60 - < codex 700 - < codex 500 - < codex 100 1 < tmux 9 -",
+            false,
+        ),
+        (
+            "bash 60 - < codex 700 - < zsh 61 - < claude 100 1 < tmux 9 -",
+            false,
+        ),
+        ("", false),
+    ] {
+        let fired = fired_433(Codex, "Stop", "x", chain);
+        assert_eq!(from_cli_server(&fired), served, "{chain}");
+    }
+    for (chain, served) in [
+        (SERVED_433, true),
+        ("claude 500 7 < claude 501 - < claude 502 -", true),
+        (OWN_433, false),
+        (NESTED_433, false),
+        (DETACHED_433, false),
+        (LATER_433, false),
+        (IN_AGY_433, false),
+        (WRAPPED_433, false),
+        ("", false),
+    ] {
+        let fired = fired_433(Claude, "Stop", "c", chain);
+        assert_eq!(from_cli_server(&fired), served, "{chain}");
+    }
+    // Its number is not that of one session's CLI.
+    for (source, chain) in [(Codex, "bash 60 - < codex 500 -"), (Claude, SERVED_433)] {
+        let served = fired_433(source, "Stop", "x", chain);
+        assert_eq!(HookOwner::of(&served).process, None);
+    }
+}
+
+/// What one event says of the CLI stands until another says otherwise.
+#[test]
+fn status_433_the_owner_of_a_pane_is_kept_up_to_date() {
+    use CliProvider::{Claude, Gemini};
+    let mut facts = PaneFacts {
+        front: Some(TerminalFront::Shell),
+        ..PaneFacts::default()
+    };
+    let owner = |facts: &PaneFacts| {
+        let owner = facts.owner.clone().unwrap();
+        (owner.source, owner.conversation, owner.process)
+    };
+    assert!(!facts.heard(&fired_433(Claude, "SessionStart", "a", OWN_433)));
+    assert_eq!(facts.front, None, "CLI が話しているのにシェルのままです");
+    let first = (Claude, Some("a".to_owned()), Some((100, 100_000)));
+    assert_eq!(owner(&facts), first);
+    // Neither an event that names nothing nor one nobody could follow.
+    let mut bare = fired_433(Claude, "PreToolUse", "a", "");
+    bare.payload = serde_json::json!({});
+    assert!(!facts.heard(&bare));
+    assert_eq!(owner(&facts), first);
+    assert!(!facts.heard(&fired_433(Claude, "SessionStart", "b", OWN_433)));
+    assert_eq!(owner(&facts).1.as_deref(), Some("b"));
+    // Another kind has nothing in common with the one it follows.
+    let mut other = fired_433(Gemini, "PreInvocation", "", "");
+    other.payload = serde_json::json!({});
+    assert!(facts.heard(&other));
+    assert_eq!(owner(&facts), (Gemini, None, None));
+}
+
+/// The app acts on it: an agent an agent runs changes neither the state, the
+/// conversation to reopen, nor what the person is told.
+#[test]
+fn status_433_a_nested_agent_leaves_the_session_alone() {
+    let root = temporary_directory("status-433-nested");
+    let (mut app, id, other) = app_with_two_sessions(&root);
+    app.selected_session = Some(other);
+    let name = |app: &OperonApp, id: Uuid| {
+        let session = app.store.sessions.iter().find(|session| session.id == id);
+        session.unwrap().clone()
+    };
+    let tmux_name = name(&app, id).tmux_name;
+    app.pane_facts.entry(id).or_default().pids = vec![100];
+    let post = |app: &mut OperonApp, event: &str, conversation: &str, chain: &str| {
+        let mut fired = fired_433(CliProvider::Claude, event, conversation, chain);
+        fired.session = tmux_name.clone();
+        fired.payload["prompt"] = "直して".into();
+        app.apply_hook_event(fired);
+    };
+    post(&mut app, "UserPromptSubmit", "outer", OWN_433);
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    let turns = app.session_prompt_turns.get(&id).map(Vec::len);
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        post(&mut app, event, "inner", NESTED_433);
+        assert_eq!(app.session_activity_for(id), WORKING_433, "{event}");
+        let native = name(&app, id).native_session_id;
+        assert_eq!(native.as_deref(), Some("outer"), "{event}");
+    }
+    assert_eq!(app.session_prompt_turns.get(&id).map(Vec::len), turns);
+    assert!(!app.unread_sessions.contains(&id));
+    post(&mut app, "Stop", "outer", OWN_433);
+    assert_eq!(app.session_activity_for(id), IDLE_433);
+    assert!(app.unread_sessions.contains(&id));
+
+    // The CLIs a setup script or a run script calls are its steps: the session
+    // stays what it is, with a command in front.
+    let session = app.store.sessions.iter_mut().find(|s| s.id == other);
+    let session = session.unwrap();
+    session.agent = "terminal".to_owned();
+    session.origin = Some(SessionOrigin::PlainTerminal);
+    app.setup_sessions.insert(other);
+    let step = "bash 50 - < claude 300 1 < bash 100 1 < tmux 9 -";
+    let mut fired = fired_433(CliProvider::Claude, "SessionStart", "step", step);
+    fired.session = name(&app, other).tmux_name;
+    app.apply_hook_event(fired);
+    assert_eq!(name(&app, other).agent, "terminal");
+    assert_eq!(name(&app, other).native_session_id, None);
+    assert_eq!(app.session_activity_for(other), None);
+    assert_eq!(
+        unstarted_308_kind(&app, other),
+        SessionStatusKind::RunningCommand
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The first event heard after a restart follows on from what the screen had
+/// settled, and a subagent's alone settles nothing.
+#[test]
+fn status_433_the_first_event_follows_on_from_the_screen() {
+    let root = temporary_directory("status-433-first-event");
+    let (mut app, id, other) = app_with_two_sessions(&root);
+    app.selected_session = Some(other);
+    let conversation = Some("lead".to_owned());
+    app.store.sessions[0].native_session_id = conversation;
+    let child = tool_433("Read", "r1", Some("a1"));
+    unstarted_308_hook(&mut app, id, CliProvider::Claude, "PreToolUse", child);
+    assert_eq!(app.session_activity_for(id), None);
+    // A turn seen running that ends is news; one seen at rest is not.
+    let stop = serde_json::json!({ "session_id": "lead" });
+    working_278_settle(&mut app, id, AgentActivity::Idle);
+    unstarted_308_hook(&mut app, id, CliProvider::Claude, "Stop", stop.clone());
+    assert!(!app.unread_sessions.contains(&id));
+    app.hook_status.clear();
+    working_278_settle(&mut app, id, AgentActivity::Working);
+    unstarted_308_hook(&mut app, id, CliProvider::Claude, "Stop", stop);
+    assert_eq!(app.session_activity_for(id), IDLE_433);
+    assert!(app.unread_sessions.contains(&id));
+    // A question is news whatever is known.
+    app.unread_sessions.clear();
+    app.hook_status.clear();
+    app.session_activity.clear();
+    let asked = asked_433("Bash", "b1", Some("a1"));
+    unstarted_308_hook(
+        &mut app,
+        id,
+        CliProvider::Claude,
+        "PermissionRequest",
+        asked,
+    );
+    assert_eq!(app.session_activity_for(id), ASKING_433);
+    assert!(app.unread_sessions.contains(&id));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Two panes of one session can each have a CLI: a terminal that was split, an
+/// agent that opens panes for its teammates. The row is one of them's at a time,
+/// and the end of the other's turn is not the end of its.
+#[test]
+fn status_433_a_cli_in_another_pane_waits_for_the_one_before() {
+    // This process stands in for the CLI in the first pane.
+    let above = hook_ancestors(std::process::id());
+    let (Some(cli), Some(first)) = (above.first(), above.last()) else {
+        return;
+    };
+    let mut pane = PaneFacts {
+        pids: vec![first.pid, 100],
+        owner: Some(owner_433(CliProvider::Claude, "mine", cli.pid)),
+        ..PaneFacts::default()
+    };
+    pane.owner.as_mut().unwrap().process = Some((cli.pid, cli.started));
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.agent = "claude".to_owned();
+    session.native_session_id = Some("mine".to_owned());
+    let mine = session.clone();
+    let speaks = |chain: &str, pane: &PaneFacts| {
+        let event = fired_433(CliProvider::Claude, "Stop", "other", chain);
+        speaks_for_pane(&event, &mine, pane)
+    };
+    let beside = "bash 51 - < claude 400 2 < zsh 100 2 < tmux 9 -";
+    assert!(!speaks(beside, &pane));
+    // The next one in the same pane takes its place at once.
+    let after = format!("bash 51 - < claude 400 2 < zsh {} 2 < tmux 9 -", first.pid);
+    assert!(speaks(&after, &pane));
+    // A poll that found the other one in front goes before.
+    let mut behind = pane.clone();
+    behind.cli = Some((CliProvider::Claude, 400));
+    assert!(speaks(beside, &behind));
+    // So does the end of the first, whose number another process can have.
+    let mut gone = pane.clone();
+    gone.owner.as_mut().unwrap().process = Some((cli.pid, cli.started + 1));
+    assert!(speaks(beside, &gone));
+
+    // The first may be known by the poll alone: a Codex, whose events come by
+    // way of its server, or one that has not said anything yet.
+    let server = HookOwner {
+        process: None,
+        ..owner_433(CliProvider::Codex, "x", 0)
+    };
+    session.agent = "codex".to_owned();
+    session.origin = Some(SessionOrigin::PlainTerminal);
+    for owner in [Some(server), None] {
+        let seen = PaneFacts {
+            cli: Some((CliProvider::Codex, cli.pid)),
+            owner,
+            ..pane.clone()
+        };
+        let speaks = |chain: &str, pane: &PaneFacts| {
+            let event = fired_433(CliProvider::Claude, "SessionStart", "other", chain);
+            speaks_for_pane(&event, &session, pane)
+        };
+        assert!(!speaks(beside, &seen), "{seen:?}");
+        assert!(speaks(&after, &seen), "{seen:?}");
+        // One that was asked for a single answer holds nothing.
+        let once = PaneFacts {
+            front: Some(TerminalFront::Command),
+            ..seen
+        };
+        assert!(speaks(beside, &once), "{once:?}");
+    }
+}
+
+/// The processes above `pid` as `ps` lists them, each with whether it is on a
+/// terminal, and whether they can be asked about: another account's cannot.
+fn ps_chain_433(mut pid: u32) -> (Vec<(u32, bool)>, bool) {
+    let list = |arguments: &[&str]| {
+        let output = Command::new("ps").args(arguments).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let rows = list(&["-A", "-o", "pid=,ppid=,uid=,tty="]);
+    let parents: HashMap<u32, (u32, u32, bool)> = rows
+        .lines()
+        .filter_map(|row| {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            let number = |at: usize| words.get(at)?.parse().ok();
+            let on_terminal = words.get(3).is_some_and(|tty| *tty != "??");
+            Some((number(0)?, (number(1)?, number(2)?, on_terminal)))
+        })
+        .collect();
+    let own = parents[&std::process::id()].1;
+    let (mut chain, mut readable) = (Vec::new(), true);
+    while pid > 1 {
+        let (parent, account, on_terminal) = parents[&pid];
+        chain.push((pid, on_terminal));
+        readable &= account == own;
+        pid = parent;
+    }
+    (chain, readable)
+}
+
+/// What `ps_chain_433` lists, of a chain read off the kernel.
+fn listed_433(chain: &[HookAncestor]) -> Vec<(u32, bool)> {
+    let listed = chain.iter();
+    listed
+        .map(|process| (process.pid, process.terminal.is_some()))
+        .collect()
+}
+
+/// The chain is read off the kernel, and is either whole or nothing.
+#[test]
+fn status_433_the_processes_above_a_hook_are_followed_to_the_top() {
+    let mut shell = Command::new("/bin/bash")
+        .args(["--posix", "-c", "read -r line"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Until it has become the shell, it goes by this program's name.
+    let is_up = within_381(PATIENCE_381, || {
+        hook_ancestors(shell.id())
+            .first()
+            .is_none_or(|first| first.shell)
+    });
+    let found = hook_ancestors(shell.id());
+    let (expected, readable) = ps_chain_433(shell.id());
+    shell.kill().ok();
+    shell.wait().ok();
+    assert!(is_up);
+    if !readable {
+        assert_eq!(found, Vec::new());
+        return;
+    }
+    assert_eq!(listed_433(&found), expected);
+    assert_eq!(found[1].pid, std::process::id());
+    assert!(found[0].shell && !found[1].shell, "{found:?}");
+    assert!(found[0].started >= found[1].started, "{found:?}");
+    // One that has gone breaks the chain.
+    assert_eq!(hook_ancestors(shell.id()), Vec::new());
+}
+
+/// What a script posts says whose it is, whatever the size of the tool's
+/// result: over 64 KiB, the post used to be refused and the state with it.
+#[test]
+fn status_433_a_script_posts_whose_it_is_and_large_results() {
+    let root = temporary_directory("status 433 post");
+    let data_file = root.join("store-v2.json");
+    let socket = hook_socket_path(&data_file);
+    let (_listener, events) = HookListener::bind(&socket, None).unwrap();
+    let script = root.join("claude-hook.sh");
+    fs::write(&script, hook_script(CliProvider::Claude)).unwrap();
+    let environment = HookEnvironment {
+        session: "operon-433".to_owned(),
+        launch_token: "tok".to_owned(),
+        endpoint: hook_endpoint_path(&data_file),
+        socket: socket.clone(),
+        executable: None,
+    }
+    .variables();
+    let post = |payload: String| {
+        let mut command = Command::new("/bin/bash");
+        command.arg("--posix").arg(&script).arg("PostToolUse");
+        command.envs(environment.iter().map(|(key, value)| (*key, value)));
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut running = command.spawn().unwrap();
+        let mut stdin = running.stdin.take().unwrap();
+        stdin.write_all(payload.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(running.wait().unwrap().success());
+    };
+    let payload = |bytes: usize| {
+        let result = "x".repeat(bytes);
+        format!(r#"{{"session_id":"conv-1","tool_name":"Read","tool_response":"{result}"}}"#)
+    };
+    post(payload(1024 * 1024));
+    let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(event.event, "PostToolUse");
+    let reading = normalise_hook_event(&event).unwrap();
+    assert_eq!(reading.activity, AgentActivity::Working);
+    assert_eq!(reading.session_id.as_deref(), Some("conv-1"));
+    // The script's own parent, which is this test.
+    let (expected, readable) = ps_chain_433(std::process::id());
+    let expected = if readable { expected } else { Vec::new() };
+    assert_eq!(listed_433(&event.ancestors), expected);
+    // There is still an end to what is read.
+    post(payload(HOOK_BODY_MAX_BYTES));
+    assert!(events.recv_timeout(Duration::from_millis(300)).is_err());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A terminal says 実行中 while a command runs in it and アイドル while its
+/// shell waits, and which of the two it is comes from its process list.
+#[test]
+fn status_433_the_process_in_front_of_a_terminal_is_told_apart() {
+    use TerminalFront::{Cli, Command, Shell};
+    // pid, parent, group, the group in front, state, name.
+    type Row = (u32, u32, u32, u32, &'static str, &'static str);
+    let front = |rows: &[Row], cli: Option<u32>| {
+        let listing: String = rows
+            .iter()
+            .map(|(pid, ppid, pgid, tpgid, stat, comm)| {
+                format!("{pid:>5} {ppid:>5} {pgid:>5} {tpgid:>5} {stat:<4} 0:00.05 {comm}\n")
+            })
+            .collect();
+        terminal_front(&listing, cli)
+    };
+    let shell = |in_front| (501, 9, 501, in_front, "Ss", "-zsh");
+    assert_eq!(front(&[shell(501)], None), Some(Shell));
+    assert_eq!(
+        front(&[(7, 1, 7, 7, "Ss+", "/bin/bash")], None),
+        Some(Shell)
+    );
+    let make = [
+        shell(620),
+        (620, 501, 620, 620, "S+", "make"),
+        (621, 620, 620, 620, "R+", "/usr/bin/cc"),
+    ];
+    assert_eq!(front(&make, None), Some(Command));
+    // A script is run by a shell too, which is not one waiting for a line.
+    let script = [
+        shell(620),
+        (620, 501, 620, 620, "S+", "bash"),
+        (621, 620, 620, 620, "S+", "sleep"),
+    ];
+    assert_eq!(front(&script, None), Some(Command));
+    // A job in the background leaves the shell its prompt.
+    let job = [shell(501), (620, 501, 620, 501, "R", "cargo")];
+    assert_eq!(front(&job, None), Some(Shell));
+    // Suspended with Ctrl+Z, it does as well.
+    let suspended = [shell(501), (620, 501, 620, 501, "T", "vim")];
+    assert_eq!(front(&suspended, None), Some(Shell));
+    // A CLI, whatever it runs, and whether by its name or by its process.
+    let claude = [
+        shell(620),
+        (621, 620, 620, 620, "S+", "npm exec server"),
+        (620, 501, 620, 620, "S+", "/opt/homebrew/bin/claude"),
+    ];
+    assert_eq!(front(&claude, None), Some(Cli));
+    let node = [shell(620), (620, 501, 620, 620, "S+", "node")];
+    assert_eq!(front(&node, None), Some(Command));
+    assert_eq!(front(&node, Some(620)), Some(Cli));
+    assert_eq!(front(&node, Some(999)), Some(Command));
+    // Nothing is known of a terminal whose group in front is not there.
+    assert_eq!(front(&[], None), None);
+    assert_eq!(front(&[shell(620)], None), None);
+    assert_eq!(
+        front(&[shell(620), (620, 501, 620, 620, "Z+", "make")], None),
+        None
+    );
+    // Some shells wait for a line as the others do, and are not ended for it:
+    // not every program under one of these names is known to be one.
+    for (name, ended) in [
+        ("zsh", true),
+        ("-fish", true),
+        ("pwsh", false),
+        ("-elvish", false),
+    ] {
+        let rows = [(501, 9, 501, 501, "Ss+", name)];
+        assert_eq!(front(&rows, None), Some(Shell), "{name}");
+        let listing = format!("  501     9   501   501 Ss+  0:00.05 {name}\n");
+        assert_eq!(pane_holds_only_an_idle_shell(&listing), ended, "{name}");
+    }
+}
+
+/// `claude -p` is a command that ends with its answer. A terminal is not
+/// handed over to it.
+#[test]
+fn status_433_a_cli_asked_for_one_answer_is_a_command() {
+    use CliProvider::{Claude, Codex, Gemini, Grok, OpenCode};
+    for (provider, args, once) in [
+        (Claude, "claude", false),
+        (Claude, "claude -p 直して", true),
+        (Claude, "/opt/homebrew/bin/claude --print", true),
+        (
+            Claude,
+            "claude --model haiku --output-format=json -p x",
+            true,
+        ),
+        (Claude, "claude --dangerously-skip-permissions -p x", true),
+        (Claude, "claude --resume 0f3a", false),
+        // Past the first word of a prompt, nothing is an option any more.
+        (Claude, "claude explain what mkdir -p does", false),
+        (Claude, "claude --model haiku explain mkdir -p", false),
+        (
+            Claude,
+            "claude --dangerously-skip-permissions explain -p",
+            false,
+        ),
+        (Claude, "claude -c remove -p", false),
+        (Claude, "claude -c -p x", true),
+        (Gemini, "agy -p x", true),
+        (Gemini, "agy --prompt=x", true),
+        (Gemini, "agy --conversation c1", false),
+        (Gemini, "agy -i run mkdir -p for me", false),
+        (Gemini, "agy --prompt-interactive use -p", false),
+        (Grok, "grok --single x", true),
+        (Grok, "grok --prompt-file notes.md", true),
+        (Grok, "grok --resume -m grok-5", false),
+        (Codex, "codex", false),
+        (Codex, "codex exec 直して", true),
+        (Codex, "codex -m gpt-6 e x", true),
+        (Codex, "codex app-server", true),
+        // A profile, not a prompt.
+        (Codex, "codex -p work", false),
+        (Codex, "codex resume 0199", false),
+        (Codex, "codex explain what exec does", false),
+        (Codex, "codex --yolo please exec it", false),
+        (Codex, "codex --yolo exec x", true),
+        (Codex, "codex -c model=gpt-6 exec x", true),
+        (OpenCode, "opencode", false),
+        (OpenCode, "opencode run 直して", true),
+        (OpenCode, "opencode --print-logs serve", true),
+        (OpenCode, "opencode -p run the tests", false),
+        (OpenCode, "opencode --prompt=run", false),
+        (OpenCode, "opencode web/app", false),
+    ] {
+        assert_eq!(cli_runs_once(provider, args), once, "{args}");
+    }
+}
+
+/// `app_with_two_sessions` with the first opened as a plain terminal and the
+/// second on screen.
+fn terminal_433_app(label: &str) -> (PathBuf, OperonApp, Uuid, Uuid) {
+    let root = temporary_directory(label);
+    let (mut app, id, other) = app_with_two_sessions(&root);
+    app.selected_session = Some(other);
+    let session = &mut app.store.sessions[0];
+    assert_eq!(session.id, id);
+    session.agent = "terminal".to_owned();
+    session.agent_command.clear();
+    session.origin = Some(SessionOrigin::PlainTerminal);
+    (root, app, id, other)
+}
+
+/// What a poll that began now says of a terminal.
+fn found_433(front: Option<TerminalFront>) -> PaneReading {
+    PaneReading {
+        at: Instant::now(),
+        pids: vec![100],
+        cli: (front == Some(TerminalFront::Cli)).then_some((CliProvider::Claude, 200)),
+        front,
+    }
+}
+
+fn adopted_433(provider: CliProvider) -> AdoptedCliObservation {
+    AdoptedCliObservation {
+        provider,
+        pid: Some(200),
+        started_at: None,
+        cwd: None,
+        native_session_id: None,
+        runs_once: false,
+    }
+}
+
+/// The report this change came from: a terminal in which a CLI had run once
+/// said アイドル from then on, whatever ran in it, and one in which none had
+/// said 実行中 with nothing running.
+#[test]
+fn status_433_a_terminal_follows_what_runs_in_it() {
+    use SessionStatusKind::{AtPrompt, Idle, Running, RunningCommand, Working};
+    let (root, mut app, id, _) = terminal_433_app("status-433-terminal");
+    let kind = |app: &OperonApp| unstarted_308_kind(app, id);
+    let poll = |app: &mut OperonApp, front| {
+        app.apply_pane_readings(vec![(id, found_433(front))]);
+        kind(app)
+    };
+    // Nothing has been read yet.
+    assert_eq!(kind(&app), Running);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), AtPrompt);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Command)), RunningCommand);
+    // One poll whose process list failed takes nothing back.
+    assert_eq!(poll(&mut app, None), RunningCommand);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), AtPrompt);
+    assert_eq!(AtPrompt.group(), Some(SessionStatusGroup::Free));
+    assert_eq!(RunningCommand.group(), Some(SessionStatusGroup::Busy));
+    assert_eq!(AtPrompt.label(), Idle.label());
+    assert_eq!(RunningCommand.label(), Running.label());
+    // The two say the same word as an agent does, so the line under it is what
+    // tells a shell from an agent that ended its turn.
+    let hint = |app: &OperonApp| app.status_view(&app.store.sessions[0]).hint;
+    assert_eq!(hint(&app), "コマンドは動いていません");
+    poll(&mut app, Some(TerminalFront::Command));
+    assert_eq!(hint(&app), "コマンドを実行中");
+
+    // The person starts Claude Code, asks it something, and leaves it.
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Claude));
+    poll(&mut app, Some(TerminalFront::Cli));
+    let report = |app: &mut OperonApp, event: &str| {
+        let payload = serde_json::json!({ "session_id": "c1", "prompt": "直して" });
+        unstarted_308_hook(app, id, CliProvider::Claude, event, payload);
+        kind(app)
+    };
+    assert_eq!(report(&mut app, "UserPromptSubmit"), Working);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Cli)), Working);
+    assert_eq!(report(&mut app, "Stop"), Idle);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), AtPrompt);
+    assert_eq!(app.session_activity_for(id), None, "いない CLI の状態です");
+    assert_eq!(poll(&mut app, Some(TerminalFront::Command)), RunningCommand);
+    // What reopens the conversation is still there.
+    let session = &app.store.sessions[0];
+    assert_eq!(session.agent, "claude");
+    assert_eq!(session.native_session_id.as_deref(), Some("c1"));
+
+    // Asked again at once: the poll that began before the CLI spoke saw the
+    // shell it was started from.
+    let before = found_433(Some(TerminalFront::Shell));
+    assert_eq!(report(&mut app, "UserPromptSubmit"), Working);
+    app.apply_pane_readings(vec![(id, before)]);
+    assert_eq!(kind(&app), Working);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), AtPrompt);
+
+    // And the poll that began before the session was started again saw the
+    // processes of the launch before.
+    let before = found_433(Some(TerminalFront::Shell));
+    app.mint_hook_environment(id);
+    assert_eq!(kind(&app), Running);
+    app.apply_pane_readings(vec![(id, before)]);
+    assert_eq!(kind(&app), Running);
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), AtPrompt);
+
+    // A run script's terminal is the script's for as long as it runs.
+    app.store.sessions[0].agent = RUN_SCRIPT_AGENT.to_owned();
+    assert_eq!(poll(&mut app, Some(TerminalFront::Shell)), RunningCommand);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A terminal takes one CLI after another, and what the first was doing says
+/// nothing of the second.
+#[test]
+fn status_433_the_next_cli_in_a_terminal_starts_afresh() {
+    let (root, mut app, id, _) = terminal_433_app("status-433-next-cli");
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Claude));
+    let working = serde_json::json!({ "session_id": "c1", "prompt": "直して" });
+    unstarted_308_hook(
+        &mut app,
+        id,
+        CliProvider::Claude,
+        "UserPromptSubmit",
+        working,
+    );
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    // The same one seen again is no news.
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Claude));
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Gemini));
+    assert_eq!(app.store.sessions[0].agent, "gemini");
+    assert_eq!(app.session_activity_for(id), None);
+    assert_eq!(app.pane_facts[&id].owner, None);
+    // Its hooks can come before the poll that finds it, and then stand.
+    let begun = serde_json::json!({ "conversationId": "g1", "invocationNum": 0 });
+    let codex = serde_json::json!({ "session_id": "x1", "prompt": "直して" });
+    unstarted_308_hook(&mut app, id, CliProvider::Codex, "UserPromptSubmit", codex);
+    assert_eq!(app.store.sessions[0].agent, "codex");
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    app.store.sessions[0].agent = "gemini".to_owned();
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Codex));
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    unstarted_308_hook(&mut app, id, CliProvider::Gemini, "PreInvocation", begun);
+    assert_eq!(app.store.sessions[0].agent, "gemini");
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Through tmux and `ps` themselves. The stand-in for a CLI is `grep` under
+/// its name, which waits for a line as a CLI does.
+#[test]
+fn status_433_the_poll_finds_what_a_terminal_has_in_front() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let sessions = [Session381::running("exec /bin/bash --noprofile --norc -i")];
+    let id = Uuid::new_v4();
+    let poll = |agent: &str, cli_pid: Option<u32>| {
+        let polled = PolledSession {
+            agent: agent.to_owned(),
+            from_terminal: true,
+            cli_pid,
+            ..polled_381(id, &sessions[0])
+        };
+        SessionObserver::default().observe(&[polled], &panes_381(&sessions))
+    };
+    let comes_to = |front: TerminalFront, cli: Option<CliProvider>| {
+        let mut found = poll("claude", None);
+        let came = within_381(PATIENCE_381, || {
+            found = poll("claude", None);
+            let pane = &found.panes[0].1;
+            pane.front == Some(front) && pane.cli.map(|(provider, _)| provider) == cli
+        });
+        assert!(came, "{front:?} {cli:?}: {found:?}");
+        found
+    };
+    let press = |keys: &[&str]| {
+        let mut send = tmux_381(&["send-keys", "-t", &sessions[0].0]);
+        send.args(keys);
+        let sent = run_command_with_timeout(&mut send, PATIENCE_381).unwrap();
+        assert!(sent.status.success(), "{sent:?}");
+    };
+
+    let shell = comes_to(TerminalFront::Shell, None);
+    assert_eq!(shell.panes[0].1.pids.len(), 1);
+    // A screen without the session's CLI on it says nothing of that CLI.
+    assert_eq!(shell.activities, Vec::new());
+    assert!(shell.hang_samples.is_empty());
+    press(&["/bin/sleep 600", "Enter"]);
+    let command = comes_to(TerminalFront::Command, None);
+    assert_eq!(command.activities, Vec::new());
+    press(&["C-c"]);
+    comes_to(TerminalFront::Shell, None);
+
+    press(&["(exec -a claude /usr/bin/grep x)", "Enter"]);
+    let found = comes_to(TerminalFront::Cli, Some(CliProvider::Claude));
+    let pid = found.panes[0].1.cli.map(|(_, pid)| pid);
+    let asked_once = |pid: Option<u32>| hook_chain(CliProvider::Claude, pid.unwrap())[0].runs_once;
+    assert!(!asked_once(pid));
+    assert_eq!(found.clis.len(), 1);
+    assert_eq!(found.clis[0].1.pid, pid);
+    assert_eq!(found.activities.len(), 1);
+    assert_eq!(found.hang_samples.len(), 1);
+    // Nor does one with another CLI on it.
+    let other = poll("gemini", None);
+    assert_eq!(other.clis.len(), 1);
+    assert_eq!(other.activities, Vec::new());
+    press(&["C-c"]);
+    comes_to(TerminalFront::Shell, None);
+
+    // Asked for one answer, it is a command, unless its hooks have spoken.
+    press(&["(exec -a claude /usr/bin/grep -p x)", "Enter"]);
+    let once = comes_to(TerminalFront::Command, Some(CliProvider::Claude));
+    assert_eq!(once.clis.len(), 0);
+    assert_eq!(once.activities, Vec::new());
+    let pid = once.panes[0].1.cli.map(|(_, pid)| pid);
+    // What its hooks are taken for, too, the second time as the first.
+    assert!(asked_once(pid) && asked_once(pid));
+    let known = poll("claude", pid);
+    assert_eq!(known.panes[0].1.front, Some(TerminalFront::Cli));
+    assert_eq!(known.clis.len(), 1);
+    assert_eq!(known.activities.len(), 1);
+}
+
+/// Every pane of a session is on the one listing, with what tells whether any
+/// of them has changed.
+#[test]
+fn status_433_a_listing_covers_every_pane_of_a_session() {
+    let listing = "1\t0\t\t/dev/ttys001\t100\t%1:1:80x24:0:0,0:0\t11\t/tmp\tterminal\n\
+                   1\t1\t0\t/dev/ttys002\t100\t%2:0:80x24:0:0,0:0\t12\t/tmp\tterminal\n\
+                   0\t0\t\t/dev/ttys003\t107\t%3:1:80x24:0:0,0:0\t13\t/tmp\tterminal\n";
+    let panes = tmux_panes_result(true, listing, "");
+    let live: Vec<_> = panes
+        .live("terminal")
+        .iter()
+        .map(|pane| (pane.id.as_str(), pane.pid, pane.device.as_str()))
+        .collect();
+    // The device of one that has ended can be another session's by now.
+    assert_eq!(live, [("%1", 11, "ttys001"), ("%3", 13, "ttys003")]);
+    assert_eq!(panes.mark("terminal").last_output, Some(107));
+    let moved = listing.replace("%3:1:80x24:0:0,0", "%3:1:80x24:0:4,0");
+    let moved = tmux_panes_result(true, &moved, "");
+    assert_ne!(moved.mark("terminal"), panes.mark("terminal"));
+    assert!(panes.live("another").is_empty());
+}
+
+/// A terminal can be split, and have another window. The screen read is that of
+/// the pane with the CLI in it, not of the one the person is looking at, nor of
+/// one with a CLI that was asked for a single answer.
+#[test]
+fn status_433_the_poll_reads_the_pane_the_cli_is_in() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("status-433-panes");
+    let screen = root.join("screen.txt");
+    let working = claude_433("✢ Percolating… (9s · ↓ 86 tokens)", "次の依頼", "");
+    fs::write(&screen, working).unwrap();
+    let show = format!("cat '{}'; exec -a claude /usr/bin/grep x", screen.display());
+    let shell = "exec /bin/bash --noprofile --norc -i";
+    let once = "exec -a claude /usr/bin/grep -p x";
+    // A tmux server ends with its last session, and a session asked for while it
+    // does is refused: this one keeps it between two rounds.
+    let _server = Session381::running("exec cat");
+    for (first, beside) in [
+        (shell, "split-window"),
+        (shell, "new-window"),
+        (once, "split-window"),
+    ] {
+        let sessions = [Session381::running(first)];
+        let mut open = tmux_381(&[beside, "-d", "-t", &format!("{}:", sessions[0].0)]);
+        open.args(["/bin/bash", "--posix", "-c", &show]);
+        let opened = run_command_with_timeout(&mut open, PATIENCE_381).unwrap();
+        assert!(opened.status.success(), "{opened:?}");
+        let id = Uuid::new_v4();
+        for from_terminal in [true, false] {
+            let mut found = SessionReadings::default();
+            let came = within_381(PATIENCE_381, || {
+                let polled = PolledSession {
+                    from_terminal,
+                    ..polled_381(id, &sessions[0])
+                };
+                found = SessionObserver::default().observe(&[polled], &panes_381(&sessions));
+                found.activities == [(id, ScreenState::Working)]
+            });
+            assert!(came, "{first} {beside}: {found:?}");
+            let pane = &found.panes[0].1;
+            assert_eq!(pane.pids.len(), 2);
+            let front = from_terminal.then_some(TerminalFront::Cli);
+            assert_eq!(pane.front, front, "{first} {beside}");
+        }
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// What a poll found reaches the row by way of the queue its results wait in.
+#[test]
+fn status_433_what_a_poll_found_is_on_the_row() {
+    use SessionStatusKind::{AtPrompt, RunningCommand, Working};
+    let (root, mut app, id, _) = terminal_433_app("status-433-poll-result");
+    let mut poll = |front, clis, activities| {
+        let sent = app.background_sender.send(BackgroundResult::SessionPoll {
+            readings: SessionReadings {
+                panes: vec![(id, found_433(Some(front)))],
+                clis,
+                activities,
+                ..SessionReadings::default()
+            },
+            output: Vec::new(),
+            laid_out: Vec::new(),
+        });
+        assert!(sent.is_ok());
+        app.process_background_results();
+        unstarted_308_kind(&app, id)
+    };
+    assert_eq!(poll(TerminalFront::Shell, vec![], vec![]), AtPrompt);
+    assert_eq!(poll(TerminalFront::Command, vec![], vec![]), RunningCommand);
+    for _ in 0..ACTIVITY_CONFIRMATIONS {
+        let clis = vec![(id, adopted_433(CliProvider::Claude))];
+        poll(TerminalFront::Cli, clis, vec![(id, ScreenState::Working)]);
+    }
+    let clis = vec![(id, adopted_433(CliProvider::Claude))];
+    let working = vec![(id, ScreenState::Working)];
+    assert_eq!(poll(TerminalFront::Cli, clis, working), Working);
+    assert_eq!(poll(TerminalFront::Shell, vec![], vec![]), AtPrompt);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The other half of the report, in the app: whatever is typed or queued while
+/// Antigravity CLI works, the row goes on saying 作業中, with its hooks and
+/// without them.
+#[test]
+fn status_433_typing_while_it_works_does_not_move_the_row() {
+    let (root, mut app, id, _) = terminal_433_app("status-433-typing");
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Gemini));
+    let spinner = "⠹ Working...\n";
+    let screens = [
+        agy_433(spinner, "", "esc to cancel"),
+        agy_433(spinner, "もう一つ", ""),
+        agy_433(spinner, "もう一つ直してほしい", ""),
+        agy_433(spinner, "", "Press up to edit queued messages"),
+        agy_433(spinner, "", "esc to cancel"),
+    ];
+    // Forty minutes of it, a poll every two seconds: past the half hour after
+    // which the hooks no longer speak for a turn that nothing shows.
+    let watch = |app: &mut OperonApp| {
+        for poll in 0..1_200 {
+            if let Some(status) = app.hook_status.get_mut(&id) {
+                status.received_at -= SESSION_POLL_INTERVAL;
+            }
+            let screen = &screens[poll / 7 % screens.len()];
+            let told =
+                app.session_activity_notifications(vec![(id, read_screen_state("gemini", screen))]);
+            assert_eq!(told, Vec::new(), "{poll}");
+            if poll > 0 {
+                let kind = unstarted_308_kind(app, id);
+                assert_eq!(kind, SessionStatusKind::Working, "{poll}: {screen}");
+            }
+        }
+    };
+    watch(&mut app);
+    let begun = serde_json::json!({ "conversationId": "g1", "invocationNum": 0 });
+    unstarted_308_hook(&mut app, id, CliProvider::Gemini, "PreInvocation", begun);
+    assert!(app.hook_status.contains_key(&id));
+    watch(&mut app);
+    assert!(app.hook_status.contains_key(&id));
+    // The turn ends it, and says so once.
+    app.unread_sessions.clear();
+    let ended = serde_json::json!({ "conversationId": "g1", "fullyIdle": true });
+    unstarted_308_hook(&mut app, id, CliProvider::Gemini, "Stop", ended);
+    assert!(app.unread_sessions.contains(&id));
+    let ready = read_screen_state("gemini", &agy_433("", "", "? for shortcuts"));
+    for _ in 0..5 {
+        assert_eq!(
+            app.session_activity_notifications(vec![(id, ready)]),
+            Vec::new()
+        );
+    }
+    assert_eq!(unstarted_308_kind(&app, id), SessionStatusKind::Idle);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A line sent to a terminal with no agent in it is run by its shell, and one
+/// sent to an agent that is asking something answers it.
+#[test]
+fn status_433_only_an_agent_at_rest_is_written_to() {
+    let (root, mut app, first, second, at) = idle_392_app("status-433-send");
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 24;
+    let session = |app: &OperonApp, id| {
+        let found = app.store.sessions.iter().find(|session| session.id == id);
+        found.unwrap().clone()
+    };
+    assert_eq!(app.broadcast_targets(), [first, second]);
+    assert_eq!(app.agent_send_refusal(first), None);
+    working_278_settle(&mut app, first, AgentActivity::Working);
+    let busy = app.agent_send_refusal(first);
+    working_278_settle(&mut app, first, AgentActivity::AwaitingInput);
+    let asking = app.agent_send_refusal(first);
+    assert!(busy.is_some() && asking.is_some() && busy != asking);
+    assert!(app.has_an_agent(&session(&app, first)));
+
+    // Its CLI has gone, and the shell is back.
+    app.store.sessions[0].origin = Some(SessionOrigin::PlainTerminal);
+    app.session_last_output.insert(first, at - 25 * 60 * 60);
+    let poll = |app: &mut OperonApp, front| {
+        app.apply_pane_readings(vec![(first, found_433(Some(front)))]);
+    };
+    poll(&mut app, TerminalFront::Shell);
+    assert_eq!(unstarted_308_kind(&app, first), SessionStatusKind::AtPrompt);
+    assert!(!app.has_an_agent(&session(&app, first)));
+    assert_eq!(app.broadcast_targets(), [second]);
+    assert!(!session_mark_speaks(
+        "terminal",
+        SessionStatusKind::AtPrompt
+    ));
+    assert!(session_mark_speaks(
+        "terminal",
+        SessionStatusKind::RunningCommand
+    ));
+    // It is ended the way a shell is: by name, once it holds nothing else.
+    let name = session(&app, first).tmux_name;
+    let (agents, shells) = app.auto_idle_stop_candidates(at);
+    assert_eq!(agents, [second]);
+    assert_eq!(shells, [(first, name)]);
+    // A command in it is not ended, however quiet it is.
+    poll(&mut app, TerminalFront::Command);
+    assert!(!app.has_an_agent(&session(&app, first)));
+    assert_eq!(app.broadcast_targets(), [second]);
+    assert_eq!(app.auto_idle_stop_candidates(at), (vec![second], vec![]));
+
+    // `agents send` reads the screen first. With the composer covered, the
+    // text would land in what covers it.
+    let (snapshot, [me, peer, ..]) = agents_309_world();
+    let mut host = Agents309Host::new(Some(snapshot));
+    host.screen = Ok(format!(
+        "❯ 直して\n\n⏺ 直しました。\n{RULE_433}\n  Showing detailed transcript · ctrl+o to toggle"
+    ));
+    let words = ["send", &peer.to_string()[..8], "次"];
+    let refused = agents_309_run(&mut host, &agents_309_caller(me), &words);
+    assert_eq!(refused.code, AGENTS_EXIT_BUSY, "{}", refused.stderr);
+    assert!(refused.stderr.contains("peer"), "{}", refused.stderr);
+    // Under the list of background sessions it would start another one.
+    let list = claude_433(
+        "  1 awaiting input",
+        "describe a task for a new session",
+        "",
+    );
+    host.screen = Ok(list.replace(
+        "⏵⏵ bypass permissions on (shift+tab to cycle)",
+        "enter to return · ? for shortcuts",
+    ));
+    let refused = agents_309_run(&mut host, &agents_309_caller(me), &words);
+    assert_eq!(refused.code, AGENTS_EXIT_BUSY, "{}", refused.stderr);
+    assert!(host.sent.is_empty());
+    host.screen = Ok(claude_433("⏺ 直しました。", "", "? for shortcuts"));
+    let sent = agents_309_run(&mut host, &agents_309_caller(me), &words);
+    assert_eq!(sent.code, 0, "{}", sent.stderr);
+    assert_eq!(host.sent.len(), 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// No event says that an interrupted request is over, nor the last one of a
+/// session that has ended. Both said ● 実行中 until the next request.
+#[test]
+fn status_433_a_request_nobody_works_on_is_not_shown_running() {
+    let root = temporary_directory("status-433-timeline");
+    let (mut app, id, _) = app_with_two_sessions(&root);
+    let palette = app.store.theme.palette();
+    let turn = |turn, completed| PromptTurn {
+        turn,
+        prompt: format!("依頼 {turn}"),
+        timestamp: Instant::now(),
+        line: turn,
+        completed,
+    };
+    // The first was sent back by a later one before it ended.
+    app.session_prompt_turns
+        .insert(id, vec![turn(1, false), turn(2, false)]);
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    // How many say they run, and how many that they are over.
+    let marks = |app: &mut OperonApp| {
+        let size = egui::vec2(500.0, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_prompt_timeline(ui, palette, id));
+        });
+        let count = |mark: &str| drawn_text_rects(&output, |text| text == mark).len();
+        (count("● 実行中"), count("✓ 完了"))
+    };
+    // Until anything is known of the agent, the record is all there is.
+    assert_eq!(marks(&mut app), (1, 1));
+    working_278_settle(&mut app, id, AgentActivity::Working);
+    assert_eq!(marks(&mut app), (1, 1));
+    working_278_settle(&mut app, id, AgentActivity::AwaitingInput);
+    assert_eq!(marks(&mut app), (1, 1));
+    assert!(app.session_attention_line(id).is_some());
+    // Esc: the screen settles on idle, and no event comes.
+    working_278_settle(&mut app, id, AgentActivity::Idle);
+    assert_eq!(marks(&mut app), (0, 2));
+    assert_eq!(app.session_attention_line(id), None);
+    // Sent back by a Stop hook, a request that had ended runs again.
+    app.session_prompt_turns
+        .insert(id, vec![turn(1, true), turn(2, true)]);
+    working_278_settle(&mut app, id, AgentActivity::Working);
+    assert_eq!(marks(&mut app), (1, 1));
+    // Nothing runs in a session that has ended, nor waits.
+    working_278_settle(&mut app, id, AgentActivity::AwaitingInput);
+    app.store.sessions[0].status = SessionStatus::Exited;
+    assert_eq!(marks(&mut app), (0, 2));
+    assert_eq!(app.session_attention_line(id), None);
+    // Nor in one whose agent has left its terminal, which forgets how far it
+    // had come.
+    app.store.sessions[0].status = SessionStatus::Active;
+    app.session_prompt_turns
+        .insert(id, vec![turn(1, true), turn(2, false)]);
+    app.apply_pane_readings(vec![(id, found_433(Some(TerminalFront::Shell)))]);
+    assert_eq!(app.session_activity_for(id), None);
+    assert_eq!(marks(&mut app), (0, 2));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Sessions with Codex CLI on screen, one in each folder named, whose hooks are
+/// all run by one server: as the first of them, on the launch before this one.
+struct Codex433 {
+    source: CliProvider,
+    root: PathBuf,
+    app: OperonApp,
+    ids: Vec<Uuid>,
+}
+
+impl Codex433 {
+    fn new(label: &str, folders: &[&str]) -> Self {
+        Self::of(CliProvider::Codex, label, folders)
+    }
+
+    fn of(source: CliProvider, label: &str, folders: &[&str]) -> Self {
+        let root = temporary_directory(label);
+        let (mut app, ..) = app_with_two_sessions(&root);
+        app.store.projects[0].path = root.join("elsewhere");
+        let made = app.store.sessions[0].clone();
+        app.store.sessions.clear();
+        let mut ids = Vec::new();
+        for folder in folders {
+            let id = Uuid::new_v4();
+            let folder = root.join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            app.store.sessions.push(Session {
+                id,
+                agent: source.agent().to_owned(),
+                agent_command: source.agent().to_owned(),
+                tmux_name: managed_tmux_name(id),
+                worktree_path: Some(folder),
+                ..made.clone()
+            });
+            app.hook_launch_tokens.insert(id, format!("launch {id}"));
+            ids.push(id);
+        }
+        Self {
+            source,
+            root,
+            app,
+            ids,
+        }
+    }
+
+    /// What the server posts of `conversation`, which is in `folder`.
+    fn fired(&self, event: &str, conversation: &str, folder: &str) -> HookEvent {
+        let served = match self.source {
+            CliProvider::Claude => SERVED_433,
+            _ => "bash 60 - < codex 500 - < codex 100 1 < tmux 9 -",
+        };
+        let mut fired = fired_433(self.source, event, conversation, served);
+        fired.session = managed_tmux_name(self.ids[0]);
+        fired.payload["cwd"] = self.root.join(folder).to_str().into();
+        fired.payload["prompt"] = "直して".into();
+        fired.payload["source"] = "startup".into();
+        fired
+    }
+
+    fn post(&mut self, event: &str, conversation: &str, folder: &str) {
+        let fired = self.fired(event, conversation, folder);
+        self.app.apply_hook_event(fired);
+    }
+
+    /// One poll, with the screen of each session.
+    fn poll(&mut self, screens: &[ScreenState]) {
+        let ids = self.ids.iter().copied();
+        let read = ids.zip(screens.iter().copied()).collect();
+        self.app.apply_session_activities(read);
+    }
+
+    fn states(&self) -> Vec<Option<AgentActivity>> {
+        let ids = self.ids.iter();
+        ids.map(|id| self.app.session_activity_for(*id)).collect()
+    }
+
+    /// The conversation each session would be reopened with.
+    fn shown(&self) -> Vec<Option<&str>> {
+        let sessions = self.app.store.sessions.iter();
+        sessions
+            .map(|session| session.native_session_id.as_deref())
+            .collect()
+    }
+
+    /// Which sessions have news the person has not seen, since last asked.
+    fn news(&mut self) -> Vec<bool> {
+        let unread = std::mem::take(&mut self.app.unread_sessions);
+        self.ids.iter().map(|id| unread.contains(id)).collect()
+    }
+
+    fn close(self) {
+        fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+/// Codex CLI runs the hooks of every pane from one server, which carries the
+/// identity of the pane that started it. That session took the state, the
+/// notifications and the conversations of all the others.
+#[test]
+fn status_433_a_codex_turn_goes_to_the_session_that_shows_it() {
+    use ScreenState::{Asking, Ready, Working};
+    // The only one in its folder is the one that is meant.
+    let mut codex = Codex433::new("status-433-codex-folders", &["a", "b"]);
+    codex.post("SessionStart", "x", "b");
+    assert_eq!(codex.shown(), [None, Some("x")]);
+    codex.post("UserPromptSubmit", "x", "b");
+    assert_eq!(codex.states(), [None, WORKING_433]);
+    codex.post("Stop", "x", "b");
+    assert_eq!(codex.states(), [None, IDLE_433]);
+    assert_eq!(codex.news(), [false, true]);
+    // And stays so on another conversation, once its screen is at work on it.
+    codex.post("UserPromptSubmit", "y", "b");
+    assert_eq!(codex.shown(), [None, Some("x")]);
+    codex.poll(&[Ready, Working]);
+    codex.poll(&[Ready, Working]);
+    assert_eq!(codex.shown(), [None, Some("y")]);
+    assert_eq!(codex.states(), [IDLE_433, WORKING_433]);
+    codex.close();
+
+    // Of two in one folder, the one whose screen goes to work.
+    let mut codex = Codex433::new("status-433-codex-one-folder", &["a", "a"]);
+    codex.poll(&[Ready, Ready]);
+    codex.post("SessionStart", "x", "a");
+    codex.post("UserPromptSubmit", "x", "a");
+    codex.poll(&[Ready, Working]);
+    assert_eq!(codex.shown(), [None, None]);
+    codex.poll(&[Ready, Working]);
+    assert_eq!(codex.shown(), [None, Some("x")]);
+    assert_eq!(codex.states(), [IDLE_433, WORKING_433]);
+    // From then on every event of the conversation is its own at once.
+    codex.post("Stop", "x", "a");
+    assert_eq!(codex.states(), [IDLE_433, IDLE_433]);
+    assert_eq!(codex.news(), [false, true]);
+    codex.post("UserPromptSubmit", "x", "a");
+    assert_eq!(codex.states(), [IDLE_433, WORKING_433]);
+    // The other's turn is not taken for its, nor its for the other's.
+    codex.post("UserPromptSubmit", "z", "a");
+    for _ in 0..ACTIVITY_CONFIRMATIONS {
+        codex.poll(&[Working, Working]);
+    }
+    assert_eq!(codex.shown(), [Some("z"), Some("x")]);
+    codex.post("Stop", "z", "a");
+    assert_eq!(codex.states(), [IDLE_433, WORKING_433]);
+    assert_eq!(codex.news(), [true, false]);
+
+    // One that stopped at a question before it was known is waiting for it.
+    codex.post("Stop", "x", "a");
+    codex.news();
+    codex.post("UserPromptSubmit", "w", "a");
+    let mut asked = codex.fired("PermissionRequest", "w", "a");
+    asked.payload["tool_name"] = "Bash".into();
+    codex.app.apply_hook_event(asked);
+    codex.poll(&[Asking, Ready]);
+    codex.poll(&[Asking, Ready]);
+    assert_eq!(codex.states(), [ASKING_433, IDLE_433]);
+    assert_eq!(codex.shown(), [Some("w"), Some("x")]);
+    assert_eq!(codex.news(), [true, false]);
+    codex.close();
+}
+
+/// The left arrow in an empty composer moves Claude Code's conversation to a
+/// server, under an ID of its own, and its hooks from then on carry the identity
+/// of the pane that started the server. Every task started from the list it opens
+/// is there too, on no screen.
+#[test]
+fn status_433_a_claude_conversation_in_the_background_stays_with_its_pane() {
+    use ScreenState::{Hidden, Ready, Working};
+    let label = "status-433-claude-server";
+    let mut claude = Codex433::of(CliProvider::Claude, label, &["a", "a"]);
+    let second = claude.ids[1];
+    let own = |claude: &mut Codex433, event: &str| {
+        let mut fired = claude.fired(event, "x", "a");
+        fired.ancestors = chain_433("bash 50 - < claude 200 2 < tmux 9 -");
+        fired.session = managed_tmux_name(second);
+        fired.launch_token = claude.app.hook_launch_tokens[&second].clone();
+        claude.app.apply_hook_event(fired);
+    };
+    claude.poll(&[Ready, Ready]);
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        own(&mut claude, event);
+    }
+    assert_eq!(claude.shown(), [None, Some("x")]);
+    assert_eq!(claude.news(), [false, true]);
+    // It is moved, comes back to its pane, and goes on there.
+    claude.post("SessionStart", "x2", "a");
+    claude.poll(&[Ready, Ready]);
+    assert_eq!(claude.shown(), [None, Some("x")]);
+    claude.post("UserPromptSubmit", "x2", "a");
+    for _ in 0..ACTIVITY_CONFIRMATIONS {
+        claude.poll(&[Ready, Working]);
+    }
+    assert_eq!(claude.shown(), [None, Some("x2")]);
+    assert_eq!(claude.states(), [IDLE_433, WORKING_433]);
+    claude.post("Stop", "x2", "a");
+    assert_eq!(claude.states(), [IDLE_433, IDLE_433]);
+    assert_eq!(claude.news(), [false, true]);
+    // The CLI on its screen is still the one that was there.
+    let owner = claude.app.pane_facts[&second].owner.clone();
+    assert_eq!(owner.and_then(|owner| owner.process), Some((200, 200_000)));
+    // A task from the list is nobody's.
+    claude.post("UserPromptSubmit", "task", "a");
+    claude.post("PreToolUse", "task", "a");
+    for _ in 0..3 {
+        claude.poll(&[Ready, Hidden]);
+    }
+    claude.post("Stop", "task", "a");
+    assert_eq!(claude.states(), [IDLE_433, IDLE_433]);
+    assert_eq!(claude.news(), [false, false]);
+    assert_eq!(claude.shown(), [None, Some("x2")]);
+    claude.close();
+}
+
+/// A session in a worktree is not in its project's folder, and does not stand
+/// in the way of the one that is.
+#[test]
+fn status_433_a_session_in_a_worktree_is_not_in_the_project_folder() {
+    let mut codex = Codex433::new("status-433-codex-worktree", &["main", "worktree"]);
+    codex.app.store.projects[0].path = codex.root.join("main");
+    codex.app.store.sessions[0].worktree_path = None;
+    codex.post("UserPromptSubmit", "x", "main");
+    assert_eq!(codex.states(), [WORKING_433, None]);
+    codex.post("UserPromptSubmit", "y", "worktree");
+    assert_eq!(codex.states(), [WORKING_433, WORKING_433]);
+    assert_eq!(codex.shown(), [Some("x"), Some("y")]);
+    codex.close();
+}
+
+/// Where nothing tells whose a conversation is, it is nobody's, and each
+/// session goes by its own screen.
+#[test]
+fn status_433_a_codex_turn_nobody_can_be_told_to_show_is_let_go() {
+    use ScreenState::{Ready, Working};
+    let mut codex = Codex433::new("status-433-codex-stray", &["a", "a"]);
+    let forgotten = Duration::from_secs(STRAY_TURN_SECONDS);
+    // Two that begin together.
+    codex.poll(&[Ready, Ready]);
+    codex.post("UserPromptSubmit", "x", "a");
+    codex.post("UserPromptSubmit", "y", "a");
+    for screens in [[Ready, Working], [Ready, Working], [Working, Working]] {
+        codex.poll(&screens);
+    }
+    codex.poll(&[Working, Working]);
+    assert_eq!(codex.shown(), [None, None]);
+    assert_eq!(codex.states(), [WORKING_433, WORKING_433]);
+    assert_eq!(codex.app.stray_turns.len(), 2);
+    let later = Instant::now() + forgotten;
+    codex.app.settle_stray_turns(&[], later);
+    assert!(codex.app.stray_turns.is_empty());
+    // One that is over before the screen has shown it twice.
+    codex.poll(&[Ready, Ready]);
+    codex.poll(&[Ready, Ready]);
+    codex.post("UserPromptSubmit", "x", "a");
+    codex.poll(&[Ready, Working]);
+    codex.post("Stop", "x", "a");
+    codex.poll(&[Ready, Working]);
+    codex.poll(&[Ready, Working]);
+    assert_eq!(codex.shown(), [None, None]);
+    // What is heard of it keeps it waiting, a subagent of it does not.
+    codex.post("UserPromptSubmit", "x", "a");
+    let begun = codex.app.stray_turns["x"].heard_at;
+    let mut child = codex.fired("PreToolUse", "x", "a");
+    child.payload["agent_id"] = "a1".into();
+    codex.app.apply_hook_event(child);
+    assert_eq!(codex.app.stray_turns["x"].heard_at, begun);
+    codex.post("PreToolUse", "x", "a");
+    assert!(codex.app.stray_turns["x"].heard_at > begun);
+    codex.close();
+
+    // One that was at work before the turn began does not show it.
+    let mut codex = Codex433::new("status-433-codex-busy", &["a", "a"]);
+    codex.poll(&[Working, Ready]);
+    codex.poll(&[Working, Ready]);
+    codex.post("UserPromptSubmit", "x", "a");
+    codex.poll(&[Working, Working]);
+    codex.poll(&[Working, Working]);
+    assert_eq!(codex.shown(), [None, Some("x")]);
+    codex.close();
+
+    // The version before this one wrote every conversation down for the session
+    // that had started the server.
+    let mut codex = Codex433::new("status-433-codex-written", &["a", "a"]);
+    codex.app.store.sessions[0].native_session_id = Some("x".to_owned());
+    codex.poll(&[Ready, Ready]);
+    codex.poll(&[Ready, Ready]);
+    codex.post("UserPromptSubmit", "x", "a");
+    assert_eq!(codex.states(), [IDLE_433, IDLE_433]);
+    codex.poll(&[Ready, Working]);
+    codex.poll(&[Ready, Working]);
+    codex.post("Stop", "x", "a");
+    assert_eq!(codex.states(), [IDLE_433, IDLE_433]);
+    assert_eq!(codex.news(), [false, true]);
+    assert_eq!(codex.shown()[1], Some("x"));
+
+    // Whoever else is in the folder: a session of another CLI, one that Codex
+    // has left, one that has ended.
+    codex.app.store.sessions[1].agent = "claude".to_owned();
+    codex.post("UserPromptSubmit", "x", "a");
+    assert_eq!(codex.states()[0], WORKING_433);
+    codex.post("Stop", "x", "a");
+    codex.app.store.sessions[1].agent = "codex".to_owned();
+    let first = codex.ids[0];
+    codex.app.store.sessions[1].native_session_id = None;
+    codex.app.pane_facts.entry(first).or_default().front = Some(TerminalFront::Shell);
+    codex.post("UserPromptSubmit", "v", "a");
+    assert_eq!(codex.shown()[1], Some("v"));
+
+    // An agent's own `codex exec` is nobody's turn, though it carries the
+    // identity of the session it runs in.
+    let before = (codex.states(), codex.app.stray_turns.len());
+    let mut nested = codex.fired("UserPromptSubmit", "inner", "a");
+    nested.ancestors = chain_433("bash 60 - < codex 700 - < codex 500 - < codex 100 1 < tmux 9 -");
+    nested.launch_token = codex.app.hook_launch_tokens[&first].clone();
+    codex.app.pane_facts.entry(first).or_default().front = None;
+    codex.app.apply_hook_event(nested);
+    assert_eq!((codex.states(), codex.app.stray_turns.len()), before);
+    codex.close();
+}
+
+/// A draft longer than the composer scrolls its first row, prompt and all, out
+/// of sight. The row that says a turn runs went unread with it.
+#[test]
+fn status_433_a_long_draft_does_not_hide_the_turn() {
+    let claude = |turn: &str| {
+        format!(
+            "❯ 直して\n\n  ⎿  $ sleep 24 (5s)\n\n{turn}\n\n─── ↑ 3 more ─────────────────────\n  の続きの行\n  \
+             その次の行\n  最後の行\n{RULE_433}\n  my status line\n"
+        )
+    };
+    reads_433(
+        "claude",
+        &[
+            (
+                "a turn that runs",
+                claude("✳ Befuddling… (10s · ↓ 82 tokens)"),
+                ScreenState::Working,
+            ),
+            (
+                "a finished turn",
+                claude("✻ Cogitated for 33s · done 3:50"),
+                ScreenState::Ready,
+            ),
+            (
+                "a finished turn that listed something under a rule",
+                claude_433("⏺ ───── ↑ 3 more\n  1. Yes\n\n✻ Brewed for 2s", "", ""),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+    let draft = "↑ 1 more lines\n  その次の行\n  最後の行";
+    reads_433(
+        "gemini",
+        &[
+            (
+                "a turn that runs",
+                agy_433("⣷ Running command... 12s", draft, ""),
+                ScreenState::Working,
+            ),
+            (
+                "a finished turn",
+                agy_433("", draft, ""),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+    let draft = "その次の行                                   ↑\n  最後の行";
+    reads_433(
+        "codex",
+        &[
+            (
+                "a turn that runs",
+                codex_433(
+                    "• Working (7s • esc to interrupt)",
+                    draft,
+                    "tab to queue message",
+                ),
+                ScreenState::Working,
+            ),
+            (
+                "a finished turn",
+                codex_433("• PONG\n\n  Worked for 7s • 03:45", draft, ""),
+                ScreenState::Ready,
+            ),
+        ],
+    );
+}
+
+/// Agents and workflows go on after the turn that started them, with nothing
+/// over the composer to say so. The list under it does.
+#[test]
+fn status_433_agents_left_at_work_are_read_under_the_composer() {
+    let list = |draft: &str, rows: &str| {
+        let over = "⏺ LAUNCHED\n\n✻ Waiting for 1 background agent to finish";
+        claude_433(over, draft, "") + rows + "\n"
+    };
+    let main = "  ⏺ main\n";
+    let agent = "general-purpose  Run the tests";
+    let running = format!("{main}  ◯ {agent}            10s · ↓ 28.7k tokens");
+    for draft in ["", "次の依頼"] {
+        reads_433(
+            "claude",
+            &[
+                ("an agent", list(draft, &running), ScreenState::Working),
+                (
+                    "one that has run for over a minute, in a narrow pane",
+                    list(draft, &format!("{main}  ◯ {agent}     1m 3s · ↓ 28.7k to")),
+                    ScreenState::Working,
+                ),
+                (
+                    "a workflow that has just begun",
+                    list(draft, "  ◯ review  ▱▱▱▱▱▱▱▱▱▱  0s"),
+                    ScreenState::Working,
+                ),
+                (
+                    "a workflow with one of two done",
+                    list(draft, "  ◯ review  ▰▰▰▰▰▱▱▱▱▱  1/2 · 40s · ↓ 28.6k tokens"),
+                    ScreenState::Working,
+                ),
+                (
+                    "a workflow that is over",
+                    list(draft, "  ◯ review  ▰▰▰▰▰▰▰▰▰▰  2/2 · 40s · ↓ 28.6k tokens"),
+                    ScreenState::Ready,
+                ),
+                (
+                    "an agent that was stopped",
+                    list(draft, &format!("{main}  ◯ {agent}   stopped · 9s · ↓ 28.7k tokens")),
+                    ScreenState::Ready,
+                ),
+                (
+                    "one of two that was stopped",
+                    list(
+                        draft,
+                        &format!("{main}  ◯ {agent}   stopped · 9s · ↓ 1k tokens\n  ◯ {agent}   12s · ↓ 1k tokens"),
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "an agent with only a shell left, which may be a server",
+                    list(
+                        draft,
+                        &format!("{main}  ◯ general-purpose  waiting on 1 shell · Run it · since 4:06"),
+                    ),
+                    ScreenState::Ready,
+                ),
+                ("nobody", list(draft, ""), ScreenState::Ready),
+            ],
+        );
+    }
+    // The list is walked with the arrow keys.
+    let chosen = "  enter to view · x to stop\n  ⏺ main\n❯ ◯ general-purpose  Run the tests    8s · ↓ 28.7k tokens";
+    // With an agent's own conversation on screen, that one's turn is all that
+    // can be seen of the session.
+    let looking = |turn: &str| {
+        let agent = format!("⏺ OK\n\n{turn}");
+        list(
+            "",
+            "  ◯ main\n  ⏺ general-purpose  Run the tests    18s · ↓ 28.9k tokens",
+        )
+        .replace(
+            "⏺ LAUNCHED\n\n✻ Waiting for 1 background agent to finish",
+            &agent,
+        )
+        .replace("❯\u{a0}", "❯\u{a0}Message @general-purpose…")
+    };
+    reads_433(
+        "claude",
+        &[
+            ("one that is chosen", list("", chosen), ScreenState::Working),
+            (
+                "an agent that works, looked at",
+                looking("· Hatching… (10s · ↓ 28.7k tokens)"),
+                ScreenState::Working,
+            ),
+            ("an agent that is done, looked at", looking(""), ScreenState::Hidden),
+            (
+                "the panel of what runs in the background",
+                "⏺ LAUNCHED\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Background\n  1 background agent\n\n    Background agents\n  ❯ ⏺ Run the \
+                 tests   running · Haiku 5.5\n\n  ↑/↓ to navigate · x to stop · f to foreground · enter to \
+                 view · esc to close\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+        ],
+    );
+}
+
+/// Codex CLI draws its lists, and the messages that wait, between the row of
+/// the running turn and the composer.
+#[test]
+fn status_433_codex_is_read_past_what_stands_over_its_composer() {
+    let turn = "• Investigating authentication test failures (4s • esc to interrupt)";
+    let done = "• All done.\n\n  Worked for 28s • 03:20";
+    let commands = "› /model  gpt-6 · choose model and reasoning effort";
+    let files = "  Mentions\n  Files, directories, plugins, skills and tasks\n\n   All Results   Filesystem \
+                 Only   Plugins\n\n  wo\n\n› work-review   Shows what was done   Skill\n  work.md       \
+                 File\n\n  enter/tab insert · esc close · ↑/↓ select · ←/→ filter";
+    let skills =
+        "› Skill Creator    [Skill] Create or update a skill\n  Skill Installer  [Skill] Install \
+                  skills\n↓\n  enter insert · esc close";
+    let shortcuts =
+        "  Keyboard shortcuts  ·  Tab: Keyboard\n\n  Compose              Session\n  /   \
+                     Commands         tab   Queue message\n  esc esc  Edit last    ⌃c    Interrupt";
+    for (list, draft) in [
+        (commands, "/mo"),
+        (files, "@wo"),
+        (skills, "$sk"),
+        (shortcuts, "Ask Codex to do anything"),
+    ] {
+        reads_433(
+            "codex",
+            &[
+                (
+                    "a list over a turn that runs",
+                    codex_433(&format!("{turn}\n\n{list}"), draft, ""),
+                    ScreenState::Working,
+                ),
+                (
+                    "a list over a finished turn",
+                    codex_433(&format!("{done}\n\n{list}"), draft, ""),
+                    ScreenState::Ready,
+                ),
+            ],
+        );
+    }
+    let waiting = "• Messages to be submitted after next tool call (press\n  esc to interrupt and send \
+                   immediately)\n  ↳ steer it\n\n• Queued follow-up inputs\n  ↳ hello\n    ⇧← edit last \
+                   queued message";
+    reads_433(
+        "codex",
+        &[
+            (
+                "two kinds of messages that wait",
+                codex_433(&format!("{turn}\n\n{waiting}"), "1. also run the tests", ""),
+                ScreenState::Working,
+            ),
+            (
+                "a turn that runs a server beside it",
+                codex_433(
+                    "• Working (1m 2s • esc to interrupt) · 1 background terminal running · /ps to view",
+                    "",
+                    "",
+                ),
+                ScreenState::Working,
+            ),
+            (
+                "without animations, which take the bullet with them",
+                codex_433("Looking at it. (2s • esc to interrupt)", "", ""),
+                ScreenState::Working,
+            ),
+            (
+                "in a pane that cuts the row after the time",
+                codex_433("• Investigating authentication test failures (7s • esc …", "", ""),
+                ScreenState::Working,
+            ),
+            (
+                "in a pane that cuts it before",
+                codex_433("• Investigating authentication test fail…", "", "")
+                    .replace(RULE_433, &"─".repeat(41)),
+                ScreenState::Working,
+            ),
+            (
+                "an answer that trails off",
+                codex_433("▸ Worked for 9s • 03:21\n\n• テストを確認しています…", "", ""),
+                ScreenState::Ready,
+            ),
+            (
+                "an answer that quotes the row",
+                codex_433(
+                    "• The row is\n\n• Working (7s • esc to interrupt)\n\n  Worked for 2s • 03:21",
+                    "",
+                    "",
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "a line for the shell",
+                codex_433(turn, "", "tab to queue message     Shell mode").replace("› ", "! ls"),
+                ScreenState::Working,
+            ),
+        ],
+    );
+
+    // These take the composer's place, under an answer that offers more. The
+    // length of the turn stands under it, or over it when the turn ran a tool.
+    let over = |rows: &str| {
+        format!(
+            "› SAY one\n\n▸ Worked for 3s • 03:45\n\n• one\n  Would you like to hear \
+             two?\n\n\n{rows}\n"
+        )
+    };
+    reads_433(
+        "codex",
+        &[
+            (
+                "/new",
+                over(
+                    "  Where should the new conversation run?\n\n› 1. Use current Git worktree  ~/work\n  2. \
+                     Create a Git worktree\n\n  enter select · esc back",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "/new under an answer without a tool",
+                "› SAY one\n\n• one\n  Would you like to hear two?\n\n  Worked for 3s • 03:45\n\n\n  \
+                 Where should the new conversation run?\n\n\n› 1. Use current Git worktree\n  2. Create \
+                 a Git worktree\n\n  enter select · esc back\n"
+                    .to_owned(),
+                ScreenState::Hidden,
+            ),
+            (
+                "/model",
+                over(
+                    "  Select Model and Effort\n\n› 1. GPT-6.3 Astra   Our most capable model.\n  2. GPT-6.2 \
+                     Sol     Fast.\n↓\n  enter select · esc back",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "/permissions",
+                over(
+                    "  Update Model Permissions\n\n› 1. Ask for approval (current)  Read and edit \
+                     workspace files and run commands, with approval required for internet\n  2. Approve \
+                     for me              Only ask for actions detected as potentially unsafe\n  3. Full \
+                     Access                 Use with caution\n\n  enter select · esc back",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "/status",
+                over(
+                    "  >_ Session status                    v0.180.0\n\n   Overview   Configuration   \
+                     Session\n\n  Model:        gpt-6\n\n  ←/→ tabs · ↑/↓/j/k select · c copy all · esc \
+                     close",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "/resume",
+                over(
+                    "  Resume a previous session\n\n  › 9s ago      SAY two\n    1m ago      SAY one\n\n \
+                     enter resume   ⌃a archive   esc exit   ↑/↓ browse",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "/resume, over a request that reads like a question",
+                over(
+                    "  Resume a previous session\n\n  › 9s ago      Do you want to proceed? 1. Yes\n    1m \
+                     ago      SAY one\n\n enter resume   ⌃a archive   esc exit   ↑/↓ browse",
+                ),
+                ScreenState::Hidden,
+            ),
+            (
+                "its question tool",
+                over(
+                    "  Question 1/1 (1 unanswered)\n  Which database?\n\n  › 1. SQLite (Recommended)  One \
+                     file.\n    2. Postgres              A server.\n\n  tab to add notes | enter to submit \
+                     answer | esc to interrupt",
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "the last of its questions, with a note being typed",
+                over(&format!(
+                    "  Question 2/2 (1 unanswered)\n  And for the tests?\n\n  › 1. SQLite \
+                     (Recommended)  One file.\n    2. Postgres              A server.\n\n  {RULE_433}\n  \
+                     › more\n  {RULE_433}\n\n  tab or esc to clear notes | enter to submit all"
+                )),
+                ScreenState::Asking,
+            ),
+            (
+                "whether to go ahead with a plan",
+                over(
+                    "  Implement this plan?\n\n\n  1. Yes, implement this plan          Switch to \
+                     Default\n› 2. Yes, clear context and implement  Fresh thread\n  3. No, stay in Plan \
+                     mode\n\n  enter select · esc back",
+                ),
+                ScreenState::Asking,
+            ),
+            (
+                "a command to approve",
+                over(
+                    "  Would you like to run the following command?\n\n  $ touch a.txt\n\n\n› 1. Yes, \
+                     proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to \
+                     confirm or esc to cancel",
+                ),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+}
+
+/// Work goes on beside a question: another call of the same turn ends, or the
+/// agent in front of the one that asks goes on. That is no answer to it, and
+/// neither is one look at a screen that has not been drawn over.
+#[test]
+fn status_433_an_event_beside_a_question_is_one_look_at_most() {
+    let asked = || {
+        let mut turn = Turn433::new(CliProvider::Claude);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "直して" }),
+        );
+        turn.hook("PermissionRequest", asked_433("Bash", "b1", None));
+        assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433);
+        turn
+    };
+    let beside = |turn: &mut Turn433, id: &str| {
+        let event = turn.hook("PreToolUse", tool_433("Read", id, None));
+        assert_eq!(event, ASKING_433, "{id}");
+    };
+    // However many there are, while the question is on screen it stands.
+    let mut turn = asked();
+    for id in ["r1", "r2", "r3"] {
+        beside(&mut turn, id);
+        turn.hook("PostToolUse", tool_433("Read", id, None));
+        assert_eq!(turn.screens(&[ScreenState::Asking]), ASKING_433, "{id}");
+    }
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    // The event and one screen that agrees with it are enough.
+    beside(&mut turn, "r4");
+    assert_eq!(turn.screens(&[ScreenState::Working]), WORKING_433);
+    assert!(turn.told().is_empty());
+
+    // Answered no without a word to the hooks: the screen is at rest.
+    let mut turn = asked();
+    beside(&mut turn, "r1");
+    assert_eq!(turn.screens(&[ScreenState::Ready]), ASKING_433);
+    assert_eq!(turn.screens(&[ScreenState::Ready]), IDLE_433);
+
+    // An agent that reports back is not the person writing.
+    let mut turn = asked();
+    let woken = serde_json::json!({ "prompt": "<task-notification>…" });
+    assert_eq!(turn.hook("UserPromptSubmit", woken), ASKING_433);
+    let written = serde_json::json!({ "prompt": "やめて" });
+    assert_eq!(turn.hook("UserPromptSubmit", written), WORKING_433);
+}
+
+/// The agents a turn left at work are over when the screen has shown them and
+/// shows them no more. Stopped by hand, they tell no hook.
+#[test]
+fn status_433_work_left_behind_ends_where_the_screen_ends_it() {
+    use ScreenState::{Asking, Hidden, Ready, Working};
+    let left = || {
+        let mut turn = Turn433::new(CliProvider::Claude);
+        turn.hook(
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": "調べて" }),
+        );
+        let task = serde_json::json!({ "id": "x1", "type": "workflow", "status": "running" });
+        let stop = serde_json::json!({ "background_tasks": [task] });
+        assert_eq!(turn.hook("Stop", stop), WORKING_433);
+        turn
+    };
+    let mut turn = left();
+    turn.quiet();
+    assert_eq!(turn.screens(&[Working, Hidden, Ready]), WORKING_433);
+    assert_eq!(turn.screens(&[Ready]), IDLE_433);
+    assert!(turn.told().is_empty(), "止めた人に完了を知らせました");
+    assert!(!turn.status.as_ref().unwrap().background);
+
+    // The turn's own row can outlast its Stop, and says nothing of them. A
+    // kind of agent the screen does not list is waited for.
+    let mut turn = left();
+    assert_eq!(turn.screens(&[Working, Working]), WORKING_433);
+    turn.quiet();
+    assert_eq!(turn.screens(&[Ready; 9]), WORKING_433);
+
+    // One of them asks, and is answered: they go on, and still end as before.
+    let mut turn = left();
+    turn.hook("PermissionRequest", asked_433("Bash", "b1", Some("a1")));
+    assert_eq!(turn.screens(&[Asking, Ready]), ASKING_433);
+    assert_eq!(turn.screens(&[Ready]), WORKING_433);
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    turn.quiet();
+    assert_eq!(turn.screens(&[Ready; 9]), WORKING_433);
+    assert_eq!(turn.screens(&[Working, Ready, Ready]), IDLE_433);
+    assert!(turn.told().is_empty());
+
+    // After a restart the screen is all there is, and the first event follows
+    // on from it: no request of the person's is written down for an agent's.
+    let root = temporary_directory("status-433-notification");
+    let (mut app, id, _) = app_with_two_sessions(&root);
+    let prompt = |app: &mut OperonApp, text: &str| {
+        let payload = serde_json::json!({ "session_id": "c1", "prompt": text });
+        unstarted_308_hook(app, id, CliProvider::Claude, "UserPromptSubmit", payload);
+        assert_eq!(app.session_activity_for(id), WORKING_433);
+        app.session_prompt_turns.get(&id).map_or(0, Vec::len)
+    };
+    assert_eq!(
+        prompt(&mut app, "<task-notification>\n<task-id>x1</task-id>"),
+        0
+    );
+    assert_eq!(prompt(&mut app, "直して"), 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A shell at its prompt was still running to everybody outside the window: the
+/// phone, and the agents that wait for the one that had been there.
+#[test]
+fn status_433_a_session_its_agent_has_left_is_not_published_as_running() {
+    use TerminalFront::{Cli, Command, Shell};
+    let (root, mut app, id, _) = terminal_433_app("status-433-left");
+    let state = |app: &mut OperonApp, front| {
+        app.apply_pane_readings(vec![(id, found_433(Some(front)))]);
+        let snapshot = app.agent_snapshot(1);
+        let entry = snapshot.sessions.iter().find(|entry| entry.id == id);
+        entry.unwrap().state.clone()
+    };
+    assert_eq!(state(&mut app, Shell), AGENT_STATE_AT_PROMPT);
+    assert_eq!(state(&mut app, Command), "running");
+    app.adopt_terminal_cli_observed(id, adopted_433(CliProvider::Claude));
+    working_278_settle(&mut app, id, AgentActivity::Idle);
+    assert_eq!(state(&mut app, Cli), AGENT_STATE_IDLE);
+    assert_eq!(state(&mut app, Shell), AGENT_STATE_AT_PROMPT);
+    assert_eq!(state(&mut app, Command), "running");
+    fs::remove_dir_all(&root).ok();
+
+    // Nothing is typed into its shell, and nobody waits for an agent that has
+    // gone.
+    let (mut snapshot, [me, peer, ..]) = agents_309_world();
+    snapshot.sessions[1].state = AGENT_STATE_AT_PROMPT.to_owned();
+    let mut host = Agents309Host::new(Some(snapshot));
+    let caller = agents_309_caller(me);
+    let peer = &peer.to_string()[..8];
+    for words in [vec!["send", peer, "rm -r x"], vec!["wait", peer]] {
+        let refused = agents_309_run(&mut host, &caller, &words);
+        assert_eq!(refused.code, AGENTS_EXIT_TARGET, "{words:?}");
+        assert!(
+            refused
+                .stderr
+                .contains("peer ではエージェントが動いていません。"),
+            "{words:?}: {}",
+            refused.stderr
+        );
+    }
+    assert!(host.sent.is_empty());
+    assert_eq!(host.clock, 1_000, "終わった相手を待ちました");
+}
+
+/// OpenCode ignores the `n` of a phone's 「拒否」, and the Enter behind it
+/// allowed what was refused. The servers Claude Code finds in a folder are no
+/// better served by `y` and `n`. Escape refuses both, and nothing approves
+/// them but a choice made on the screen.
+#[test]
+fn status_433_a_phone_cannot_allow_what_it_refuses() {
+    use crate::remote::protocol::ApprovalAction::{Approve, Deny, Digit1, Digit2};
+    let opencode =
+        "  ┃  △ Permission required\n  ┃    ← Edit a.txt\n  ┃\n  ┃   Allow once   Always \
+                    allow   Reject   ctrl+f fullscreen  ⇆ select  enter confirm\n";
+    // The command they ask about can have a `(y/n)` in it, and so can the answer over it.
+    let quoted = opencode.replace("← Edit a.txt", "$ echo 'Proceed? [y/n]'");
+    let said = format!("  Shall I run it (y/n)?\n\n{opencode}");
+    let grok = "  ┃\n  ┃  $ echo 'Proceed? (y/n)'\n  ┃\n  ┃  1 (○) Always allow: echo\n  ┃  3 (●) Yes, \
+                proceed\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃\n  1/5:select  │  Tab:next \
+                option  │  Ctrl+c:cancel\n";
+    let server = format!(
+        "{RULE_433}\n  New MCP server found in this project: alpha\n\n    Use this MCP server\n    Use \
+         this and all future MCP servers in this project\n  ❯ Continue without using this MCP \
+         server\n\n  enter to confirm · esc to reject\n"
+    );
+    let servers = format!(
+        "{RULE_433}\n  2 new MCP servers found in this project\n  Select any you wish to enable.\n\n  ❯ \
+         [✔] alpha\n    [✔] beta\n\n       Enable selected\n\n  space to select · esc to reject all\n"
+    );
+    for (agent, screen) in [
+        ("opencode", opencode),
+        ("opencode", &quoted),
+        ("opencode", &said),
+        ("grok", grok),
+        ("claude", &server),
+        ("claude", &servers),
+    ] {
+        assert_eq!(read_screen_state(agent, screen), ScreenState::Asking);
+        assert_eq!(
+            approval_keys_of_396(agent, screen, Deny),
+            "Escape",
+            "{screen}"
+        );
+        let approved = approval_keys_of_396(agent, screen, Approve);
+        assert!(approved.starts_with("refused: "), "{approved}\n{screen}");
+    }
+    // Here Escape takes the newer model as well as Enter does.
+    let newer = "  Codex just got an upgrade.\n\n› 1. Try new model\n  2. Use existing model\n\n  enter/esc \
+                 confirm · ⌃c quit\n";
+    // A narrow pane folds its keys.
+    let folded = newer.replace("⌃c quit", "⌃c\n  quit");
+    for screen in [newer, &folded] {
+        assert_eq!(read_screen_state("codex", screen), ScreenState::Asking);
+        for action in [Approve, Deny] {
+            let keys = approval_keys_of_396("codex", screen, action);
+            assert!(keys.starts_with("refused: "), "{keys}\n{screen}");
+        }
+    }
+    assert_eq!(approval_keys_of_396("codex", newer, Digit1), "Enter");
+    assert_eq!(approval_keys_of_396("codex", newer, Digit2), "Down Enter");
+    // A `(y/n)` is still answered by its letter, whatever else is on screen.
+    let asked = "Overwrite a.txt? (y/n)\n";
+    assert_eq!(approval_keys_of_396("claude", asked, Approve), "'y' Enter");
+    assert_eq!(approval_keys_of_396("claude", asked, Deny), "'n' Enter");
+    // One in the command of a list with a cursor, or with none to count from.
+    for choices in [
+        " ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel",
+        " ❯ Yes, once\n   Something else\n   No\n\n tab to amend · esc to cancel",
+    ] {
+        let screen = format!(
+            "{RULE_433}\n Bash command\n\n read -p 'Sure? (y/n)' a\n\n Do you want to \
+             proceed?\n{choices}\n"
+        );
+        assert_eq!(read_screen_state("claude", &screen), ScreenState::Asking);
+        let keys = approval_keys_of_396("claude", &screen, Deny);
+        assert!(
+            ["Down Enter", "Escape"].contains(&&*keys),
+            "{keys}\n{screen}"
+        );
+    }
+    // Over a composer at rest it is something that was said.
+    for (agent, screen) in [
+        (
+            "opencode",
+            opencode_433("     Shall I run it (y/n)?", "", "  ctrl+p commands"),
+        ),
+        (
+            "claude",
+            claude_433("⏺ Shall I run it (y/n)?", "", "? for shortcuts"),
+        ),
+    ] {
+        assert_eq!(
+            read_screen_state(agent, &screen),
+            ScreenState::Ready,
+            "{screen}"
+        );
+        assert_eq!(
+            approval_keys_of_396(agent, &screen, Approve),
+            "'y' Enter",
+            "{screen}"
+        );
+    }
+}
+
+/// A narrow pane folds what a choice says. By its first row alone, one that also
+/// turns the questions off passed for a plain yes, and a choice of more than three
+/// rows took the whole list off the phone.
+#[test]
+fn status_433_a_folded_choice_is_read_to_its_end() {
+    use crate::remote::agent_view::extract_agent_digest;
+    use crate::remote::protocol::ApprovalAction::{Approve, Deny, Digit3};
+    let list = |first: &str| {
+        format!(
+            "{RULE_433}\n Ready to code?\n\n Would you like to proceed?\n\n ❯ 1. {first}\n   2. Yes, \
+             manually approve edits\n   3. No, keep planning\n\n ctrl+g to edit in Vim · esc to \
+             cancel\n"
+        )
+    };
+    let folded = list("Yes, clear context (12% used) and\n      use auto mode");
+    assert_eq!(
+        approval_keys_of_396("claude", &folded, Approve),
+        "Down Enter"
+    );
+    assert_eq!(
+        approval_keys_of_396("claude", &folded, Deny),
+        "Down Down Enter"
+    );
+    let long = list("Yes, and always\n      allow access to\n      ~/one/two/three/\n      four/five/six\n      from this project");
+    for screen in [&folded, &long] {
+        let digest = extract_agent_digest("claude", "waiting", screen).unwrap();
+        let options = digest.pending_prompt.expect("一覧が読めません").options;
+        assert_eq!(options.len(), 3, "{screen}");
+        assert!(
+            options[0].selected && options[2].label.starts_with("No"),
+            "{screen}"
+        );
+        assert_eq!(
+            approval_keys_of_396("claude", screen, Digit3),
+            "Down Down Enter"
+        );
+    }
+    // The answer of a session at rest can have a list too, and the row still say
+    // that it waits.
+    let said = claude_433(
+        "⏺ 二つあります。\n\n  1. 直す\n  2. 残す",
+        "",
+        "? for shortcuts",
+    );
+    let digest = extract_agent_digest("claude", "waiting", &said);
+    assert!(digest.is_none_or(|digest| digest.pending_prompt.is_none()));
+}
+
+/// Claude Code never takes the composer from under a draft. What it asks then
+/// stands over it with no cursor, or is only announced, and a session that waited
+/// for its person read as idle for as long as they were writing.
+#[test]
+fn status_433_a_question_behind_a_draft_still_waits() {
+    use crate::remote::protocol::ApprovalAction::{Approve, Deny, Digit1, Digit2};
+    use ScreenState::{Asking, Hidden, Ready};
+    let permission = |notice: &str| {
+        format!(
+            "{RULE_433}\n Bash command\n\n touch a.txt\n\n Do you want to proceed?\n   1. Yes\n   2. \
+             No\n{notice}"
+        )
+    };
+    let held = "Send or clear your message to answer · ctrl+s to stash";
+    let announced =
+        "Claude has a question for you. It shows once you send or clear what you're typing.";
+    for (shown, above) in [
+        ("a permission", permission(&format!("\n  {held}"))),
+        ("a permission, cut", permission("\n  Send or clear your message …")),
+        (
+            "an agent's permission, folded",
+            permission(
+                " ↑ 5 more lines\n  Send or clear your message to answer ·\n  ctrl+s to stash · esc to \
+                 decline",
+            ),
+        ),
+        (
+            "a question",
+            format!(
+                "{RULE_433}\n  Ask · Colour\n\n  Which colour?\n    1. Red\n       A warm one\n    2. \
+                 Blue\n\n\n  {held}"
+            ),
+        ),
+        ("a plan", announced.to_owned()),
+        ("a plan, folded", announced.replace(" you send", "\nyou send")),
+        ("something it suggests", announced.replace("question", "suggestion")),
+    ] {
+        let frame = claude_433(&above, "次の依頼", "");
+        assert_eq!(read_screen_state("claude", &frame), Asking, "{shown}\n{frame}");
+        for action in [Approve, Deny, Digit1, Digit2] {
+            let keys = approval_keys_of_396("claude", &frame, action);
+            assert!(keys.starts_with("refused: "), "{shown}: {keys}");
+        }
+        // Nor before the session is known to wait.
+        let early = crate::remote::agent_view::approval_inputs("claude", &frame, "running", Digit1);
+        assert!(early.is_err(), "{shown}");
+    }
+
+    // A list the draft brings up covers those words, and the hooks are quiet.
+    let covered = claude_433(
+        &permission("\n  ❯ /add-dir     Add a working directory"),
+        "/",
+        "",
+    )
+    .replace("\n\n──", "\n──");
+    let waits = claude_433(&permission(&format!("\n  {held}")), "次の依頼", "");
+    let mut turn = Turn433::new(CliProvider::Claude);
+    turn.hook(
+        "UserPromptSubmit",
+        serde_json::json!({ "prompt": "直して" }),
+    );
+    assert_eq!(
+        turn.hook("PermissionRequest", asked_433("Bash", "a", None)),
+        ASKING_433
+    );
+    for (frame, state) in [(&waits, Asking), (&covered, Hidden), (&waits, Asking)] {
+        assert_eq!(read_screen_state("claude", frame), state, "{frame}");
+        turn.quiet();
+        assert_eq!(turn.screens(&[state; 3]), ASKING_433, "{frame}");
+    }
+    // A digit would land in the draft there as well.
+    let keys = approval_keys_of_396("claude", &covered, Digit1);
+    assert!(keys.starts_with("refused: "), "{keys}");
+
+    // Refused, or with nothing asked, the same composer is that of a turn that is over.
+    let over = claude_433("✻ Brewed for 59s · done 0:00", "次の依頼", "");
+    assert_eq!(read_screen_state("claude", &over), Ready);
+    assert_eq!(turn.screens(&[Ready, Ready]), IDLE_433);
+
+    // The transcript stands in for all of it.
+    for (row, state) in [
+        (
+            "  dialog waiting · Showing detailed transcript · ctrl+o to toggle",
+            Asking,
+        ),
+        ("  dialog waiting · Showing detailed transcr…", Asking),
+        ("  Showing detailed transcript · ctrl+o to toggle", Hidden),
+    ] {
+        let frame = format!("⏺ Bash(touch a.txt)\n  ⎿  Waiting…\n\n{RULE_433}\n{row}\n");
+        assert_eq!(read_screen_state("claude", &frame), state, "{frame}");
+    }
+}
+
+/// Those words can be quoted in the conversation, and in what is being asked.
+#[test]
+fn status_433_a_quoted_notice_holds_no_question() {
+    for said in [
+        "⏺ 画面には Send or clear your message to answer と出ます。",
+        "⏺ It says\n  Claude has a question for you. It shows once you send or clear what you're \
+         typing.",
+    ] {
+        let frame = claude_433(said, "次の依頼", "");
+        assert_eq!(
+            read_screen_state("claude", &frame),
+            ScreenState::Ready,
+            "{frame}"
+        );
+    }
+    let unsent = "  Your message was not sent because a question is waiting. Send or clear your \
+                  message to answer it.";
+    let frame = claude_433(unsent, "次の依頼", "");
+    assert_eq!(
+        read_screen_state("claude", &frame),
+        ScreenState::Asking,
+        "{frame}"
+    );
+}
+
+/// For who asked for less motion nothing in the turn row moves, and it starts with
+/// the mark an answer can start with.
+#[test]
+fn status_433_a_turn_that_does_not_move_is_a_turn() {
+    use ScreenState::{Ready, Working};
+    let frames = [
+        ("just begun", "❯ 直して\n\n● Inferring…", Working),
+        (
+            "with its time",
+            "❯ 直して\n\n● Inferring… (9s · ↓ 499 tokens)",
+            Working,
+        ),
+        (
+            "with its tasks",
+            "● Refactoring the login…\n  ⎿  ◼ Refactor the login",
+            Working,
+        ),
+        (
+            "an answer",
+            "● 直しました。\n\n✻ Cooked for 9s · done 7:55",
+            Ready,
+        ),
+        (
+            "an answer that names one",
+            "● The row says Inferring… for a while.",
+            Ready,
+        ),
+    ];
+    for (shown, above, state) in frames {
+        for draft in ["", "次の依頼"] {
+            let frame = claude_433(above, draft, "");
+            assert_eq!(
+                read_screen_state("claude", &frame),
+                state,
+                "{shown}\n{frame}"
+            );
+        }
+    }
+}
+
+/// The left arrow in an empty composer opens the list of background sessions, and
+/// the conversation goes on in one of them. The composer under the list starts
+/// another, so nothing is written there for the one that was on screen.
+#[test]
+fn status_433_the_list_of_sessions_is_not_the_end_of_a_turn() {
+    use ScreenState::{Hidden, Ready};
+    let moved = "  Your session moved to the background · enter to open · esc to return";
+    let at_work = format!(
+        " ▝▜██████▀  New sessions: Opus 5.6 · medium effort\n\n           1 awaiting input · 1 \
+         working\n\n{moved}\n\n  Working\n❯ ✽ fix the login  Reading the form     12s"
+    );
+    let at_rest = format!(
+        " ▝▜██████▀  New sessions: Opus 5.6 · medium effort\n\n           1 awaiting input\n\n\
+         {moved}\n\n  Needs input\n❯ ✻ fix the login  Fixed it     12s\n\n  Working\n  Sessions at work, \
+         even after you exit. New ones default to a git worktree"
+    );
+    let cut = "  Working\n❯ ✽ fix the login  Reading the form     12s";
+    for keys in [
+        "enter to open · space to reply · ctrl+x to remove · ? for shortcuts",
+        "enter to return · ? for shortcuts",
+        "enter to create · esc twice to clear · ctrl+f to find",
+        "ctrl+r to rename          ctrl+s to switch views    ctrl+t to pin to top    esc to quit",
+    ] {
+        for (above, state) in [(&*at_work, Hidden), (&at_rest, Ready), (cut, Hidden)] {
+            let frame = claude_433(above, "describe a task for a new session", "")
+                .replace("⏵⏵ bypass permissions on (shift+tab to cycle)", keys);
+            assert!(frame.contains(keys), "{frame}");
+            assert_eq!(
+                read_screen_state("claude", &frame),
+                state,
+                "{keys}\n{frame}"
+            );
+            assert!(starts_another_session(&frame), "{frame}");
+        }
+    }
+    let inside = claude_433("⏺ 直しました。", "", "← for agents");
+    assert!(!starts_another_session(&inside));
+    let starting = "\n\n  Session is starting · ctrl+z to detach\n";
+    assert_eq!(read_screen_state("claude", starting), Hidden);
+}
+
+/// Scrolled back, the end of the conversation is out of view, and Claude Code says
+/// so across its last row. What is asked down there still waits. A narrow pane
+/// cuts the one sign of the turn that is left short, and a draft takes it away.
+#[test]
+fn status_433_scrolling_back_does_not_end_a_turn() {
+    use ScreenState::{Asking, Hidden, Ready, Working};
+    let over = |notice: &str, draft: &str, mode: &str| {
+        format!(
+            "⏺ An answer that is\n  long enough to take\n  of t {notice} nough\n\n{RULE_433}\n\
+             ❯\u{a0}{draft}\n{RULE_433}\n  {mode}\n"
+        )
+    };
+    let bottom = "Jump to bottom · fn+↓ to scroll";
+    for mode in [
+        "⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+        "⏵⏵ bypass permissions on · esc to inter…",
+        "⏸ manual mode on · esc to…",
+        "⏸ manual mode on · esc to interrupt          ctrl+y to paste deleted text",
+    ] {
+        let frame = over(bottom, "", mode);
+        assert_eq!(read_screen_state("claude", &frame), Working, "{frame}");
+    }
+    for notice in [
+        bottom,
+        "Jump to bottom ↓",
+        "1 new message · fn+↓ to scroll",
+        "3 new messages ↓",
+    ] {
+        let rest = over(notice, "", "⏸ manual mode on · ? for shortcuts");
+        assert_eq!(read_screen_state("claude", &rest), Ready, "{rest}");
+        // What would tell the two apart is out of view here.
+        for (draft, mode) in [
+            ("次の依頼", "⏸ manual mode on"),
+            ("", "⏵⏵ bypass permissio…"),
+        ] {
+            let frame = over(notice, draft, mode);
+            assert_eq!(read_screen_state("claude", &frame), Hidden, "{frame}");
+        }
+    }
+    let waits = "Waiting for your answer · fn+↓ to scroll";
+    let asked = format!("  the end of an answer\n\n{RULE_433}\n Bash command    {waits}\n");
+    let written = over(waits, "次の依頼", "⏸ manual mode on");
+    for frame in [&asked, &written] {
+        assert_eq!(read_screen_state("claude", frame), Asking, "{frame}");
+    }
+    // An answer that has the words is an answer.
+    let said = claude_433(
+        "⏺ Two names fit.\n  Waiting for your answer on that.",
+        "",
+        "",
+    );
+    assert_eq!(read_screen_state("claude", &said), Ready);
+}
+
+/// A request that failed on its way is sent again after a while, and the row that
+/// counts down to that is the row of the turn.
+#[test]
+fn status_433_a_request_that_is_sent_again_is_work() {
+    use ScreenState::{Ready, Working};
+    for (row, state) in [
+        (
+            "✻ Connection dropped (ECONNRESET) · retrying in 5s · attempt 4/10",
+            Working,
+        ),
+        (
+            "✻ Connection dropped (ECONNRESET) · retrying\n  in 5s · attempt 4/10",
+            Working,
+        ),
+        (
+            "✻ Connection dropped (ECONNRESET) · retrying in 1s · attempt\n  3/10",
+            Working,
+        ),
+        (
+            "✻ 429 Too many requests · retrying in 1s · attempt 3/10",
+            Working,
+        ),
+        // It has given up, or was stopped.
+        ("∷ API Error: 529 Overloaded", Ready),
+        ("✻ Cooked for 9s · done 8:32", Ready),
+    ] {
+        for draft in ["", "次の依頼"] {
+            let frame = claude_433(row, draft, "");
+            assert_eq!(read_screen_state("claude", &frame), state, "{frame}");
+        }
+    }
+}
+
+/// In a low pane a menu or a long answer pushes the row of the turn out of view,
+/// and in a narrow one the keys that tell a menu from a question fold or go.
+#[test]
+fn status_433_what_a_small_pane_leaves_out_is_not_the_end_of_a_turn() {
+    use ScreenState::{Asking, Hidden, Ready};
+    let small = |above: &str, draft: &str, mode: &str| {
+        format!("{above}\n\n{RULE_433}\n❯\u{a0}{draft}\n{RULE_433}\n  {mode}\n")
+    };
+    let model =
+        "  ❯ 1. Default (recommend… ✔\n\n  ↓ 4 more · Use the default model\n\n  s to use this \
+                 session only · enter to\n  save · esc to cancel";
+    let answer = "  the middle of an answer that\n  takes more rows than there are";
+    let own = "▔".repeat(44);
+    reads_433(
+        "claude",
+        &[
+            (
+                "a menu during a turn, whose row it pushed out",
+                small(model, "", "⏸ manual mode on"),
+                Hidden,
+            ),
+            (
+                "an answer that fills the pane, with a draft",
+                small(answer, "次の依頼", "⏸ manual mode on"),
+                Hidden,
+            ),
+            (
+                "an answer that fills the pane, with the hint to go by",
+                small(answer, "", "⏸ manual mode on · ? for shortcuts"),
+                Ready,
+            ),
+            (
+                "a turn that is over, with the rest of its hint cut",
+                small(answer, "", "⏸ manual mode on · ? for …"),
+                Ready,
+            ),
+            (
+                "a status line of the person's own that is cut",
+                small(answer, "", "a branch with a long na…\n  ⏸ manual mode on"),
+                Ready,
+            ),
+            (
+                "a menu whose keys are out of view",
+                format!("{own}\n  Settings  Status   Config\n\n  ❯ Auto-compact\n      on\n    ↓ 37 more\n"),
+                Hidden,
+            ),
+            (
+                "a menu whose rule is out of view",
+                "  Restore the code and/or\n  conversation to the point before…\n\n    直して\n    No code \
+                 changes\n\n  ❯ (current)\n\n  enter to continue · esc to\n  cancel\n"
+                    .to_owned(),
+                Hidden,
+            ),
+            (
+                "a question longer than the pane, with its keys folded",
+                "  │ Which one of these fits best?\n  ❯ 1. Choice 0\n       What it means for the rest\n ↑ 9 \
+                 more lines · +4 more options\n  ↑/↓ to navigate · enter to\n  select · esc to cancel\n"
+                    .to_owned(),
+                Asking,
+            ),
+            (
+                "a menu that is chosen from with the same key",
+                format!(
+                    "{own}\n  Theme\n\n  ❯ 1. Dark mode ✔\n    2. Light mode\n\n  enter to select · esc to \
+                     cancel\n"
+                ),
+                Hidden,
+            ),
+        ],
+    );
+}
+
+/// What the agents of a session still do stands under its composer, where other
+/// things can take its place.
+#[test]
+fn status_433_agents_left_at_work_can_be_out_of_view() {
+    use ScreenState::{Hidden, Ready, Working};
+    let left = "⏺ LAUNCHED\n\n✻ Waiting for 1 background agent to finish";
+    let mode = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+    let agent = claude_433(left, "", "") + "  ⏺ main\n  ◯ general-purpose 4s · ↑ 10 tokens\n";
+    assert_eq!(read_screen_state("claude", &agent), Working, "{agent}");
+    // The files an `@` offers stand there on the main screen.
+    let files = claude_433(left, "@", "").replace(mode, "    + .git/\n    + notes.txt");
+    assert_eq!(read_screen_state("claude", &files), Hidden, "{files}");
+    // Stopped by hand, they leave the list and not that row.
+    let stopped = claude_433(left, "", "");
+    assert_eq!(read_screen_state("claude", &stopped), Ready, "{stopped}");
+}
+
+/// In a narrow pane OpenCode draws its key hints over the words that say a turn
+/// runs, and folds the keys under a question one by one.
+#[test]
+fn status_433_opencode_is_read_in_a_narrow_pane() {
+    use ScreenState::{Asking, Ready, Working};
+    let under = |below: &str| opencode_433("", "次の依頼", below);
+    let question = "  The file is in place.\n\n ┃\n ┃  Red or Blue?\n ┃\n ┃  1. Red\n ┃     Choose Red\n \
+                    ┃  2. Blue\n ┃     Choose Blue\n ┃  3. Type your own answer\n ┃\n ┃  ↑↓      enter    \
+                    esc\n ┃  select  submit   dismiss\n ┃\n";
+    reads_433(
+        "opencode",
+        &[
+            (
+                "a turn",
+                under("⬝⬝⬝⬝■■shift+tab agents  ctrl+p commands"),
+                Working,
+            ),
+            (
+                "a turn, its hint cut",
+                under("■■■■■■■esc...rupt  16.0K (2%)"),
+                Working,
+            ),
+            (
+                "a turn, told to keep still",
+                under("[⋯]esc in...rupt  16.0K (2%)"),
+                Working,
+            ),
+            (
+                "a turn that is over",
+                under("…/work:master  16.1K (2%)"),
+                Ready,
+            ),
+            ("a question", question.to_owned(), Asking),
+        ],
+    );
+}
+
+/// What Codex asks before it starts is known by its keys. A narrow pane folds
+/// them, and leaves out what is past its last row.
+#[test]
+fn status_433_codex_asks_before_it_starts_in_a_narrow_pane() {
+    use ScreenState::{Asking, Hidden};
+    reads_433(
+        "codex",
+        &[
+            (
+                "the folder, with its last key out of view",
+                "  Folder access\n  ~/dev/app\n  Trust this folder? Codex\n  can read, edit, and run\n  files \
+                 here, subject to\n  your permission settings.\n  Folder settings can run\n  code \
+                 automatically, even\n  without a model request.\n  Continue only if you trust\n  these \
+                 files. Your trust\n  decision will be saved.\n  1. Trust and continue\n› 2. Back to Agent \
+                 Command\n     Center\n  enter continue · esc back\n"
+                    .to_owned(),
+                Asking,
+            ),
+            (
+                "a newer model, with its last key folded",
+                "  Meet GPT-6 Sol\n\n  A great daily driver for\n  complex tasks.\n\n› 1. Try new model\n  2. \
+                 Use existing model\n\n  enter/esc confirm · ⌃c\n  quit\n"
+                    .to_owned(),
+                Asking,
+            ),
+            (
+                "a list of the person's own",
+                "  Select Model\n\n› 1. gpt-6-sol (current)\n  2. gpt-5.5\n\n  enter select · esc back\n"
+                    .to_owned(),
+                Hidden,
+            ),
+            (
+                "the status, whose last key has only its name",
+                "  >_ Session status\n\n   Overview   Configuration\n\n  Model:          gpt-6-sol\n\n  ←→  \
+                 ↑/↓/j/k  c all  esc\n"
+                    .to_owned(),
+                Hidden,
+            ),
+            (
+                "the hooks, whose last key is out of view",
+                "  Hooks\n\n  Event\n  Active/Installed\n\n  PreToolUse          1/1\n› PermissionRequest   \
+                 0/1 !\n  PostToolUse         0/1 !\n↓\n\n  t trust all · enter review ·\n"
+                    .to_owned(),
+                Hidden,
+            ),
+        ],
+    );
 }
