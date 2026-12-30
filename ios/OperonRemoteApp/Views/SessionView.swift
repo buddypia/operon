@@ -65,10 +65,8 @@ struct SessionView: View {
     @FocusState private var composerFocused: Bool
     @State private var showingDetail = false
     @State private var showingSwitcher = false
-    @State private var confirmStop = false
-    @State private var confirmRestart = false
+    @State private var sessionPrompt: SessionPrompt?
     @State private var hasSeenSession = false
-    @State private var stopping = false
     @State private var keyTaps = 0
     @State private var copiedToast: String?
     @State private var confirmSlash: SlashCommand?
@@ -149,7 +147,13 @@ struct SessionView: View {
             if heightClass != .compact && (widthClass == .regular || !anyKeyboardActive), let session {
                 let tabs = manager.sessions(inProject: session.project_id)
                 if tabs.count > 1 && !manager.isArchived(sessionId) {
-                    SessionTabs(sessions: tabs, current: sessionId, select: switchTo)
+                    SessionTabs(
+                        sessions: tabs,
+                        current: sessionId,
+                        prompt: $sessionPrompt,
+                        select: switchTo,
+                        onArchived: leaveArchivedSession
+                    )
                 }
             }
             if !compactKeyboard && !typingOnPhone { modeBar }
@@ -267,28 +271,8 @@ struct SessionView: View {
             } message: { url in
                 Text(url.absoluteString)
             }
-            .alert("セッションを停止しますか？", isPresented: $confirmStop) {
-                Button("停止", role: .destructive) {
-                    stopping = true
-                    manager.stopSession(sessionId) { result in
-                        stopping = false
-                        if case .success = result {
-                            leaveEndedSession()
-                        }
-                    }
-                }
-                .disabled(stopping)
-                Button("キャンセル", role: .cancel) {}
-            } message: {
-                Text("Mac 上の tmux プロセスを終了します。作業ディレクトリのファイルは保持されます。")
-            }
-            .alert("セッションを再起動しますか？", isPresented: $confirmRestart) {
-                Button("再起動") {
-                    manager.restartSession(sessionId)
-                }
-                Button("キャンセル", role: .cancel) {}
-            } message: {
-                Text("停止・失敗状態のセッションを Mac 側で再起動します。")
+            .sessionPrompts($sessionPrompt) { stopped in
+                if stopped == sessionId { leaveEndedSession() }
             }
             .confirmationDialog(
                 "\(confirmSlash?.command ?? "") を送信しますか？",
@@ -373,6 +357,12 @@ struct SessionView: View {
             .onChange(of: manager.lockGeneration) { _, _ in
                 cleanupFileViewingState()
             }
+            .onChange(of: sessionPrompt) { _, prompt in
+                // The keyboard belongs to the name being typed.
+                guard prompt != nil else { return }
+                composerFocused = false
+                keyboardActive = false
+            }
             .onDisappear {
                 keyboardActive = false
                 radialMenuOpen = false
@@ -450,13 +440,18 @@ struct SessionView: View {
         showingDetail = false
         showingSwitcher = false
         confirmSlash = nil
-        confirmStop = false
-        confirmRestart = false
+        sessionPrompt = nil
         composerFocused = false
         keyboardActive = false
         cleanupFileViewingState()
         manager.unsubscribeTerminal(sessionId: sessionId)
         router.leaveSession(sessionId)
+    }
+
+    private func leaveArchivedSession(_ archived: String) {
+        if archived == sessionId, router.path.last == .session(archived) {
+            router.path.removeLast()
+        }
     }
 
     private func cleanupFileViewingState() {
@@ -1749,92 +1744,38 @@ struct SessionView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
+            // Kept short, or 「停止」 at its end is off the screen (change 434):
+            // what the title, the dock or its ＋ menu opens is not repeated.
             Menu {
-                Button {
-                    showingSwitcher = true
-                } label: {
-                    Label("開いているセッションを切り替え", systemImage: "rectangle.stack")
-                }
-                if manager.permissionMode.allowsChatAndApprove,
-                   !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
-                    Button {
-                        showingSlashCommands = true
-                    } label: {
-                        Label("スラッシュコマンド", systemImage: "command")
-                    }
-                    .disabled(!manager.phase.isOnline)
-                }
-                Button {
-                    showingDetail = true
-                } label: {
-                    Label("会話と差分", systemImage: "doc.text.magnifyingglass")
-                }
                 Button {
                     showingFilesSheet = true
                 } label: {
                     Label("ファイル一覧", systemImage: "folder")
                 }
                 .disabled(!manager.phase.isOnline)
-                Button {
-                    copyExpiring(TerminalText.plain(lines))
-                } label: {
-                    Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
-                }
-                .disabled(lines.isEmpty)
-                if manager.phase.isOnline, manager.permissionMode.allowsFullControl {
+                if !manager.permissionMode.allowsChatAndApprove {
+                    // Read-only draws no dock, so no ＋ menu holds these.
                     Button {
-                        if let text = UIPasteboard.general.string, !text.isEmpty {
-                            paste(text)
-                        }
+                        showingDetail = true
                     } label: {
-                        Label("クリップボードを貼り付け", systemImage: "doc.on.clipboard")
-                    }
-                }
-                Toggle(isOn: $wrapLines) {
-                    Label("行を折り返す", systemImage: "text.word.spacing")
-                }
-                Button {
-                    fontSize = min(20, fontSize + 1)
-                } label: {
-                    Label("文字を大きく", systemImage: "plus.magnifyingglass")
-                }
-                Button {
-                    fontSize = max(6, fontSize - 1)
-                } label: {
-                    Label("文字を小さく", systemImage: "minus.magnifyingglass")
-                }
-                if session != nil, manager.phase.isOnline, manager.permissionMode.allowsFullControl {
-                    Divider()
-                    if manager.isArchived(sessionId) {
-                        Button {
-                            manager.setArchived(false, sessionId: sessionId)
-                        } label: {
-                            Label("一覧に戻す", systemImage: "tray.and.arrow.up")
-                        }
-                    } else if session?.pinned == true {
-                        Label("ピン留め中", systemImage: "pin.fill")
-                    } else {
-                        Button {
-                            manager.setArchived(true, sessionId: sessionId) { result in
-                                if case .success = result, router.path.last == .session(sessionId) {
-                                    router.path.removeLast()
-                                }
-                            }
-                        } label: {
-                            Label("アーカイブ", systemImage: "archivebox")
-                        }
+                        Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                     }
                     Button {
-                        confirmRestart = true
+                        copyExpiring(TerminalText.plain(lines))
                     } label: {
-                        Label("セッションを再起動", systemImage: "arrow.clockwise")
+                        Label("出力をコピー（60秒消去）", systemImage: "doc.on.doc")
                     }
-                    Button(role: .destructive) {
-                        confirmStop = true
-                    } label: {
-                        Label("セッションを停止", systemImage: "stop.circle")
+                    .disabled(lines.isEmpty)
+                    Toggle(isOn: $wrapLines) {
+                        Label("行を折り返す", systemImage: "text.word.spacing")
                     }
-                    .disabled(stopping || session?.state == "stopping")
+                }
+                if let session {
+                    Section {
+                        SessionActionItems(session: session, prompt: $sessionPrompt) {
+                            leaveArchivedSession(session.id)
+                        }
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -1852,11 +1793,16 @@ struct SessionView: View {
     }
 }
 
+/// The project's open sessions. As on a Mac tab, a long press opens a session's
+/// menu; so does a tap on the tab already shown, which selects nothing.
 private struct SessionTabs: View {
+    @EnvironmentObject private var manager: RemoteConnectionManager
     @ScaledMetric(relativeTo: .subheadline) private var tabWidth: CGFloat = 205
     let sessions: [RemoteSessionEntry]
     let current: String
+    @Binding var prompt: SessionPrompt?
     let select: (String) -> Void
+    let onArchived: (String) -> Void
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -1864,23 +1810,14 @@ private struct SessionTabs: View {
                 HStack(spacing: 3) {
                     ForEach(sessions) { tab in
                         let selected = current == tab.id
-                        Button { select(tab.id) } label: {
-                            HStack(spacing: 8) {
-                                SessionMark(session: tab, size: 20)
-                                if tab.pinned { Image(systemName: "pin.fill").font(.caption2) }
-                                Text(tab.name)
-                                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                        Group {
+                            if selected && manager.canManageSessions {
+                                Menu { actions(tab) } label: { label(tab, selected: true, opensMenu: true) }
+                                    .accessibilityHint("名前の変更や停止のメニューを開きます")
+                            } else {
+                                Button { select(tab.id) } label: { label(tab, selected: selected) }
+                                    .contextMenu { actions(tab) }
                             }
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: tabWidth, minHeight: 44)
-                            .foregroundStyle(selected ? OperonPalette.text : OperonPalette.textMuted)
-                            .background(selected ? OperonPalette.rowSelected : .clear)
-                            .overlay(alignment: .bottom) {
-                                if selected { Rectangle().fill(OperonPalette.accent).frame(height: 2) }
-                            }
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(tab.name)、\(agentLabel(tab.agent))、\(tab.stateLabel)")
@@ -1893,6 +1830,34 @@ private struct SessionTabs: View {
             .onAppear { scroll.scrollTo(current, anchor: .center) }
             .onChange(of: sessions.map(\.id)) { _, _ in scroll.scrollTo(current, anchor: .center) }
         }
+    }
+
+    private func actions(_ tab: RemoteSessionEntry) -> some View {
+        SessionActionItems(session: tab, prompt: $prompt) { onArchived(tab.id) }
+    }
+
+    private func label(_ tab: RemoteSessionEntry, selected: Bool, opensMenu: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            SessionMark(session: tab, size: 20)
+            if tab.pinned { Image(systemName: "pin.fill").font(.caption2) }
+            Text(tab.name)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if opensMenu {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: tabWidth, minHeight: 44)
+        .foregroundStyle(selected ? OperonPalette.text : OperonPalette.textMuted)
+        .background(selected ? OperonPalette.rowSelected : .clear)
+        .overlay(alignment: .bottom) {
+            if selected { Rectangle().fill(OperonPalette.accent).frame(height: 2) }
+        }
+        .contentShape(Rectangle())
     }
 }
 

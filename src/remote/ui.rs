@@ -511,6 +511,36 @@ impl OperonApp {
                     }
                 }
             }
+            RemoteWorkspaceAction::RenameSession { session_id, name } => {
+                // One line, as the Mac's own field gives it. An inline rename
+                // open on the Mac is left alone: only the record changes here.
+                let line: String = name
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                let name: String = line.trim().chars().take(80).collect();
+                if name.is_empty() {
+                    return Err(
+                        tr("セッション名は空にできません。前の名前のままにしました。").to_owned(),
+                    );
+                }
+                let previous_store = self.store.clone();
+                let Some(session) = self
+                    .store
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == *session_id)
+                else {
+                    return Err(tr("セッションが見つかりません。").to_owned());
+                };
+                session.name = name;
+                session.auto_named = false;
+                if !self.persist() {
+                    self.store = previous_store;
+                    return refused(self, "");
+                }
+                Ok(None)
+            }
             RemoteWorkspaceAction::RefreshUsage => {
                 self.trigger_usage_refresh();
                 let missing_models = WORKSPACE_LAUNCH_CHOICES.into_iter().any(|choice| {
