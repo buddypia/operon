@@ -169,6 +169,29 @@ pub(crate) fn terminal_file_kind_badge(
     }
 }
 
+/// Open `path` with its default macOS app, falling back to revealing it in
+/// Finder when launching fails for an existing file (for example when no app is
+/// registered for an unknown extension, dotfile, or extensionless file).
+pub(crate) fn open_path_with_finder_fallback<O, R>(
+    path: &Path,
+    open_default: O,
+    reveal_in_finder: R,
+) -> Result<()>
+where
+    O: FnOnce(&Path) -> Result<()>,
+    R: FnOnce(&Path) -> Result<()>,
+{
+    match open_default(path) {
+        Ok(()) => Ok(()),
+        Err(err) if path.exists() => reveal_in_finder(path).with_context(|| format!("{err:#}")),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn open_path_or_reveal(path: &Path) -> Result<()> {
+    open_path_with_finder_fallback(path, open_path, reveal_path)
+}
+
 /// Whether the menu goes away this frame: a row was chosen, Escape was
 /// pressed, or the primary button went down somewhere other than the menu.
 pub(crate) fn terminal_path_menu_closes(
@@ -374,14 +397,12 @@ impl OperonApp {
                 self.request_system_action(tr("ブラウザで開く"), move || {
                     open_html_in_browser(&owned)
                 });
-                self.notice = Some(tr("ブラウザで開いています…").into());
             }
             TerminalPathAction::PlayVideo => {
                 let owned = path.to_path_buf();
                 self.request_system_action(tr("動画ソフトで再生"), move || {
                     open_path(&owned)
                 });
-                self.notice = Some(tr("動画ソフトで開いています…").into());
             }
             TerminalPathAction::PlayAudio => {
                 let owned = path.to_path_buf();
@@ -389,14 +410,12 @@ impl OperonApp {
                     tr("オーディオプレーヤーで再生"),
                     move || open_path(&owned),
                 );
-                self.notice = Some(tr("オーディオプレーヤーで開いています…").into());
             }
             TerminalPathAction::OpenWithDefaultApp => {
                 let owned = path.to_path_buf();
                 self.request_system_action(tr("既定のアプリで開く"), move || {
-                    open_path(&owned)
+                    open_path_or_reveal(&owned)
                 });
-                self.notice = Some(tr("既定のアプリで開いています…").into());
             }
             TerminalPathAction::PreviewInOperon => {
                 if let Some((project, root, relative)) =
@@ -439,7 +458,7 @@ impl OperonApp {
             }
             TerminalPathAction::CopyPath => {
                 ctx.copy_text(path.display().to_string());
-                self.notice = Some(tr("パスをコピーしました。").into());
+                self.notice_briefly(tr("パスをコピーしました。"));
             }
         }
     }
@@ -470,7 +489,7 @@ impl OperonApp {
             }
             TerminalPathMenuChoice::CopyPath => {
                 ctx.copy_text(path.display().to_string());
-                self.notice = Some(tr("パスをコピーしました。").into());
+                self.notice_briefly(tr("パスをコピーしました。"));
             }
         }
     }
@@ -514,7 +533,7 @@ impl OperonApp {
         let mut chosen = None;
         let frame = egui::Frame::window(ui.style())
             .fill(palette.raised)
-            .stroke(egui::Stroke::new(1.0_f32, palette.border_strong))
+            .stroke(egui::Stroke::new(1.0_f32, palette.border))
             .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .inner_margin(egui::Margin::same(SPACE_SM as i8));
         let mut window = egui::Window::new(tr("パスの操作"))
@@ -787,7 +806,7 @@ impl OperonApp {
             }) {
             Some(pair) => pair,
             None => {
-                self.notice = Some(tr("このセッションのプロジェクトが見つかりません。").into());
+                self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
                 return None;
             }
         };
@@ -861,7 +880,7 @@ impl OperonApp {
         };
 
         let Some(resolved) = resolved else {
-            self.notice = Some(tf!("ファイルが見つかりません: {p0}", p0 = path));
+            self.notice_failed(tf!("ファイルが見つかりません: {p0}", p0 = path));
             return None;
         };
 
@@ -888,7 +907,7 @@ impl OperonApp {
             }) {
             Some(pair) => pair,
             None => {
-                self.notice = Some(tr("このセッションのプロジェクトが見つかりません。").into());
+                self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
                 return None;
             }
         };

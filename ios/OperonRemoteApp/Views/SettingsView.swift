@@ -17,19 +17,20 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            Section("接続情報 (E2EE)") {
+            Section("接続情報（E2EE）") {
                 infoRow("ステータス", value: manager.phase.label)
-                infoRow("ホストMac", value: manager.pairedHost?.hostName ?? "-")
-                infoRow("権限モード", value: manager.permissionMode.displayLabel)
-                infoRow("リレーURL", value: manager.pairedHost?.relayOrigin ?? "-")
-                infoRow("チャンネルID", value: manager.pairedHost.map { String($0.channelId.prefix(16)) + "…" } ?? "-")
+                infoRow("ホスト Mac", value: manager.pairedHost?.hostName ?? "-")
+                infoRow("操作権限", value: manager.permissionMode.displayLabel)
+                infoRow("リレー URL", value: manager.pairedHost?.relayOrigin ?? "-")
+                infoRow("チャンネル ID", value: manager.pairedHost.map { String($0.channelId.prefix(16)) + "…" } ?? "-")
             }
+            .listRowBackground(OperonPalette.bgCard)
 
-            Section("デバイス鍵 (iOS Keychain)") {
-                infoRow("Client ID", value: manager.identity?.clientId ?? "-")
+            Section("この端末の鍵（iOS Keychain）") {
+                infoRow("端末 ID", value: manager.identity?.clientId ?? "-")
                 if let allowHash = manager.identity?.allowHash {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Allow Hash")
+                        Text("許可ハッシュ")
                             .font(.caption)
                             .foregroundStyle(OperonPalette.textMuted)
                         Text(allowHash)
@@ -39,24 +40,26 @@ struct SettingsView: View {
                     }
                 }
             }
+            .listRowBackground(OperonPalette.bgCard)
 
             Section("セキュリティ") {
                 Toggle("Face ID / パスコードロック", isOn: biometricLockBinding)
                     .tint(OperonPalette.accent)
             }
+            .listRowBackground(OperonPalette.bgCard)
 
             Section {
                 if manager.authRequired {
                     Button("リレーからサインアウト") {
                         manager.signOutOwner()
                     }
-                    .foregroundStyle(OperonPalette.warning)
                 }
 
                 Button("ペアリング情報を削除", role: .destructive) {
                     confirmForget = true
                 }
             }
+            .listRowBackground(OperonPalette.bgCard)
         }
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
@@ -67,7 +70,7 @@ struct SettingsView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("このiPhoneに保存されているホスト情報のみ削除します。再接続するにはMacから新しいQRコードをスキャンしてください。")
+            Text("この端末に保存されているホスト情報のみ削除します。再接続するには Mac の新しい QR コードを読み取ってください。")
         }
         .alert(
             "ロック設定を変更できません",
@@ -90,7 +93,7 @@ struct SettingsView: View {
         if enabled {
             guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
                 lockErrorMessage = authError?.localizedDescription
-                    ?? "デバイス認証を利用できません。iOSの「設定」でパスコードまたはFace IDを有効にしてください。"
+                    ?? "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。"
                 return
             }
             if !manager.setBiometricLockEnabled(true) {

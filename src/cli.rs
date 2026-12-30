@@ -933,8 +933,14 @@ pub(crate) fn check_transcript_resume_readiness(path: &Path) -> TranscriptResume
         return TranscriptResumeReadiness::EmptyOrMissing;
     }
 
-    let Ok(text) = std::str::from_utf8(&content) else {
-        return TranscriptResumeReadiness::EmptyOrMissing;
+    let text = match std::str::from_utf8(&content) {
+        Ok(text) => text,
+        // Cut inside its last character, as a line of Japanese often is
+        // (change 436): a truncated line like any other.
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&content[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return TranscriptResumeReadiness::EmptyOrMissing,
     };
 
     let Some(last_line) = text.lines().rfind(|l| !l.trim().is_empty()) else {
@@ -1172,7 +1178,7 @@ pub(crate) fn recover_managed_opencode_session_in(
             Ok(Some(session.clone()))
         }
         _ => Err(tr(
-            "この管理セッションに一致する OpenCode 履歴が複数あります。誤った会話を復元しないよう、中止します",
+            "この管理セッションに一致する OpenCode 履歴が複数あります。誤った会話を復元しないよう、中止します。",
         )
         .into()),
     }
@@ -1323,7 +1329,7 @@ pub(crate) fn recover_managed_claude_session_in_workspaces(
         [(_, _, session)] => Ok(Some(session.clone())),
         [(first_distance, _, session), (second_distance, _, _), ..]
             if first_distance < second_distance => Ok(Some(session.clone())),
-        _ => Err(tr("この管理セッションに一致する Claude 履歴が複数あります。誤った会話を復元しないよう、中止します").into()),
+        _ => Err(tr("この管理セッションに一致する Claude 履歴が複数あります。誤った会話を復元しないよう、中止します。").into()),
     }
 }
 
@@ -1419,7 +1425,7 @@ pub(crate) fn recover_managed_codex_session_in_workspaces(
         {
             Ok(Some(session.clone()))
         }
-        _ => Err(tr("この管理セッションに一致する Codex 履歴が複数あります。誤った会話を復元しないよう、中止します").into()),
+        _ => Err(tr("この管理セッションに一致する Codex 履歴が複数あります。誤った会話を復元しないよう、中止します。").into()),
     }
 }
 
@@ -1514,7 +1520,7 @@ pub(crate) fn recover_managed_antigravity_session_in_workspaces(
         {
             Ok(Some(session.clone()))
         }
-        _ => Err(tr("この管理セッションに一致する Antigravity の会話が複数あります。誤った会話を復元しないよう、中止します").into()),
+        _ => Err(tr("この管理セッションに一致する Antigravity の会話が複数あります。誤った会話を復元しないよう、中止します。").into()),
     }
 }
 
@@ -2013,13 +2019,13 @@ pub(crate) fn snapshot_native_transcript(
     // world-traversable root is still reachable by path.
     create_private_directory(archive_root).with_context(|| {
         tf!(
-            "共有セッションディレクトリ {p0} の作成",
+            "共有セッションフォルダ {p0} の作成",
             p0 = archive_root.display()
         )
     })?;
     create_private_directory(&import_directory).with_context(|| {
         tf!(
-            "共有セッションディレクトリ {p0} の作成",
+            "共有セッションフォルダ {p0} の作成",
             p0 = import_directory.display()
         )
     })?;
@@ -2048,7 +2054,7 @@ pub(crate) fn snapshot_native_transcript(
         .and_then(|directory| directory.sync_all())
         .with_context(|| {
             tf!(
-                "共有セッションディレクトリ {p0} の同期",
+                "共有セッションフォルダ {p0} の同期",
                 p0 = import_directory.display()
             )
         })?;

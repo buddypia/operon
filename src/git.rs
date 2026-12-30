@@ -20,11 +20,28 @@ pub(crate) use setup::*;
 ///
 /// `no_git_command_in_the_crate_can_inherit_the_session_repository` fails on a
 /// raw git `Command` built anywhere under `src/` but here.
+///
+/// `GIT_OPTIONAL_LOCKS=0` keeps `git status` a read (change 435). It otherwise
+/// saves what it learnt about the files into the index, behind the same
+/// `index.lock` a commit needs: Operon asks for it over and over beside an
+/// agent's own git, and one stopped just after it made the lock leaves it
+/// there. A command that writes still takes the locks it needs, and so does
+/// `git diff`, for a moment at its end, when only a file's time has changed:
+/// the setting that stops that also lists such files as changed.
 pub(crate) fn git_command(path: &Path) -> Command {
     let mut command = on_command_path(Command::new("git"));
-    forget_inherited_repository(&mut command).current_dir(path);
+    forget_inherited_repository(&mut command)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(path);
     command
 }
+
+/// Given to a git that ends by starting `git maintenance run --auto`, which
+/// packs the refs — one lock file each — before it returns and so inside this
+/// command's deadline (change 435). A deadline that lands there leaves locks
+/// even when git is asked to end, and reports a commit or a merge that is
+/// already made as a failure. The agents' and the person's own git still do it.
+const WITHOUT_AUTO_MAINTENANCE: [&str; 2] = ["-c", "maintenance.auto=false"];
 
 /// Strips every variable that would point a git — this one, or one a child
 /// process spawns — at the session's repository instead of the one it was
@@ -74,6 +91,26 @@ pub(crate) fn git_output_allowing_limited(
             String::from_utf8_lossy(&limited.output.stderr).to_string()
         ))
     }
+}
+
+/// What `git status` says about the working tree at `path`.
+pub(crate) fn read_git_changes(path: &Path) -> UiResult<GitChangesSnapshot> {
+    let read = |arguments: &[&str]| git_output(path, arguments).map_err(|error| error.to_string());
+    let status = read(&["status", "--short", "--branch"])?;
+    let porcelain = read(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    Ok(GitChangesSnapshot {
+        status,
+        files: parse_porcelain_changed_files(&porcelain),
+    })
+}
+
+/// The mark a file tree puts beside each changed path of `snapshot`.
+pub(crate) fn git_status_badges_of(snapshot: &GitChangesSnapshot) -> HashMap<String, String> {
+    snapshot
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.status.clone()))
+        .collect()
 }
 
 pub(crate) fn parse_porcelain_changed_files(output: &str) -> Vec<ChangedFile> {
@@ -940,7 +977,7 @@ pub(crate) fn resolve_project_file(root: &Path, relative: &Path) -> Result<PathB
     let path = root
         .join(relative)
         .canonicalize()
-        .with_context(|| format!("resolving file {}", relative.display()))?;
+        .with_context(|| tf!("ファイル {p0} の解決", p0 = relative.display()))?;
     if !path.starts_with(&root) {
         return Err(anyhow!(tf!("ファイルが選択中のプロジェクトの外にあります")));
     }
@@ -1059,7 +1096,7 @@ pub(crate) fn save_project_file(
     let current =
         fs::read(&path).with_context(|| tf!("{p0} の読み込み", p0 = relative.display()))?;
     if current.as_slice() != expected.as_bytes() {
-        return Err(anyhow!(tf!("このファイルは開いたあとに変更されています。上書きすると、その変更が失われます。再読み込みしてください。")));
+        return Err(anyhow!(tf!("このファイルは開いたあとに変更されています。上書きすると、その変更が失われます。読み直してください。")));
     }
     let mode = fs::metadata(&path)
         .ok()
@@ -1085,7 +1122,7 @@ pub(crate) fn write_project_file_atomically(
 ) -> Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| anyhow!(tf!("保存先の親ディレクトリがありません")))?;
+        .ok_or_else(|| anyhow!(tf!("保存先の親フォルダがありません")))?;
     let temporary = parent.join(format!(
         ".{}.tmp-{}",
         path.file_name()
@@ -1401,7 +1438,7 @@ pub(crate) fn create_worktree_from_mainline(
     }
     let Some(base) = detect_worktree_base(project) else {
         return Err(tr(
-            "このリポジトリの起点ブランチを判定できませんでした。origin/HEAD、origin/main、main のいずれかが必要です。",
+            "プロジェクトのメインラインブランチを検出できませんでした。origin/HEAD、origin/main、origin/master、main、master のいずれかが必要です。",
         )
         .into());
     };
@@ -1919,6 +1956,8 @@ pub(crate) fn session_eligible_for_auto_rename(session: &Session) -> bool {
 /// Where this branch stands against the branch it pushes to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UpstreamState {
+    /// The checked-out branch, `None` when it could not be read.
+    pub(crate) branch: Option<String>,
     /// `None` when the branch has never been pushed.
     pub(crate) upstream: Option<String>,
     pub(crate) ahead: usize,
@@ -1933,6 +1972,11 @@ pub(crate) struct UpstreamState {
 /// ahead, and reading those the wrong way round would turn "you are behind,
 /// pull first" into a push over somebody else's work.
 pub(crate) fn git_upstream_state(path: &Path) -> Result<UpstreamState> {
+    let branch = git_branch(path).ok().filter(|branch| !branch.is_empty());
+    let unpushed = UpstreamState {
+        branch: branch.clone(),
+        ..UpstreamState::default()
+    };
     let Ok(upstream) = command_output_in_dir(
         "git",
         [
@@ -1943,11 +1987,11 @@ pub(crate) fn git_upstream_state(path: &Path) -> Result<UpstreamState> {
         ],
         path,
     ) else {
-        return Ok(UpstreamState::default());
+        return Ok(unpushed);
     };
     let upstream = upstream.trim().to_owned();
     if upstream.is_empty() {
-        return Ok(UpstreamState::default());
+        return Ok(unpushed);
     }
     let range = format!("{upstream}...HEAD");
     let counts = command_output_in_dir(
@@ -1965,6 +2009,7 @@ pub(crate) fn git_upstream_state(path: &Path) -> Result<UpstreamState> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     Ok(UpstreamState {
+        branch,
         upstream: Some(upstream),
         ahead,
         behind,
@@ -2168,6 +2213,7 @@ pub(crate) fn git_record_staged(path: &Path, message: &str) -> Result<String> {
     command
         .args(["-C"])
         .arg(path)
+        .args(WITHOUT_AUTO_MAINTENANCE)
         .args(["commit", "-m", message]);
     let output = run_command_with_timeout(&mut command, Duration::from_secs(60))?;
     if output.status.success() {
@@ -2437,13 +2483,12 @@ pub(crate) fn list_pull_requests(project: &Path) -> Result<Vec<PullRequest>> {
         ],
         project,
     )?;
-    serde_json::from_str(&output).context(tr("GitHub CLI のプルリクエストデータの解析"))
+    serde_json::from_str(&output).context(tr("GitHub CLI の PR データの解析"))
 }
-pub(crate) fn summarize_checks(checks: &[PrCheck]) -> String {
-    if checks.is_empty() {
-        return tr("なし").into();
-    }
-    let failed = checks
+
+/// How many of a PR's checks did not pass.
+pub(crate) fn failed_checks(checks: &[PrCheck]) -> usize {
+    checks
         .iter()
         .filter(|check| {
             matches!(
@@ -2451,7 +2496,14 @@ pub(crate) fn summarize_checks(checks: &[PrCheck]) -> String {
                 Some("FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED")
             )
         })
-        .count();
+        .count()
+}
+
+pub(crate) fn summarize_checks(checks: &[PrCheck]) -> String {
+    if checks.is_empty() {
+        return tr("なし").into();
+    }
+    let failed = failed_checks(checks);
     let pending = checks
         .iter()
         .filter(|check| {
@@ -2476,8 +2528,9 @@ pub(crate) fn review_decision_label(decision: Option<&str>) -> &str {
     match decision {
         Some("APPROVED") => tr("承認済み"),
         Some("CHANGES_REQUESTED") => tr("変更を要求"),
-        Some("REVIEW_REQUIRED") => tr("レビュー待ち"),
-        None => tr("レビュー未設定"),
+        Some("REVIEW_REQUIRED") => tr("必要"),
+        // `gh` writes an empty string for a pull request that asks for none.
+        None | Some("") => tr("なし"),
         Some(other) => other,
     }
 }
@@ -2533,7 +2586,7 @@ pub(crate) fn git_land_worktree(
 
     if branch == mainline {
         anyhow::bail!(tf!(
-            "マージ元とマージ先が同じブランチです ({mainline})。",
+            "マージ元とマージ先が同じブランチです（{mainline}）。",
             mainline = mainline
         ));
     }
@@ -2542,7 +2595,7 @@ pub(crate) fn git_land_worktree(
     let current_branch = current_branch_raw.trim();
     if current_branch != mainline {
         anyhow::bail!(tf!(
-            "メイン作業ツリーが {mainline} ではなく {current} にあります。メイン作業ツリーで {mainline} をチェックアウトしてからマージしてください。",
+            "メインの worktree が {mainline} ではなく {current} にあります。メインの worktree で {mainline} をチェックアウトしてからマージしてください。",
             mainline = mainline,
             current = current_branch
         ));
@@ -2553,12 +2606,12 @@ pub(crate) fn git_land_worktree(
     // middle of it. Running our merge into theirs would fail, and undoing ours
     // would undo theirs.
     if merge_head_exists(project)? {
-        anyhow::bail!(tr("メイン作業ツリーで別のマージが進行中のため取り込めません。そのマージを完了するか中止してから、もう一度お試しください。"));
+        anyhow::bail!(tr("メインの worktree で別のマージが進行中のため取り込めません。そのマージを完了するか中止してから、もう一度お試しください。"));
     }
 
     let proj_status = git_output(project, &["status", "--porcelain"])?;
     if !proj_status.trim().is_empty() {
-        anyhow::bail!(tr("メインの作業ツリーに未コミットの変更があるためマージできません。メイン作業ツリーをクリーンにしてください。"));
+        anyhow::bail!(tr("メインの worktree に未コミットの変更があるためマージできません。メインの worktree をクリーンにしてください。"));
     }
 
     let range = format!("{mainline}..{branch}");
@@ -2576,7 +2629,9 @@ pub(crate) fn git_land_worktree(
         .trim()
         .to_owned();
     let mut merge_cmd = git_command(project);
-    merge_cmd.args(["merge", "--no-ff", "--no-edit", "--", branch]);
+    merge_cmd
+        .args(WITHOUT_AUTO_MAINTENANCE)
+        .args(["merge", "--no-ff", "--no-edit", "--", branch]);
     // A timeout or a spawn error is a failed merge too: either can leave
     // `MERGE_HEAD` behind, so it takes the same undo as a non-zero exit.
     let failure = match run_command_with_timeout(&mut merge_cmd, Duration::from_secs(60)) {
@@ -2685,7 +2740,7 @@ fn undo_failed_landing(project: &Path, mainline: &str, before: &str, reason: &st
         .is_ok_and(|status| status.trim().is_empty());
     if !(head_unchanged && merge_gone && tree_clean) {
         return tf!(
-            "マージを取り消せませんでした。メイン作業ツリーにマージ途中の状態が残っています: {err}",
+            "マージを取り消せませんでした。メインの worktree にマージ途中の状態が残っています: {err}",
             err = abort_failure
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| reason.to_owned())
@@ -2783,7 +2838,7 @@ pub(crate) fn git_create_checkpoint(
         .map_err(|e| anyhow!("{e}"))?;
     if !add_out.status.success() {
         let err = String::from_utf8_lossy(&add_out.stderr).trim().to_owned();
-        anyhow::bail!("Failed to index working tree for checkpoint: {err}");
+        anyhow::bail!("{err}");
     }
 
     let mut write_cmd = git_command(worktree);
@@ -2793,7 +2848,7 @@ pub(crate) fn git_create_checkpoint(
         .map_err(|e| anyhow!("{e}"))?;
     if !write_out.status.success() {
         let err = String::from_utf8_lossy(&write_out.stderr).trim().to_owned();
-        anyhow::bail!("Failed to write tree for checkpoint: {err}");
+        anyhow::bail!("{err}");
     }
     let tree_sha = String::from_utf8_lossy(&write_out.stdout).trim().to_owned();
 
@@ -2822,7 +2877,7 @@ pub(crate) fn git_create_checkpoint(
             let err = String::from_utf8_lossy(&commit_out.stderr)
                 .trim()
                 .to_owned();
-            anyhow::bail!("Failed to commit tree for checkpoint: {err}");
+            anyhow::bail!("{err}");
         }
         let commit_sha = String::from_utf8_lossy(&commit_out.stdout)
             .trim()
@@ -2841,7 +2896,7 @@ pub(crate) fn git_create_checkpoint(
         attempts += 1;
         if attempts >= 8 {
             let err = String::from_utf8_lossy(&ref_out.stderr).trim().to_owned();
-            anyhow::bail!("Failed to update ref for checkpoint: {err}");
+            anyhow::bail!("{err}");
         }
     };
 
@@ -2920,7 +2975,7 @@ pub(crate) fn git_diff_checkpoint(worktree: &Path, commit_sha: &str) -> Result<S
     if truncated {
         Ok(format!(
             "{diff_text}\n\n{}",
-            tr("[差分が 1MB を超えたため切り詰められました]")
+            tr("[差分が 1 MB を超えたため切り詰められました]")
         ))
     } else {
         Ok(diff_text)
@@ -2962,14 +3017,14 @@ pub(crate) fn list_prompt_templates(project_path: Option<&Path>) -> Vec<PromptTe
         },
         PromptTemplate {
             id: "fix-ci".into(),
-            title: tr("CIエラーを解決して").into(),
+            title: tr("CI エラーを解決して").into(),
             content: tr("失敗している CI チェックやテストのエラーログを調査し、根本原因を特定して修正してください。").into(),
             is_custom: false,
         },
         PromptTemplate {
             id: "resolve-conflicts".into(),
             title: tr("マージコンフリクトを解消して").into(),
-            content: tr("main ブランチとの競合（コンフリクト）を特定し、意図を壊さないよう安全に解決してください。").into(),
+            content: tr("メインラインブランチとの競合（コンフリクト）を特定し、意図を壊さないよう安全に解決してください。").into(),
             is_custom: false,
         },
         PromptTemplate {
@@ -3366,6 +3421,27 @@ pub(crate) fn revision_diff_arguments(base: &DiffBase, file: &str) -> Result<Vec
 pub(crate) fn git_revision_diff(path: &Path, file: &str, base: &DiffBase) -> Result<String> {
     let arguments = revision_diff_arguments(base, file)?;
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let (mut diff, truncated) =
+        git_output_allowing_limited(path, &arguments, &[], GIT_DIFF_MAX_BYTES)?;
+    if truncated {
+        diff.push_str(&tf!(
+            "\n\n… 差分を {p0} KiB で切り詰めました",
+            p0 = GIT_DIFF_MAX_BYTES / 1024
+        ));
+    }
+    Ok(diff)
+}
+
+/// What a pull request from the branch checked out in `path` would carry: its
+/// commits since it left the mainline. Uncommitted work is not in it.
+pub(crate) fn git_branch_diff(path: &Path) -> Result<String> {
+    let Some(base) = detect_worktree_base(path) else {
+        anyhow::bail!(tr(
+            "プロジェクトのメインラインブランチを検出できませんでした。"
+        ));
+    };
+    let range = format!("{}...HEAD", base.qualified);
+    let arguments = ["diff", "--no-ext-diff", "--unified=3", &range, "--"];
     let (mut diff, truncated) =
         git_output_allowing_limited(path, &arguments, &[], GIT_DIFF_MAX_BYTES)?;
     if truncated {

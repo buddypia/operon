@@ -57,7 +57,8 @@ pub(crate) const LOGIN_SHELL_OUTPUT_MAX_BYTES: u64 = 256 * 1024;
 /// the read apart from an interactive start (as VS Code's
 /// `VSCODE_RESOLVING_ENVIRONMENT` does).
 pub(crate) const LOGIN_SHELL_RESOLVING_VARIABLE: &str = "OPERON_RESOLVING_ENVIRONMENT";
-pub(crate) const AGENTS: &[&str] = &["codex", "claude", "gemini", "opencode", "grok", "custom"];
+/// Every list of the agents is in the order of `WORKSPACE_LAUNCH_CHOICES`.
+pub(crate) const AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode", "grok", "custom"];
 /// `gemini` is retained as the persisted agent ID for backward compatibility.
 /// New sessions use Antigravity's current CLI executable.
 pub(crate) const ANTIGRAVITY_COMMAND: &str = "agy";
@@ -65,7 +66,7 @@ pub(crate) const ANTIGRAVITY_COMMAND: &str = "agy";
 /// Each destination receives a compact handoff bundle derived from the archived
 /// source transcript and launches a fresh native session with that bundle.
 pub(crate) const FULL_HISTORY_RESTORE_TARGETS: &[&str] =
-    &["codex", "claude", "gemini", "opencode", "grok"];
+    &["claude", "codex", "gemini", "opencode", "grok"];
 pub(crate) const HANDOFF_BUNDLE_MAX_TURNS: usize = 8;
 pub(crate) const HANDOFF_BUNDLE_TURN_MAX_CHARS: usize = 1_200;
 pub(crate) const HANDOFF_BUNDLE_MAX_BYTES: usize = 6_000;
@@ -178,6 +179,11 @@ pub(crate) const SIDEBAR_SECTION_MIN_H: f32 = 120.0;
 /// Least height the side panel shrinks to under the session list: its tab
 /// row and frame take about 56px and its body floors at 100px.
 pub(crate) const SIDEBAR_PANEL_MIN_H: f32 = 180.0;
+/// The pull-downs of the appearance settings, with room for the longest choice,
+/// 「ハイコントラスト（ダーク）」; and those of the automatic clean-up, which
+/// stand beside longer names.
+pub(crate) const APPEARANCE_CHOICE_W: f32 = 232.0;
+pub(crate) const CLEANUP_CHOICE_W: f32 = 160.0;
 /// Height a panel docked on the workspace's top or bottom edge starts at.
 pub(crate) const DOCK_DEFAULT_H: f32 = 240.0;
 /// Least height of a top or bottom edge: the side panel's own floor.
@@ -187,7 +193,7 @@ pub(crate) const DOCK_MAX_H: f32 = 560.0;
 /// Least width the terminal keeps whatever is docked beside it.
 pub(crate) const DOCK_CENTER_MIN_W: f32 = 300.0;
 /// Least height the terminal keeps whatever is docked above or below it: the
-/// pane's header and the terminal's own 320px floor.
+/// pane's header and the twelve rows tmux is told a terminal has at least.
 pub(crate) const DOCK_CENTER_MIN_H: f32 = 360.0;
 /// How far into the workspace, as a share of its span, a release still lands
 /// on the nearest edge. Past it on every side is the middle, which cancels.
@@ -477,8 +483,12 @@ pub(crate) const HOOK_ENTRY_TIMEOUT_SECONDS: u64 = 60;
 pub(crate) const HOOK_SEEN_TOOL_IDS_MAX: usize = 64;
 /// How many rows the quick-action palette draws. A palette is read by scanning
 /// it, and a list longer than a glance is a list nobody scans — the query is
-/// the way to narrow it, not the scrollbar.
-pub(crate) const PALETTE_RESULT_LIMIT: usize = 12;
+/// the way to narrow it, not the scrollbar. As many as there are fixed actions,
+/// which are what it lists before anything is typed.
+pub(crate) const PALETTE_RESULT_LIMIT: usize = 13;
+/// How many of the conversations found outside Operon the history's section for
+/// them draws, newest first. Each is a card with a picker of its own.
+pub(crate) const CLI_SESSIONS_SHOWN: usize = 12;
 /// How many of the choices made inside a folded section its header names before
 /// it says how many more there are. The header is one line on a screen that
 /// already has three numbered steps, and a header that wraps is a header that
@@ -657,7 +667,7 @@ pub(crate) const STATUSLINE_MARKER_PREFIX: &str = "claude-statusline-";
 pub(crate) const STATUSLINE_MARKER_SUFFIX: &str = ".installed";
 /// The longest run of characters after a dot that will still be read as a file
 /// extension. Past this it is a sentence, not a name.
-pub(crate) const TERMINAL_PATH_MAX_EXTENSION: usize = 12;
+pub(crate) const TERMINAL_PATH_MAX_EXTENSION: usize = 24;
 /// How many unresolved paths one frame may hand to the prober. The rows on
 /// screen are the only ones asked about, so this is a ceiling on a number that
 /// is already small.

@@ -149,11 +149,11 @@ final class AccountUsageTests: XCTestCase {
         XCTAssertEqual(entry.providerTokens?.last5h.cacheHitPercent, 80)
 
         let tokyo = TimeZone(secondsFromGMT: 9 * 3600)!
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo), "15分")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo), "15 分")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: tokyo), "まもなく")
         XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now - 1, now: now, timeZone: tokyo), "リセット済み（次回応答で更新）")
         XCTAssertTrue(AccountUsageFormat.detailedReset(resetsAt: now + 7_260, now: now, timeZone: tokyo).contains("あと 2 時間 1 分"))
-        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now), "3分前")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now), "3 分前")
         XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 30, now: now), "たった今")
     }
 }

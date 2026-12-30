@@ -29,17 +29,18 @@ public enum RemoteCryptoError: Error, LocalizedError, Equatable {
         case .invalidPairingUri(let detail):
             return detail
         case .invalidChannelId:
-            return "Invalid 64-hex channel ID"
-        case .invalidKeyLength(let detail):
-            return detail
+            return "チャンネル ID が正しくありません。"
+        case .invalidKeyLength:
+            // Which field was short means nothing to the person reading it.
+            return "鍵の長さが正しくありません。"
         case .unexpectedServerHello:
-            return "Unexpected server_hello frame"
+            return "Mac から想定外の応答がありました。"
         case .hostSignatureVerificationFailed:
-            return "Host identity signature verification failed"
+            return "Mac の署名を確認できません。もう一度ペアリングしてください。"
         case .invalidCiphertext:
-            return "Invalid encrypted payload"
+            return "暗号化されたデータを読み取れません。"
         case .replayOrOutOfOrderFrame:
-            return "Replay or out-of-order encrypted frame"
+            return "順序の合わないデータを受け取りました。"
         }
     }
 }
@@ -130,24 +131,24 @@ public enum RemoteCrypto {
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else {
-            throw RemoteCryptoError.invalidRelayUrl("Invalid relay URL")
+            throw RemoteCryptoError.invalidRelayUrl("リレー URL が正しくありません。")
         }
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased(),
               !host.isEmpty
         else {
-            throw RemoteCryptoError.invalidRelayUrl("Invalid relay URL")
+            throw RemoteCryptoError.invalidRelayUrl("リレー URL が正しくありません。")
         }
         let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
         guard scheme == "https" || (scheme == "http" && isLoopback) else {
-            throw RemoteCryptoError.invalidRelayUrl("Relay URL must use https:// (or http:// on loopback)")
+            throw RemoteCryptoError.invalidRelayUrl("リレー URL は https:// で始めてください（ループバックのみ http:// 可）。")
         }
         guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            throw RemoteCryptoError.invalidRelayUrl("Relay URL cannot contain credentials, query, or hash")
+            throw RemoteCryptoError.invalidRelayUrl("リレー URL にユーザー情報・クエリ・# は指定できません。")
         }
         guard url.path.isEmpty || url.path == "/" else {
-            throw RemoteCryptoError.invalidRelayUrl("Relay URL cannot contain a path")
+            throw RemoteCryptoError.invalidRelayUrl("リレー URL にパスは指定できません。")
         }
         if let port = url.port {
             return "\(scheme)://\(host):\(port)"
@@ -158,20 +159,20 @@ public enum RemoteCrypto {
     public static func parsePairingUri(_ uri: String) throws -> PairingPayload {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.utf8.count <= maxPairingUriLength else {
-            throw RemoteCryptoError.invalidPairingUri("Pairing link exceeds maximum length")
+            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
         }
         guard let hashIdx = trimmed.firstIndex(of: "#") else {
-            throw RemoteCryptoError.invalidPairingUri("Pairing link is missing #pair= fragment")
+            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
         }
         let fragment = String(trimmed[trimmed.index(after: hashIdx)...])
         guard fragment.hasPrefix("pair=") else {
-            throw RemoteCryptoError.invalidPairingUri("Invalid pairing fragment prefix")
+            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
         }
         let encoded = String(fragment.dropFirst("pair=".count))
         let jsonData = try Data(base64UrlEncoded: encoded)
         var payload = try JSONDecoder().decode(PairingPayload.self, from: jsonData)
         guard payload.v == RemoteCryptoConstants.protocolVersion else {
-            throw RemoteCryptoError.invalidPairingUri("Unsupported protocol version \(payload.v)")
+            throw RemoteCryptoError.invalidPairingUri("対応していないプロトコルのバージョンです（\(payload.v)）。")
         }
         payload.relay = try validateRelayOrigin(payload.relay)
         guard isHex64(payload.ch) else {

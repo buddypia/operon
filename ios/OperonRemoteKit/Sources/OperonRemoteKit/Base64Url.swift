@@ -6,10 +6,8 @@ public enum EncodingError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidBase64Url:
-            return "Invalid base64url string"
-        case .invalidHex:
-            return "Invalid hexadecimal string"
+        case .invalidBase64Url, .invalidHex:
+            return "データの形式が正しくありません。"
         }
     }
 }

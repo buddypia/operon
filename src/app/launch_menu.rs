@@ -48,37 +48,13 @@ fn workspace_launch_menu_id(place: LaunchPlace) -> egui::Id {
     egui::Id::unique(("workspace-launch-menu", place))
 }
 
-/// The + menu's width: the longest name, 「Antigravity」, with its mark and the
-/// button padding, so the four rows line up as one column.
-const LAUNCH_MENU_WIDTH: f32 = 168.0;
+/// The + menu's width: the longest name, 「Antigravity CLI」, with its mark and
+/// the button padding, so the rows line up as one column.
+const LAUNCH_MENU_WIDTH: f32 = 188.0;
 /// The column of names in it, beside which each agent's model is named.
-const LAUNCH_MENU_NAME_WIDTH: f32 = 132.0;
+pub(crate) const LAUNCH_MENU_NAME_WIDTH: f32 = 152.0;
 /// How much of a model's name the menu shows: 「Claude Sonnet 5.5」 whole.
 const LAUNCH_MENU_MODEL_CHARS: usize = 18;
-
-/// Ends the sheet's agent row before a chip that would not fit on it. A chip
-/// is a child `Ui`, which a wrapping row draws at its cursor and never moves
-/// to the next line, so a row of all the + menu's choices pushed the sheet
-/// wider than itself. `dot` is the availability mark an agent chip ends with.
-pub(crate) fn wrap_before_choice_chip(ui: &mut egui::Ui, title: &str, dot: Option<&str>) {
-    let width = |text: RichText| {
-        egui::WidgetText::from(text)
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Body,
-            )
-            .size()
-            .x
-    };
-    let dot = dot.map_or(0.0, |dot| 6.0 + width(RichText::new(dot).size(12.0)));
-    // The frame's margin and stroke on both sides, the 16 px mark, its gap.
-    let chip = 2.0 * (10.0 + 1.5) + 16.0 + 6.0 + width(RichText::new(title).strong()) + dot;
-    if ui.available_size_before_wrap().x < chip {
-        ui.end_row();
-    }
-}
 
 /// What choosing an agent under a pane's + does (change 273), decided before
 /// anything is written so that the decision can be checked without starting a
@@ -239,7 +215,19 @@ impl OperonApp {
         let group_id = self.project_group(project.id).map(|g| g.id);
         self.accounts
             .validate_launch_account(project.id, group_id, agent, account)?;
-        let acknowledged = pinned.is_some_and(|pin| pin.acknowledged);
+        // The pin's own consent, or a tick the sheet remembers for this exact
+        // combination (change 437): the pin is for one CLI, and a paired phone
+        // has no sheet to be asked on.
+        let acknowledged = pinned.is_some_and(|pin| pin.acknowledged)
+            || self.recent_agent_settings.acknowledged.iter().any(|ack| {
+                ack.covers(
+                    agent,
+                    &settings.mode,
+                    &settings.flags,
+                    "",
+                    &settings.extra_args,
+                )
+            });
         if !acknowledged
             && launch_needs_acknowledgement(
                 agent,
@@ -272,7 +260,7 @@ impl OperonApp {
         )?;
         let base_dir = project
             .launch_directory()
-            .ok_or_else(|| tr("ホームフォルダが見つかりません").to_owned())?;
+            .ok_or_else(|| tr("ホームフォルダが見つかりません。").to_owned())?;
         let worktree_path =
             resolve_selected_session_path(project.id, &base_dir, Some(project.id), &path_input)?;
         Ok(PaneAgentLaunch::Start(PaneAgentStart {
@@ -334,9 +322,7 @@ impl OperonApp {
             agent: start.agent.to_owned(),
             agent_command,
             goal: String::new(),
-            started_at: Instant::now(),
             failure: None,
-            dismissed: true,
         });
         self.select_session(id);
         self.page = Page::Sessions;
@@ -475,7 +461,7 @@ impl OperonApp {
                         )
                     };
                     let why = if homeless {
-                        tr("ホームフォルダが見つかりません")
+                        tr("ホームフォルダが見つかりません。")
                     } else {
                         tr("未準備（設定で確認）")
                     };
@@ -675,7 +661,7 @@ impl OperonApp {
         let Some(launch) = self.recent_agent_settings.handoff.get_mut(target) else {
             return;
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if agent_accepts_model(target) {
                 let outcome = ui_handoff_model_picker(
                     ui,
@@ -689,18 +675,18 @@ impl OperonApp {
                 refresh |= outcome.refresh;
             }
             if !efforts.is_empty() {
-                ui.label(
-                    RichText::new(tr("推論の深さ"))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                egui::ComboBox::from_id_salt(("handoff-effort", card_id))
+                let name = tr("推論の深さ");
+                let gap = ui.spacing().item_spacing.x;
+                let room = text_width(ui, name, 12.0) + gap + HANDOFF_EFFORT_WIDTH;
+                keep_together(ui, room);
+                ui.label(RichText::new(name).size(12.0).color(palette.text_muted));
+                choice_box(("handoff-effort", card_id))
                     .selected_text(if launch.effort.is_empty() {
                         tr("既定（CLI に任せる）")
                     } else {
                         &launch.effort
                     })
-                    .width(200.0)
+                    .width(HANDOFF_EFFORT_WIDTH)
                     .show_ui(ui, |ui| {
                         changed |= ui
                             .selectable_value(
@@ -748,19 +734,16 @@ impl OperonApp {
             recent: &recent,
             refreshing: Some(self.agent_models.is_refreshing()),
         };
-        let outcome = ui
-            .horizontal(|ui| {
-                ui.label(tr("モデル"));
-                model_picker::ui_model_picker(
-                    ui,
-                    palette,
-                    "launch",
-                    &mut self.agent_model_input,
-                    &list,
-                    LAUNCH_MODEL_PICKER_WIDTH,
-                )
-            })
-            .inner;
+        let outcome = launch_field(ui, tr("モデル"), |ui| {
+            model_picker::ui_model_picker(
+                ui,
+                palette,
+                "launch",
+                &mut self.agent_model_input,
+                &list,
+                LAUNCH_FIELD_WIDTH,
+            )
+        });
         if outcome.chosen.is_some() {
             self.persist_recent_agent_settings();
         }
@@ -769,62 +752,31 @@ impl OperonApp {
         }
     }
 
-    /// The plain terminal on the sheet's agent row: its mark and its name,
+    /// The plain terminal among the sheet's choices: its mark and its name,
     /// framed like an agent. Pressing it starts a terminal with no AI right
     /// away rather than choosing it, since a terminal has no options to set.
     pub(crate) fn ui_terminal_choice(&self, ui: &mut egui::Ui, project: &Project) -> bool {
         let palette = self.store.theme.palette();
-        let enabled = self.tools.tmux && !self.worktree_mutation_running(project.id);
-        wrap_before_choice_chip(ui, agent_short_label("terminal"), None);
-        let response = ui
-            .add_enabled_ui(enabled, |ui| {
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .id_salt("terminal-choice")
-                        .sense(egui::Sense::click()),
-                    |ui| {
-                        ui.style_mut().interaction.selectable_labels = false;
-                        egui::Frame::new()
-                            .fill(palette.card)
-                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if let Some(texture) =
-                                        session_mark_texture(ui.ctx(), "terminal")
-                                    {
-                                        ui.add(egui::Image::new((
-                                            texture.id(),
-                                            egui::vec2(16.0, 16.0),
-                                        )));
-                                    }
-                                    ui.label(RichText::new(agent_short_label("terminal")).strong());
-                                });
-                            });
-                    },
-                )
-                .response
-            })
-            .inner;
-        let hint = if self.tools.tmux {
-            tr("AI を起動せずにターミナルだけ開きます")
+        let refusal = if !self.tools.tmux {
+            Some(tr("tmux が必要です。"))
+        } else if self.worktree_mutation_running(project.id) {
+            Some(tr("worktree 操作中です。完了後に起動できます。"))
         } else {
-            tr("tmux が必要です")
+            None
         };
-        response
-            .on_hover_text(hint)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let mark = session_mark_texture(ui.ctx(), "terminal");
+        let name = agent_short_label("terminal");
+        launch_chip(ui, palette, mark, name, None, refusal.is_none(), false)
+            .on_hover_text(tr("AI を起動せずにターミナルだけ開きます"))
+            .on_disabled_hover_text(refusal.unwrap_or_default())
             .clicked()
-            && enabled
     }
 }
 
-/// The launch sheet's model button: a model's name with its ID beside it.
-const LAUNCH_MODEL_PICKER_WIDTH: f32 = 300.0;
-/// A Handoff card's, which shares its row with the reasoning depth.
+/// A Handoff card's model button, which shares its row with the reasoning
+/// depth.
 const HANDOFF_MODEL_PICKER_WIDTH: f32 = 240.0;
+const HANDOFF_EFFORT_WIDTH: f32 = 200.0;
 
 /// What an agent's row under a + says its plain press starts with: the
 /// remembered model's name, or 「既定」 when the CLI is left to choose.

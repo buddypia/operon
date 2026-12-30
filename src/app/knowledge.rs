@@ -421,7 +421,7 @@ impl OperonApp {
                 key: BackgroundKey::KnowledgeLoad(project_id),
                 project_id,
                 result: knowledge_snapshot(&root, project_id, now())
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -433,7 +433,7 @@ impl OperonApp {
             key,
             project_id,
             result: apply_knowledge_edit(&root, project_id, edit, now())
-                .map_err(|error| error.to_string()),
+                .map_err(|error| format!("{error:#}")),
         });
         if edit == KnowledgeEdit::Enable {
             // Collect now rather than at the next tick.
@@ -492,7 +492,7 @@ impl OperonApp {
                 now(),
             )
             .map(Arc::new)
-            .map_err(|error| error.to_string()),
+            .map_err(|error| format!("{error:#}")),
             from: snapshot,
         });
     }
@@ -569,7 +569,7 @@ impl OperonApp {
             BackgroundResult::KnowledgeSearched {
                 project_id,
                 query,
-                result: result.map_err(|error| error.to_string()),
+                result: result.map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -601,7 +601,7 @@ impl OperonApp {
                     &query,
                     20,
                 )
-                .map_err(|error| error.to_string()),
+                .map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -639,31 +639,35 @@ impl OperonApp {
     }
 
     // -----------------------------------------------------------------------
-    // Settings › データ.
+    // Settings › データと復旧.
 
     pub(crate) fn ui_model_block(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        ui.label(RichText::new(tr("意味検索（EmbeddingGemma 2）")).strong());
+        section_title(ui, palette, tr("意味検索（EmbeddingGemma 2）"));
         ui.label(
             RichText::new(tr(
                 "この Mac 上で動くモデルです。会話の内容は外部に送りません。プロジェクトのナレッジではモデルがあればそのまま使われます。",
             ))
-            .size(12.5)
+            .small()
             .color(palette.text_muted),
         );
         ui.add_space(SPACE_SM);
         ui.horizontal(|ui| {
             ui.label(tr("ローカル履歴の検索"));
             let previous = self.store.search_engine_mode;
-            ui.radio_value(
-                &mut self.store.search_engine_mode,
-                SearchEngineMode::Keyword,
-                tr("キーワードのみ"),
-            );
-            let semantic = ui.radio(
-                self.store.search_engine_mode == SearchEngineMode::EmbeddedGemma2,
-                tr("意味検索"),
-            );
+            choice_mark(ui, palette, |ui| {
+                ui.radio_value(
+                    &mut self.store.search_engine_mode,
+                    SearchEngineMode::Keyword,
+                    tr("キーワードのみ"),
+                )
+            });
+            let semantic = choice_mark(ui, palette, |ui| {
+                ui.radio(
+                    self.store.search_engine_mode == SearchEngineMode::EmbeddedGemma2,
+                    tr("意味検索"),
+                )
+            });
             if semantic.clicked() {
                 if self.knowledge.model_ready() {
                     self.store.search_engine_mode = SearchEngineMode::EmbeddedGemma2;
@@ -686,7 +690,7 @@ impl OperonApp {
         let palette = self.store.theme.palette();
         match self.knowledge.model.clone() {
             ModelState::Missing => {
-                if secondary_button(ui, tr("モデルを取得 (310MB)")).clicked() {
+                if secondary_button(ui, tr("モデルを取得（310 MB）")).clicked() {
                     self.start_model_download();
                 }
             }
@@ -701,7 +705,7 @@ impl OperonApp {
                         ui.label(tr("確認中…"));
                     } else {
                         ui.label(tf!(
-                            "取得中… {done}MB / {total}MB",
+                            "取得中… {done} / {total} MB",
                             done = done / 1_000_000,
                             total = EMBEDDING_MODEL_BYTES / 1_000_000
                         ));
@@ -719,10 +723,10 @@ impl OperonApp {
             ModelState::Ready { device } => {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tf!("使用可能 ({device} / 310MB)", device = device.label()))
+                        RichText::new(tf!("使用可能 · {device} · 310 MB", device = device.label()))
                             .color(palette.success),
                     );
-                    if secondary_button(ui, tr("モデルを削除")).clicked() {
+                    if danger_button(ui, palette, tr("モデルを削除")).clicked() {
                         self.delete_embedding_model();
                     }
                 });
@@ -764,9 +768,7 @@ impl OperonApp {
             .get(&project.id)
             .and_then(|view| view.error.clone());
         if let Some(error) = &error {
-            banner(ui, palette, ICON_ATTENTION, palette.danger, |ui| {
-                ui.label(error);
-            });
+            banner(ui, palette, ICON_ATTENTION, palette.danger, error);
             ui.add_space(SPACE_SM);
         }
         let Some(snapshot) = snapshot else {
@@ -797,7 +799,7 @@ impl OperonApp {
         }
         ui.add_space(SPACE_XS);
         let has_entries = !snapshot.entries.is_empty();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if has_entries {
                 ui.label(RichText::new(tr("表示:")).color(palette.text_muted));
                 for (mode, label) in [
@@ -805,7 +807,7 @@ impl OperonApp {
                     (KnowledgeLayoutMode::Map, tr("マップ")),
                 ] {
                     let selected = self.knowledge.layout_mode == mode;
-                    if nav_tab(ui, palette, "", label, selected).clicked() {
+                    if ui.selectable_label(selected, label).clicked() {
                         self.knowledge.layout_mode = mode;
                     }
                 }
@@ -814,12 +816,14 @@ impl OperonApp {
             if !has_entries || self.knowledge.layout_mode == KnowledgeLayoutMode::List {
                 ui.label(RichText::new(tr("並び:")).color(palette.text_muted));
                 for sort in KnowledgeSort::ALL {
-                    ui.radio_value(&mut self.knowledge.sort, sort, sort.label());
+                    choice_mark(ui, palette, |ui| {
+                        ui.radio_value(&mut self.knowledge.sort, sort, sort.label())
+                    });
                 }
                 ui.add_space(SPACE_LG);
             }
             ui.label(RichText::new(tr("種類:")).color(palette.text_muted));
-            egui::ComboBox::from_id_salt("knowledge-kind")
+            choice_box("knowledge-kind")
                 .selected_text(
                     self.knowledge
                         .kind_filter
@@ -836,12 +840,15 @@ impl OperonApp {
                     }
                 });
         });
-        tab_bar_rule(ui, palette);
+        hairline(ui, palette);
+        ui.add_space(SPACE_MD);
         if snapshot.entries.is_empty() {
             ui.add_space(SPACE_MD);
-            ui.label(
-                RichText::new(tr("まだナレッジはありません。このプロジェクトで会話を続けると、重要なやり取りがここに追加されます。"))
-                    .color(palette.text_muted),
+            empty_state(
+                ui,
+                palette,
+                ICON_KNOWLEDGE,
+                tr("まだナレッジはありません。このプロジェクトで会話を続けると、重要なやり取りがここに追加されます。"),
             );
         } else if self.knowledge.layout_mode == KnowledgeLayoutMode::Map {
             self.ui_knowledge_map(ui, project, &snapshot);
@@ -866,32 +873,32 @@ impl OperonApp {
 
     fn ui_knowledge_disabled(&mut self, ui: &mut egui::Ui, project: &Project) {
         let palette = self.store.theme.palette();
-        card_frame(palette)
-            .inner_margin(egui::Margin::symmetric(18, 16))
-            .show(ui, |ui| {
-                ui.set_max_width(720.0);
-                ui.label(
-                    RichText::new(tr("このプロジェクトの会話からナレッジを集めます"))
-                        .size(16.0)
-                        .strong(),
+        wide_card(ui, palette, |ui| {
+            // Whole sentences: past this width they are hard to follow.
+            let width = ui.available_width().min(720.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(width);
+                section_title(
+                    ui,
+                    palette,
+                    tr("このプロジェクトの会話からナレッジを集めます"),
                 );
                 ui.add_space(SPACE_SM);
-                ui.label(tr("Claude Code・Codex・Antigravity との会話から、決定・原因と対処・手順・注意点を短いナレッジにまとめ、会話ごと検索できるようにします。使われないものは徐々に薄れて消え、参照されたり繰り返し出てきたりしたものは残ります。"));
+                ui.label(tr("Claude Code・Codex・Antigravity との会話から、決定・原因と対処・手順・注意点・事実を短いナレッジにまとめ、会話ごと検索できるようにします。使われないものは徐々に薄れて消え、参照されたり繰り返し出てきたりしたものは残ります。"));
                 ui.add_space(SPACE_SM);
                 for line in [
-                    tr("・意味の判定は、この Mac 上の EmbeddingGemma 2 で行います。"),
-                    tr("・残す候補だけを、利用可能な CLI (Claude Code・Codex・Antigravity) で要約します (1日 30 回まで)。"),
-                    tr("・ナレッジはこの Mac の Operon データフォルダに保存し、リポジトリには書きません。"),
-                    tr("・Claude Code と Codex のセッション開始時に、ピン留め・検証済み・最近使われたものを優先してナレッジの題名 (最大 10 件) と検索方法をその CLI に渡します。他の CLI との会話から作られた題名も含まれます。"),
+                    tr("意味の判定は、この Mac 上の EmbeddingGemma 2 で行います。"),
+                    tr("残す候補だけを、利用可能な CLI（Claude Code・Codex・Antigravity）で要約します（1 日 30 回まで）。"),
+                    tr("ナレッジはこの Mac の Operon データフォルダに保存し、リポジトリには書きません。"),
+                    tr("Claude Code と Codex のセッション開始時に、固定・検証済み・最近使われたものを優先してナレッジの題名（最大 10 件）と検索方法をその CLI に渡します。他の CLI との会話から作られた題名も含まれます。状態検知のフックがオンのときに限ります。"),
                 ] {
-                    ui.label(RichText::new(line).color(palette.text_muted));
+                    list_point(ui, palette, line, 14.0);
                 }
                 ui.add_space(SPACE_MD);
                 if let ModelState::Ready { device } = self.knowledge.model.clone() {
-                    ui.horizontal(|ui| {
-                        if primary_button(
+                    ui.horizontal_wrapped(|ui| {
+                        if icon_text_button(
                             ui,
-                            palette,
                             ICON_KNOWLEDGE,
                             tr("このプロジェクトでナレッジを集める"),
                         )
@@ -899,16 +906,13 @@ impl OperonApp {
                         {
                             self.edit_knowledge(project.id, KnowledgeEdit::Enable);
                         }
-                        ui.label(
-                            RichText::new(tf!(
-                                "使用可能 ({device} / 310MB)",
-                                device = device.label()
-                            ))
-                            .color(palette.success),
-                        );
+                        let state = tf!("使用可能 · {device} · 310 MB", device = device.label());
+                        let words = egui::TextStyle::Body.resolve(ui.style()).size;
+                        keep_together(ui, text_width(ui, &state, words));
+                        ui.label(RichText::new(state).color(palette.success));
                     });
                 } else if matches!(self.knowledge.model, ModelState::Missing) {
-                    if primary_button(ui, palette, ICON_KNOWLEDGE, tr("モデルを取得して始める (310MB)"))
+                    if icon_text_button(ui, ICON_KNOWLEDGE, tr("モデルを取得して始める（310 MB）"))
                         .clicked()
                     {
                         self.knowledge.enable_when_ready = Some(project.id);
@@ -918,6 +922,7 @@ impl OperonApp {
                     self.ui_model_state_row(ui);
                 }
             });
+        });
     }
 
     fn ui_knowledge_header(
@@ -935,12 +940,14 @@ impl OperonApp {
                     .color(palette.text_strong),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button(tr("収集を止める ▾"), |ui| {
-                    if ui.button(tr("収集を止める (ナレッジは残す)")).clicked() {
+                named_menu(ui, tr("収集を止める"), |ui| {
+                    let keep = tr("収集を止める（ナレッジは残す）");
+                    if menu_item(ui, palette, ICON_STOP, keep, false).clicked() {
                         self.edit_knowledge(project.id, KnowledgeEdit::Disable);
                         ui.close();
                     }
-                    if ui.button(tr("ナレッジを削除…")).clicked() {
+                    if menu_item(ui, palette, ICON_DELETE, tr("ナレッジを削除…"), true).clicked()
+                    {
                         self.knowledge.confirm_clear = Some(project.id);
                         ui.close();
                     }
@@ -951,19 +958,23 @@ impl OperonApp {
             });
         });
         if self.knowledge.confirm_clear == Some(project.id) {
-            banner(ui, palette, ICON_ATTENTION, palette.danger, |ui| {
-                ui.label(tf!(
-                    "{n} 件のナレッジを削除します。元に戻せません。",
-                    n = snapshot.entries.len()
-                ));
-                if secondary_button(ui, tr("削除する")).clicked() {
-                    self.edit_knowledge(project.id, KnowledgeEdit::Clear);
-                    self.knowledge.confirm_clear = None;
-                }
-                if secondary_button(ui, tr("キャンセル")).clicked() {
-                    self.knowledge.confirm_clear = None;
-                }
-            });
+            let question = tf!(
+                "{n} 件のナレッジを削除しますか？",
+                n = snapshot.entries.len()
+            );
+            let answer = delete_question(
+                ui,
+                palette,
+                &question,
+                tr("元に戻せません。"),
+                tr("ナレッジを削除"),
+            );
+            if answer.is_some() {
+                self.knowledge.confirm_clear = None;
+            }
+            if answer == Some(true) {
+                self.edit_knowledge(project.id, KnowledgeEdit::Clear);
+            }
         }
         let (line, warn) = knowledge_status_line(
             snapshot,
@@ -986,8 +997,13 @@ impl OperonApp {
             }
         });
         // A project turned on before change 258 never saw the opt-in bullet.
+        let handed_over = if self.hooks_enabled {
+            tr("Claude Code と Codex のセッション開始時に、ナレッジの題名（最大 10 件）と検索方法をその CLI に渡しています。")
+        } else {
+            tr("状態検知のフックがオフのため、セッション開始時にナレッジの題名と検索方法は渡していません。設定 › エージェント でオンにできます。")
+        };
         ui.label(
-            RichText::new(tr("Claude Code と Codex のセッション開始時に、ナレッジの題名（最大 10 件）と検索方法をその CLI に渡しています。"))
+            RichText::new(handed_over)
                 .size(12.5)
                 .color(palette.text_muted),
         );
@@ -1067,13 +1083,24 @@ impl OperonApp {
                         egui::vec2(ui.available_width(), CONTROL_HEIGHT),
                         egui::Sense::click(),
                     );
+                    response.widget_info(|| {
+                        let title = entry.title.as_str();
+                        egui::WidgetInfo::selected(egui::Role::Button, true, open, title)
+                    });
                     if ui.is_rect_visible(rect) {
+                        if response.hovered() {
+                            let fill = palette.control_hovered;
+                            ui.painter().rect_filled(rect, RADIUS_CONTROL, fill);
+                        }
                         let mut row = ui.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(rect)
+                                .max_rect(rect.shrink2(egui::vec2(SPACE_XS, 0.0)))
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
+                        // The words would take the pointer from the row.
+                        row.style_mut().interaction.selectable_labels = false;
                         knowledge_row(&mut row, palette, entry, similarity, open, now);
+                        paint_button_focus(ui, &response, palette);
                     }
                     if response.clicked() {
                         if open {
@@ -1110,9 +1137,8 @@ impl OperonApp {
         );
         ui.add_space(SPACE_SM);
         if let Some(error) = &error {
-            banner(ui, palette, ICON_ATTENTION, palette.danger, |ui| {
-                ui.label(tf!("マップを作れませんでした: {error}", error = error));
-            });
+            let words = tf!("マップを作れませんでした: {error}", error = error);
+            banner(ui, palette, ICON_ATTENTION, palette.danger, &words);
             if secondary_button(ui, tr("再試行")).clicked() {
                 self.retry_knowledge_map(project.id);
             }
@@ -1409,7 +1435,7 @@ impl OperonApp {
         }
         ui.label(RichText::new(tr("グループ")).color(palette.text_strong));
         if map.groups.is_empty() {
-            ui.label(RichText::new(tr("グループはまだありません")).color(palette.text_muted));
+            ui.label(RichText::new(tr("グループはまだありません。")).color(palette.text_muted));
         }
         let mut chosen = None;
         for (index, group) in map.groups.iter().enumerate() {
@@ -1443,7 +1469,7 @@ impl OperonApp {
             && !map.groups.is_empty()
             && map_panel_row(ui, palette, |ui| {
                 ui.label(
-                    RichText::new(tf!("その他 ({n} 件)", n = ungrouped)).color(palette.text_muted),
+                    RichText::new(tf!("その他（{n} 件）", n = ungrouped)).color(palette.text_muted),
                 );
             })
             .clicked()
@@ -1483,7 +1509,7 @@ impl OperonApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(tf!(
-                                "出典: {cli} ・ {when}",
+                                "出典: {cli} · {when}",
                                 cli = source.provider.label(),
                                 when = relative_time(source.recorded_at)
                             ))
@@ -1512,7 +1538,7 @@ impl OperonApp {
                             KnowledgeEdit::Pin(entry.id, !entry.pinned),
                         );
                     }
-                    if secondary_button(ui, tr("削除")).clicked() {
+                    if danger_button(ui, palette, tr("削除")).clicked() {
                         self.knowledge.open_entry = None;
                         self.edit_knowledge(project.id, KnowledgeEdit::Delete(entry.id));
                     }
@@ -1529,35 +1555,54 @@ impl OperonApp {
         }
         let palette = self.store.theme.palette();
         ui.add_space(SPACE_SM);
-        ui.label(RichText::new(tr("意味で一致 (ナレッジが有効なプロジェクト)")).strong());
+        ui.label(RichText::new(tr("意味で一致（ナレッジが有効なプロジェクト）")).strong());
         let mut open_hit: Option<(Uuid, CliProvider, String, PathBuf)> = None;
         for hit in &self.knowledge.session_hits {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&hit.project_name).color(palette.text_muted));
-                ui.label(
-                    RichText::new(hit.provider.label())
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                ui.label(RichText::new(hit.title.as_deref().unwrap_or(&hit.session_id)).strong());
-                ui.label(
-                    RichText::new(tf!("({p0}%)", p0 = (hit.similarity * 100.0).round() as u32))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                if quiet_button(ui, palette, tr("会話を開く")).clicked() {
-                    open_hit = Some((
-                        hit.project_id,
-                        hit.provider,
-                        hit.session_id.clone(),
-                        hit.transcript_path.clone(),
-                    ));
-                }
-            });
+            let open = title_row(
+                ui,
+                |ui| {
+                    let open = quiet_button(ui, palette, tr("会話を開く")).clicked();
+                    // Only this list mixes projects. A long name gives way to
+                    // the conversation's own, which is what is looked for.
+                    let room = ui.available_width() * 0.35;
+                    let project = RichText::new(&hit.project_name).size(12.0);
+                    capped_label(ui, room, project.color(palette.text_muted));
+                    open
+                },
+                |ui| {
+                    let score = Some(f64::from(hit.similarity));
+                    match_source(ui, palette, hit.provider.label(), score);
+                    let title = hit.title.as_deref().unwrap_or(&hit.session_id);
+                    ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                },
+            );
+            if open {
+                open_hit = Some((
+                    hit.project_id,
+                    hit.provider,
+                    hit.session_id.clone(),
+                    hit.transcript_path.clone(),
+                ));
+            }
         }
         if let Some((project_id, provider, session_id, transcript_path)) = open_hit {
             self.open_knowledge_conversation(project_id, provider, &session_id, &transcript_path);
         }
+    }
+}
+
+/// What a conversation the history's search found starts with: whose it is, and
+/// how near it comes to what was asked.
+pub(crate) fn match_source(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    provider: &str,
+    score: Option<f64>,
+) {
+    let quiet = |text: &str| RichText::new(text).size(12.0).color(palette.text_muted);
+    ui.label(quiet(provider));
+    if let Some(score) = score {
+        ui.label(quiet(&tf!("({p0}%)", p0 = (score * 100.0).round() as u32)));
     }
 }
 
@@ -1571,7 +1616,7 @@ pub(crate) fn knowledge_status_line(
     if let Some((done, total)) = running {
         return (
             tf!(
-                "会話を整理しています… ({done}/{total})",
+                "会話を整理しています…（{done}/{total}）",
                 done = done,
                 total = total
             ),
@@ -1585,7 +1630,7 @@ pub(crate) fn knowledge_status_line(
         if let Some((done, total)) = report.rebuilding {
             return (
                 tf!(
-                    "ナレッジを新しいモデルで作り直しています… ({done}/{total})",
+                    "ナレッジを新しいモデルで作り直しています…（{done}/{total}）",
                     done = done,
                     total = total
                 ),
@@ -1609,7 +1654,7 @@ pub(crate) fn knowledge_status_line(
         }
         if report.full_of_pinned {
             return (
-                tr("固定したナレッジが上限 (2000 件) に達したため、新しいナレッジを追加していません。")
+                tr("固定したナレッジが上限（2000 件）に達したため、新しいナレッジを追加していません。")
                     .to_owned(),
                 true,
             );
@@ -1620,7 +1665,7 @@ pub(crate) fn knowledge_status_line(
         .map_or_else(|| tr("未実行").to_owned(), relative_time);
     (
         tf!(
-            "{n} 件 ・ 最終更新 {updated} ・ EmbeddingGemma 2 ({device}) ・ 本日の判定 {used}/{cap} 回",
+            "{n} 件 · 最終更新 {updated} · EmbeddingGemma 2 · {device} · 本日の判定 {used}/{cap} 回",
             n = snapshot.entries.len(),
             updated = updated,
             device = device.label(),
@@ -1776,7 +1821,8 @@ fn map_panel_row(
         egui::Sense::click(),
     );
     if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, palette.card);
+        ui.painter()
+            .rect_filled(rect, RADIUS_CONTROL, palette.control_hovered);
     }
     let mut row = ui.new_child(
         egui::UiBuilder::new()

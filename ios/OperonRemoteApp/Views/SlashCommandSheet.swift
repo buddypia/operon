@@ -78,7 +78,7 @@ struct SlashCommandSheet: View {
 
                 let groups = SlashCommandCatalog.grouped(filteredCommands)
                 if groups.isEmpty {
-                    Text("該当するコマンドがありません。")
+                    Text("一致するコマンドはありません。")
                         .font(.subheadline)
                         .foregroundStyle(OperonPalette.textMuted)
                         .listRowBackground(OperonPalette.bgWindow)
@@ -131,7 +131,7 @@ struct SlashCommandSheet: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 2)
         }
         .background(OperonPalette.bgCard)
         .overlay(alignment: .bottom) {
@@ -146,13 +146,7 @@ struct SlashCommandSheet: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(active ? OperonPalette.bgWindow : OperonPalette.text)
-                .background(
-                    active ? OperonPalette.accent : OperonPalette.bgElevated,
-                    in: Capsule()
-                )
+                .pillLabel(selected: active)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -167,23 +161,11 @@ struct SlashCommandSheet: View {
                     HStack(spacing: 6) {
                         Text(command.command)
                             .font(.body.monospaced().weight(.semibold))
-                            .foregroundStyle(
-                                command.confirms
-                                    ? OperonPalette.warning
-                                    : (command.cliSpecific ? OperonPalette.accent : OperonPalette.info)
-                            )
-                        if command.cliSpecific {
-                            badge("専用", color: OperonPalette.accent)
-                        }
-                        if command.takesArgument {
-                            badge("入力", color: OperonPalette.info)
-                        }
-                        if command.opensPicker {
-                            badge("一覧", color: OperonPalette.textMuted)
-                        }
-                        if command.confirms {
-                            badge("確認", color: OperonPalette.warning)
-                        }
+                            .foregroundStyle(OperonPalette.textStrong)
+                        if command.cliSpecific { RowBadge(title: "専用") }
+                        if command.takesArgument { RowBadge(title: "入力") }
+                        if command.opensPicker { RowBadge(title: "一覧") }
+                        if command.confirms { RowBadge(title: "確認", color: OperonPalette.warning) }
                     }
                     HStack(spacing: 6) {
                         Text(command.label)
@@ -219,15 +201,6 @@ struct SlashCommandSheet: View {
                 .accessibilityLabel("入力欄に入れる")
             }
         }
-    }
-
-    private func badge(_ title: String, color: Color) -> some View {
-        Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.14), in: Capsule())
     }
 
     private func choose(_ command: SlashCommand, insertOnly: Bool) {

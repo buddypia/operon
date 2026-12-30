@@ -40,6 +40,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HookEnvironment {
     pub(crate) session: String,
+    /// Whether the status hooks are on. Off, the pane still learns which
+    /// session it is and which Operon started it — the `agents` and `knowledge`
+    /// commands and the ports list ask for those — and gets no token and no
+    /// address to report to, so no script posts from it (change 430).
+    pub(crate) reports: bool,
     pub(crate) launch_token: String,
     pub(crate) endpoint: PathBuf,
     pub(crate) socket: PathBuf,
@@ -54,12 +59,14 @@ impl HookEnvironment {
     /// been read, and the endpoint file is what lets it keep working after
     /// Operon restarts under a new socket.
     pub(crate) fn variables(&self) -> Vec<(&'static str, String)> {
-        let mut variables = vec![
-            (HOOK_SESSION_ENV, self.session.clone()),
-            (HOOK_LAUNCH_ENV, self.launch_token.clone()),
-            (HOOK_ENDPOINT_ENV, self.endpoint.display().to_string()),
-            (HOOK_SOCKET_ENV, self.socket.display().to_string()),
-        ];
+        let mut variables = vec![(HOOK_SESSION_ENV, self.session.clone())];
+        if self.reports {
+            variables.extend([
+                (HOOK_LAUNCH_ENV, self.launch_token.clone()),
+                (HOOK_ENDPOINT_ENV, self.endpoint.display().to_string()),
+                (HOOK_SOCKET_ENV, self.socket.display().to_string()),
+            ]);
+        }
         if let Some(executable) = &self.executable {
             variables.push((HOOK_EXECUTABLE_ENV, executable.display().to_string()));
         }
@@ -292,7 +299,9 @@ pub(crate) fn hook_script(provider: CliProvider) -> String {
         // 258): Operon's knowledge brief, asked of the Operon that launched the
         // pane with stdin from /dev/null so the payload is still there to read,
         // and printed only when it is the JSON the CLI expects. Anything else —
-        // no executable, a failure, silence, stray text — answers as before.
+        // no executable, a failure, silence, stray text — answers as before. A
+        // pane whose Operon has its hooks off names no socket: it is not given
+        // the brief either, even when another install's script runs in it.
         _ => {
             let usual = match hook_stdout_answer(provider, "") {
                 Some(answer) => format!("printf '%s\\n' '{answer}'"),
@@ -300,7 +309,7 @@ pub(crate) fn hook_script(provider: CliProvider) -> String {
             };
             format!(
                 r#"brief=''
-if [ "${HOOK_EVENT_ENV}" = SessionStart ] && [ -n "${HOOK_EXECUTABLE_ENV}" ] && [ -x "${HOOK_EXECUTABLE_ENV}" ]; then
+if [ "${HOOK_EVENT_ENV}" = SessionStart ] && [ -n "${HOOK_SOCKET_ENV}" ] && [ -n "${HOOK_EXECUTABLE_ENV}" ] && [ -x "${HOOK_EXECUTABLE_ENV}" ]; then
   brief=$("${HOOK_EXECUTABLE_ENV}" {KNOWLEDGE_CLI_SUBCOMMAND} {KNOWLEDGE_BRIEF_SUBCOMMAND} </dev/null 2>/dev/null) || brief=''
 fi
 case "$brief" in
@@ -529,6 +538,16 @@ pub(crate) struct HookSettings {
     pub(crate) shorten_branch_tab_name: bool,
     #[serde(default)]
     pub(crate) statusline_mode: StatusLineMode,
+}
+
+/// What one pass over the CLIs' settings files came to.
+#[derive(Debug)]
+pub(crate) struct HookApply {
+    pub(crate) installs: Vec<HookInstall>,
+    /// The settings the pass was asked for, with the trust keys it wrote.
+    pub(crate) settings: HookSettings,
+    /// Whether those settings were saved.
+    pub(crate) saved: std::result::Result<(), String>,
 }
 
 impl Default for HookSettings {
@@ -2834,7 +2853,10 @@ pub(crate) fn apply_hooks(
 ) -> (Vec<HookInstall>, Vec<String>) {
     let mut settings = load_hook_settings(data_file);
     settings.enabled = enabled;
-    apply_hooks_with_settings(data_file, home, socket, tools, &settings, accounts, None)
+    let applied =
+        apply_hooks_with_settings(data_file, home, socket, tools, &settings, accounts, None);
+    applied.saved.unwrap();
+    (applied.installs, applied.settings.codex_trust_keys)
 }
 
 pub(crate) fn apply_hooks_with_settings(
@@ -2845,9 +2867,13 @@ pub(crate) fn apply_hooks_with_settings(
     desired: &HookSettings,
     accounts: &AgentAccounts,
     command_path: Option<&std::ffi::OsStr>,
-) -> (Vec<HookInstall>, Vec<String>) {
+) -> HookApply {
     if suite_would_touch_the_real_home(home) {
-        return (Vec::new(), Vec::new());
+        return HookApply {
+            installs: Vec::new(),
+            settings: desired.clone(),
+            saved: Ok(()),
+        };
     }
     let enabled = desired.enabled;
     let claude_takes_args = command_path.is_some_and(claudes_take_hook_args);
@@ -2864,8 +2890,8 @@ pub(crate) fn apply_hooks_with_settings(
     let settings = load_hook_settings(data_file);
     if enabled {
         if let Err(error) = write_hook_runtime(data_file, socket, &present) {
-            return (
-                providers
+            return HookApply {
+                installs: providers
                     .into_iter()
                     .map(|provider| HookInstall {
                         provider,
@@ -2877,8 +2903,12 @@ pub(crate) fn apply_hooks_with_settings(
                         statusline_state: StatusLineInstallState::Off,
                     })
                     .collect(),
-                settings.codex_trust_keys,
-            );
+                settings: HookSettings {
+                    codex_trust_keys: settings.codex_trust_keys,
+                    ..desired.clone()
+                },
+                saved: Ok(()),
+            };
         }
     }
     adopt_shared_statusline_marker(data_file, &claude_settings_in(&claude_config_root(home)));
@@ -2970,7 +3000,7 @@ pub(crate) fn apply_hooks_with_settings(
             }
         }
         let state = match outcome {
-            Err(error) => HookInstallState::Failed(error.to_string()),
+            Err(error) => HookInstallState::Failed(format!("{error:#}")),
             Ok(()) if remove_only && !enabled => {
                 HookInstallState::NotInstalled(tr("フック連携がオフです").to_owned())
             }
@@ -2987,11 +3017,16 @@ pub(crate) fn apply_hooks_with_settings(
             statusline_state,
         });
     }
-    let mut persisted = desired.clone();
-    persisted.enabled = enabled;
-    persisted.codex_trust_keys = codex_keys.clone();
-    let _ = save_hook_settings(data_file, &persisted);
-    (installs, codex_keys)
+    let settings = HookSettings {
+        codex_trust_keys: codex_keys,
+        ..desired.clone()
+    };
+    let saved = save_hook_settings(data_file, &settings).map_err(|error| error.to_string());
+    HookApply {
+        installs,
+        settings,
+        saved,
+    }
 }
 
 /// Returns true when the Codex `config.toml` already defines `status_line` under `[tui]`.

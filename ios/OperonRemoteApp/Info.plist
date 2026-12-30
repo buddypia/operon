@@ -23,9 +23,9 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Mac上のOperonとE2EEペアリングするQRコードを読み取るためにカメラを使用します。</string>
+	<string>Mac 上の Operon と E2EE ペアリングする QR コードを読み取るためにカメラを使用します。</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Operon Remoteへのアクセスを保護するためにFace IDを使用します。</string>
+	<string>Operon Remote へのアクセスを保護するために Face ID を使用します。</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

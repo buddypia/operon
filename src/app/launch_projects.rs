@@ -292,24 +292,24 @@ impl OperonApp {
             self.page = Page::Sessions;
             self.select_project(None);
         }
-        self.notice = Some(if imported == 0 {
-            if truncated {
-                tr("ワークスペースのスキャン上限に達しましたが、新しい Git リポジトリは見つかりませんでした。対象フォルダを絞って再試行してください。")
-                    .into()
-            } else {
-                tr("3 階層以内に新しい Git リポジトリは見つかりませんでした。").into()
-            }
-        } else if truncated {
-            tf!("{imported} 件の Git プロジェクトを取り込みました。スキャンの上限に達したため、一部のフォルダは省略されている可能性があります。", imported = imported)
-        } else {
-            tf!(
+        if imported > 0 && !truncated {
+            self.notice_briefly(tf!(
                 "ワークスペースから {imported} 件の Git プロジェクトを取り込みました。",
                 imported = imported
-            )
+            ));
+            return;
+        }
+        self.notice = Some(if truncated && imported == 0 {
+            tr("ワークスペースのスキャン上限に達しましたが、新しい Git リポジトリは見つかりませんでした。対象フォルダを絞って再試行してください。")
+                .into()
+        } else if imported == 0 {
+            tr("3 階層以内に新しい Git リポジトリは見つかりませんでした。").into()
+        } else {
+            tf!("{imported} 件の Git プロジェクトを取り込みました。スキャンの上限に達したため、一部のフォルダは省略されている可能性があります。", imported = imported)
         });
     }
 
-    /// The sheet's 「新しいプロジェクト…」 and 「フォルダを選択…」: the in-app
+    /// The sheet's 「プロジェクトを追加…」 and 「フォルダを選択…」: the in-app
     /// folder picker (change 317), which takes the sheet's place while it shows.
     pub(crate) fn choose_launch_project_folder(&mut self) {
         self.open_folder_picker(FolderPickerTarget::LaunchSheet);
@@ -331,14 +331,14 @@ impl OperonApp {
         });
     }
 
-    /// Whether the sheet is on screen: open, and not waiting under a progress
-    /// modal, which owns the window — its Esc, its ⌘↩ and its drops — while
+    /// Whether the sheet is on screen: open, and not waiting under another
+    /// dialog, which owns the window — its Esc, its ⌘↩ and its drops — while
     /// it shows.
     pub(crate) fn launch_sheet_shows(&self) -> bool {
         self.launch_sheet_open
             && self.folder_picker.is_none()
             && self.pathless_project_sheet.is_none()
-            && self.launch_progress.as_ref().is_none_or(|p| p.dismissed)
+            && !self.launch_failed()
             && self.restore_progress.is_none()
     }
 
@@ -485,7 +485,7 @@ impl OperonApp {
     ) -> Option<LaunchProjectPick> {
         let mut pick = None;
         let mut list_open = false;
-        egui::ComboBox::from_id_salt("launch-sheet-project")
+        choice_box("launch-sheet-project")
             .selected_text(&project.name)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
@@ -520,7 +520,7 @@ impl OperonApp {
                 if ui.selectable_label(false, new_pathless).clicked() {
                     pick = Some(LaunchProjectPick::NewPathless);
                 }
-                let new_project = tf!("{icon}  新しいプロジェクト…", icon = ICON_ADD);
+                let new_project = format!("{ICON_ADD_PROJECT}  {}", tr("プロジェクトを追加…"));
                 if ui.selectable_label(false, new_project).clicked() {
                     pick = Some(LaunchProjectPick::NewFolder);
                 }
@@ -545,26 +545,17 @@ impl OperonApp {
         }
     }
 
-    /// The sheet's body when there is no project yet.
+    /// The sheet when there is no project yet: what was picked, and whether it
+    /// was left with 「キャンセル」.
     pub(crate) fn ui_launch_sheet_without_project(
         &self,
         ui: &mut egui::Ui,
         palette: &Palette,
-    ) -> Option<LaunchProjectPick> {
+    ) -> (Option<LaunchProjectPick>, bool) {
         ui.add_space(SPACE_SM);
         ui.label(RichText::new(tr("まだプロジェクトがありません。")).color(palette.text_strong));
         ui.label(tr("セッションを始めるフォルダを選んでください。"));
-        ui.add_space(SPACE_SM);
-        let mut pick = None;
-        ui.horizontal(|ui| {
-            if primary_button(ui, palette, ICON_FOLDER_OPEN, tr("フォルダを選択…")).clicked()
-            {
-                pick = Some(LaunchProjectPick::NewFolder);
-            }
-            if secondary_button(ui, tr("フォルダなしで作成…")).clicked() {
-                pick = Some(LaunchProjectPick::NewPathless);
-            }
-        });
+        ui.add_space(SPACE_XS);
         ui.label(
             RichText::new(tr(
                 "Finder からフォルダをこのウィンドウにドロップしても追加できます。",
@@ -572,7 +563,120 @@ impl OperonApp {
             .small()
             .color(palette.text_muted),
         );
-        pick
+        dialog_rule(ui, palette);
+        let (pathless, (folder, cancelled)) = dialog_buttons(
+            ui,
+            |ui| quiet_button(ui, palette, tr("フォルダなしで作成…")).clicked(),
+            |ui| {
+                let choose = tr("フォルダを選択…");
+                (
+                    primary_button(ui, palette, ICON_FOLDER_OPEN, choose).clicked(),
+                    secondary_button(ui, tr("キャンセル")).clicked(),
+                )
+            },
+        );
+        let pick = if folder {
+            Some(LaunchProjectPick::NewFolder)
+        } else if pathless {
+            Some(LaunchProjectPick::NewPathless)
+        } else {
+            None
+        };
+        (pick, cancelled)
+    }
+
+    /// The tick that starts several agents on one request, and the agents.
+    pub(crate) fn ui_launch_arena_row(&mut self, ui: &mut egui::Ui) {
+        let palette = self.store.theme.palette();
+        let label = tr("複数エージェントで並走（別 worktree で比較）");
+        if choice_mark(ui, palette, |ui| {
+            ui.checkbox(&mut self.arena_mode_enabled, label)
+        })
+        .changed()
+            && self.arena_mode_enabled
+            && self.arena_agents.len() < 2
+        {
+            self.arena_agents = arena_candidates()
+                .filter(|provider| self.tools.agent_available(provider.agent()))
+                .collect();
+        }
+        if !self.arena_mode_enabled {
+            return;
+        }
+        // Set in from the tick they belong to, on every row they wrap onto.
+        let under_the_tick = egui::Margin {
+            left: SPACE_LG as i8,
+            ..egui::Margin::ZERO
+        };
+        egui::Frame::new()
+            .inner_margin(under_the_tick)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_LG;
+                    for provider in arena_candidates() {
+                        let available = self.tools.agent_available(provider.agent());
+                        let mut ticked = available && self.arena_agents.contains(&provider);
+                        let tick = choice_mark(ui, palette, |ui| {
+                            let tick = egui::Checkbox::new(&mut ticked, provider.label());
+                            ui.add_enabled(available, tick)
+                        });
+                        if tick.changed() {
+                            self.arena_agents.retain(|other| *other != provider);
+                            if ticked {
+                                self.arena_agents.push(provider);
+                            }
+                        }
+                    }
+                });
+                let note = if self.arena_launch_agents().is_empty() {
+                    let (alone, _) = agent_choice_copy(&self.selected_agent);
+                    tf!("2 つ以上選ぶと並走します。今は {p0} だけを起動します。", p0 = alone)
+                } else {
+                    tr("それぞれ新しい worktree で、そのエージェントに前回使った設定で起動します。").to_owned()
+                };
+                ui.label(RichText::new(note).small().weak());
+            });
+    }
+
+    /// The agents the sheet's button starts side by side, empty when it starts
+    /// the chosen one alone. The tick is drawn for a Git project only, so one
+    /// left from another project counts for nothing.
+    pub(crate) fn arena_launch_agents(&self) -> Vec<CliProvider> {
+        if self.arena_mode_enabled && self.launch_sheet_is_git {
+            parallel_arena_agents(&self.arena_agents)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The first agent of a parallel launch whose remembered options skip a
+    /// safeguard nobody has accepted yet. The form asks about the chosen
+    /// agent's options only, and the others start with theirs unseen.
+    pub(crate) fn unaccepted_arena_agent(&self) -> Option<CliProvider> {
+        let remembered = &self.recent_agent_settings;
+        self.arena_launch_agents().into_iter().find(|provider| {
+            let agent = provider.agent();
+            let Some(options) = remembered.agents.get(agent) else {
+                return false;
+            };
+            agent != self.selected_agent
+                && launch_needs_acknowledgement(
+                    agent,
+                    &options.mode,
+                    &options.flags,
+                    "",
+                    &options.extra_args,
+                )
+                && !remembered.acknowledged.iter().any(|accepted| {
+                    accepted.covers(
+                        agent,
+                        &options.mode,
+                        &options.flags,
+                        "",
+                        &options.extra_args,
+                    )
+                })
+        })
     }
 
     pub(crate) fn launch_parallel_arena_sessions(&mut self, project: &Project) {
@@ -639,7 +743,7 @@ impl OperonApp {
                     self.session_name_input = saved_name;
                     self.session_path_input = saved_path;
                     self.session_path_project = saved_proj;
-                    self.notice = Some(tf!(
+                    self.notice_failed(tf!(
                         "worktree を作成できませんでした: {error}",
                         error = error
                     ));

@@ -195,7 +195,7 @@ public enum SlashCommandCatalog {
                 ),
                 SlashCommand(
                     "/usage", "使用量",
-                    detail: "5時間・週次のクォータと利用状況を表示",
+                    detail: "5 時間・週次のクォータと利用状況を表示",
                     category: .tools,
                     keywords: ["quota", "limit", "stats", "枠", "사용량", "한도"],
                     quickBar: true, opensPicker: true
@@ -596,8 +596,8 @@ public enum SlashCommandCatalog {
                     quickBar: true, opensPicker: true
                 ),
                 SlashCommand(
-                    "/new", "新規セッション",
-                    detail: "コンテキストをクリアして新規セッションを開始",
+                    "/new", "新しいセッション",
+                    detail: "コンテキストをクリアして新しいセッションを開始",
                     category: .session,
                     keywords: ["clear", "reset", "新規", "초기화", "새세션"],
                     quickBar: true, confirms: true
@@ -687,7 +687,7 @@ public enum SlashCommandCatalog {
                 ),
                 SlashCommand(
                     "/clear", "クリア",
-                    detail: "現在の会話をクリアして新規セッションを開始",
+                    detail: "現在の会話をクリアして新しいセッションを開始",
                     category: .session,
                     keywords: ["new", "reset", "新規", "초기화", "클리어"],
                     quickBar: true, confirms: true

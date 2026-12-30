@@ -973,7 +973,7 @@ pub(crate) fn close_tmux_session_confirming_gone(name: &str) -> UiResult<()> {
 pub(crate) fn prepare_tmux_for_retry(name: &str) -> UiResult<()> {
     match retry_tmux_action(tmux_observation(name)) {
         RetryTmuxAction::RefuseAlive => Err(
-            tr("そのターミナルはまだ実行中です。「古いターミナルを停止」を実行してから、もう一度「再試行」を選んでください。")
+            tr("そのターミナルはまだ実行中です。「残ったターミナルを閉じる」を実行してから、もう一度「再試行」を選んでください。")
                 .into(),
         ),
         RetryTmuxAction::RemoveDead => {
@@ -1089,11 +1089,11 @@ pub(crate) fn launch_stored_session(
 ) -> UiResult<Option<String>> {
     let worktree_path = session_launch_directory(session, project_path);
     if !worktree_path.is_dir() {
-        return Err(tr("セッションの作業ディレクトリが存在しません。").into());
+        return Err(tr("セッションの作業フォルダが存在しません。").into());
     }
     if !is_allowed_session_path(project_path, &worktree_path) {
         return Err(
-            tr("作業ディレクトリが、登録済みのどのプロジェクトのフォルダでも Git worktree でもありません。").into(),
+            tr("作業フォルダが、登録済みのどのプロジェクトのフォルダでも Git worktree でもありません。").into(),
         );
     }
     if !tool_available("tmux") {
@@ -1116,7 +1116,7 @@ pub(crate) fn launch_stored_session(
         let executable = command.split_whitespace().next().unwrap_or_default();
         if !launch_may_run(executable) {
             return Err(tf!(
-                "'{executable}' が PATH 上に見つかりません。",
+                "「{executable}」が PATH 上に見つかりません。",
                 executable = executable
             ));
         }
@@ -1144,8 +1144,10 @@ pub(crate) fn launch_stored_session(
 /// it, and this string reaches tmux as one shell line. Run scripts and plain
 /// terminals carry a person's own shell on purpose and are not agent launches.
 pub(crate) fn stored_launch_command(session: &Session, project_path: &Path) -> UiResult<String> {
+    // A CLI typed into a terminal has no command of its own, and its kind is
+    // not always the name it runs by: Antigravity's is `agy` (change 436).
     let command = if session.agent_command.is_empty() {
-        &session.agent
+        agent_binary(&session.agent)
     } else {
         &session.agent_command
     };
@@ -1161,11 +1163,11 @@ pub(crate) fn stored_launch_command(session: &Session, project_path: &Path) -> U
     Ok(command)
 }
 
-/// The `-e KEY=VALUE` arguments a managed session is created with, or nothing
-/// when the status hooks are switched off. Set on the session rather than on
+/// The `-e KEY=VALUE` arguments that tell a managed session who it is and, while
+/// the status hooks are on, where to report. Set on the session rather than on
 /// the pane, because `respawn-pane` builds the new process's environment from
 /// the session's — which is how a retried launch keeps its identity.
-pub(crate) fn hook_variables(hooks: Option<&HookEnvironment>) -> Vec<(&'static str, String)> {
+fn hook_variables(hooks: Option<&HookEnvironment>) -> Vec<(&'static str, String)> {
     hooks.map(HookEnvironment::variables).unwrap_or_default()
 }
 
@@ -1261,8 +1263,8 @@ pub(crate) fn start_tmux_agent_session_with_unset(
 /// What an agent session is cleared of before its placeholder hands the pane to
 /// the agent: the variables its account unsets, and the pane identity it was not
 /// given (change 383). One tmux, its commands joined by `;`: a launch with hooks
-/// off leaves out all five identity variables, and five more processes on the
-/// launch path cost seconds on a loaded machine.
+/// off leaves out three of the five identity variables, and three more processes
+/// on the launch path cost seconds on a loaded machine.
 pub(crate) fn agent_session_unset_steps(
     name: &str,
     environment: &[(&'static str, String)],
@@ -1479,7 +1481,7 @@ pub(crate) fn plain_terminal_action(
             environment,
         ))),
         TmuxState::Alive => Err(
-            tr("そのターミナルはまだ実行中です。「古いターミナルを停止」を実行してから、もう一度「再試行」を選んでください。")
+            tr("そのターミナルはまだ実行中です。「残ったターミナルを閉じる」を実行してから、もう一度「再試行」を選んでください。")
                 .into(),
         ),
         TmuxState::Unknown => {
@@ -2365,12 +2367,7 @@ pub(crate) fn activity_notification_body(
     // Deliberately not `agent_choice_copy`: that copy is picker text describing
     // a choice ("別のコマンド"), while a notification has to name the CLI that
     // produced it.
-    let agent = match agent {
-        "codex" => "Codex CLI",
-        "claude" => "Claude Code",
-        "gemini" => "Antigravity CLI",
-        _ => tr("カスタム CLI"),
-    };
+    let agent = cli_provider_for_agent(agent).map_or_else(|| tr("カスタム CLI"), |cli| cli.label());
     match notice {
         ActivityNotice::Finished => tf!(
             "{agent} が完了しました: {session}",

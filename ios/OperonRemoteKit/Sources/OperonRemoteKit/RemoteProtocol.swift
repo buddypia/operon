@@ -66,6 +66,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case stopSession(requestId: String, sessionId: String)
     /// Restart (relaunch) a stopped/failed/lost session on the Mac host.
     case restartSession(requestId: String, sessionId: String)
+    /// Name a session, as the rename on its Mac tab does (change 434).
+    case renameSession(requestId: String, sessionId: String, name: String)
     /// Request the structured waiting/approval inbox across all open projects.
     case getWaitingInbox(requestId: String)
     /// Trigger a local refresh of plan usage and token meters on the Mac host.
@@ -185,6 +187,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             try c.encode("restart_session", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
             try c.encode(sessionId.lowercased(), forKey: .session_id)
+        case .renameSession(let requestId, let sessionId, let name):
+            try c.encode("rename_session", forKey: .type)
+            try c.encode(requestId, forKey: .request_id)
+            try c.encode(sessionId.lowercased(), forKey: .session_id)
+            try c.encode(name, forKey: .name)
         case .getWaitingInbox(let requestId):
             try c.encode("get_waiting_inbox", forKey: .type)
             try c.encode(requestId, forKey: .request_id)
@@ -305,6 +312,12 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
             self = .restartSession(
                 requestId: try c.decode(String.self, forKey: .request_id),
                 sessionId: try c.decode(String.self, forKey: .session_id)
+            )
+        case "rename_session":
+            self = .renameSession(
+                requestId: try c.decode(String.self, forKey: .request_id),
+                sessionId: try c.decode(String.self, forKey: .session_id),
+                name: try c.decode(String.self, forKey: .name)
             )
         case "get_waiting_inbox":
             self = .getWaitingInbox(

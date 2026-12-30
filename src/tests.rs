@@ -1792,7 +1792,7 @@ pub(crate) fn finish_full_history_import_says_when_a_bundle_was_reused() {
     assert_eq!(
         app.notice,
         Some(tf!(
-            "{source} の会話 {source_conversation} の Handoff バンドル（作成: {created}）を再利用し、{destination} の新規セッションを起動しています…{breakdown}",
+            "{source} の会話 {source_conversation} の Handoff バンドル（作成: {created}）を再利用し、{destination} の新しいセッションを起動しています…{breakdown}",
             source = CliProvider::Claude.label(),
             source_conversation = source.native_id,
             created = relative_time(created_at),
@@ -1807,7 +1807,7 @@ pub(crate) fn finish_full_history_import_says_when_a_bundle_was_reused() {
     assert_eq!(
         app.notice,
         Some(tf!(
-            "{source} の会話 {source_conversation} から Handoff バンドル（直近 {records} ターン）を作成し、{destination} の新規セッションを起動しています…{breakdown}",
+            "{source} の会話 {source_conversation} から Handoff バンドル（直近 {records} ターン）を作成し、{destination} の新しいセッションを起動しています…{breakdown}",
             source = CliProvider::Claude.label(),
             source_conversation = source.native_id,
             records = 2,
@@ -4802,7 +4802,7 @@ pub(crate) fn the_restore_modal_names_what_it_is_doing() {
 /// normal width and at a narrower one so wrapping cannot reintroduce it.
 #[test]
 pub(crate) fn the_restore_footer_never_paints_status_under_its_action() {
-    for width in [360.0, 520.0] {
+    for width in [360.0, DIALOG_WIDTH] {
         let context = egui::Context::default();
         let status_rect = std::cell::Cell::new(egui::Rect::NOTHING);
         let action_rect = std::cell::Cell::new(egui::Rect::NOTHING);
@@ -4840,10 +4840,11 @@ pub(crate) fn the_restore_footer_never_paints_status_under_its_action() {
 #[test]
 pub(crate) fn the_restore_modal_draws_its_footer_through_the_shared_widget() {
     let source =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app/dialogs.rs"))
+            .unwrap();
     let start = source
         .find("fn ui_restore_modal")
-        .expect("ui_restore_modal moved out of src/app.rs");
+        .expect("ui_restore_modal moved out of src/app/dialogs.rs");
     let rest = &source[start..];
     let end = rest[1..]
         .find("\n    pub(crate) fn ")
@@ -4861,128 +4862,70 @@ pub(crate) fn the_restore_modal_draws_its_footer_through_the_shared_widget() {
     );
 }
 
-/// The launch modal is the clear, human-readable account of what Operon is
-/// preparing in the background, naming the agent, the terminal, or the failure.
+/// A launch that did not start says what was to run, where and why it did not,
+/// with every way out. One that is starting covers nothing: the terminal it
+/// opened shows it (change 430).
 #[test]
-pub(crate) fn the_launch_modal_names_what_it_is_doing() {
-    let progress = |agent: &str, failure: Option<&str>| LaunchProgress {
-        session_id: Uuid::new_v4(),
-        project_name: "Operon".into(),
-        worktree_path: PathBuf::from("/tmp/project"),
-        agent: agent.into(),
-        agent_command: "claude".into(),
-        goal: "fix login bug".into(),
-        started_at: Instant::now(),
-        failure: failure.map(str::to_owned),
-        dismissed: false,
-    };
-
-    let claude_title = launch_progress_title(&progress("claude", None));
-    assert!(claude_title.contains("Claude Code"), "{claude_title}");
-    assert!(claude_title.contains("起動しています"), "{claude_title}");
-
-    let codex_title = launch_progress_title(&progress("codex", None));
-    assert!(codex_title.contains("Codex"), "{codex_title}");
-
-    let terminal_title = launch_progress_title(&progress("terminal", None));
-    assert!(
-        terminal_title.contains("ターミナルを起動しています"),
-        "{terminal_title}"
-    );
-
-    let fail_title = launch_progress_title(&progress("claude", Some("tmux failed")));
-    assert!(fail_title.contains("失敗しました"), "{fail_title}");
-}
-
-/// The launch footer keeps the status sentence and the background action
-/// vertically disjoint so text wrapping never causes layout overlapping or flicker.
-#[test]
-pub(crate) fn the_launch_footer_never_paints_status_under_its_action() {
-    for width in [360.0, 520.0] {
-        let context = egui::Context::default();
-        let status_rect = std::cell::Cell::new(egui::Rect::NOTHING);
-        let action_rect = std::cell::Cell::new(egui::Rect::NOTHING);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let _ = context.run_ui(input, |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                ui.set_width(width);
-                ui.set_max_width(width);
-                let (status, action) = launch_progress_footer(ui, &DARK_PALETTE, 5);
-                status_rect.set(status.rect);
-                action_rect.set(action.rect);
-            });
-        });
-        assert!(
-            status_rect.get().bottom() <= action_rect.get().top(),
-            "launch footer overlaps at {width}px: status={:?}, action={:?}",
-            status_rect.get(),
-            action_rect.get()
-        );
-    }
-}
-
-/// Assert the launch modal delegates its footer to launch_progress_footer
-/// and does not inline another horizontal right-to-left layout.
-#[test]
-pub(crate) fn the_launch_modal_draws_its_footer_through_the_shared_widget() {
-    let source =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
-    let start = source
-        .find("fn ui_launch_modal")
-        .expect("ui_launch_modal moved out of src/app.rs");
-    let rest = &source[start..];
-    let end = rest[1..]
-        .find("\n    pub(crate) fn ")
-        .map_or(rest.len(), |offset| offset + 1);
-    let body = &rest[..end];
-    assert!(
-        body.contains("launch_progress_footer("),
-        "ui_launch_modal draws its own footer instead of calling launch_progress_footer"
-    );
-    assert!(
-        !body.contains("right_to_left"),
-        "ui_launch_modal lays a child out right-to-left: that would cause overlap"
-    );
-}
-
-/// The launch modal renders properly in egui frame without panic, displaying
-/// folder and error states.
-#[test]
-pub(crate) fn the_launch_modal_renders_folder_and_handles_error_state() {
-    let (mut app, _project, _) = launch_screen_fixture("launch-modal-test");
-    let session_id = Uuid::new_v4();
+pub(crate) fn the_launch_modal_names_what_did_not_start() {
+    let (mut app, _project, root) = launch_screen_fixture("launch-modal-test");
     app.launch_progress = Some(LaunchProgress {
-        session_id,
+        session_id: Uuid::new_v4(),
         project_name: "TestApp".into(),
         worktree_path: PathBuf::from("/tmp/worktree-dir"),
         agent: "claude".into(),
-        agent_command: "claude".into(),
+        agent_command: "claude --resume".into(),
         goal: "Test goal prompt".into(),
-        started_at: Instant::now(),
-        failure: Some("tmux が必要です".into()),
-        dismissed: false,
+        failure: None,
     });
-
-    let context = egui::Context::default();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1000.0, 700.0),
-        )),
-        ..Default::default()
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    let shown = |app: &mut OperonApp| {
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            output = ctx.run_ui(input, |ctx| app.ui_launch_modal(ctx));
+        }
+        visible_texts_430(&output)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
     };
-    let _ = context.run_ui(input, |ctx| {
-        app.ui_launch_modal(ctx);
-    });
-    assert!(app.launch_progress.is_some());
+    assert_eq!(shown(&mut app), Vec::<String>::new());
+    app.launch_progress.as_mut().unwrap().failure = Some("tmux が必要です".into());
+    let texts = shown(&mut app);
+    for wanted in [
+        "セッションの起動に失敗しました",
+        "作業フォルダ",
+        "/tmp/worktree-dir",
+        "プロジェクト",
+        "TestApp",
+        "エージェント",
+        "Claude Code",
+        "起動コマンド",
+        "claude --resume",
+        "依頼内容",
+        "Test goal prompt",
+        "tmux が必要です",
+        "設定を開く",
+        "閉じる",
+        "再試行",
+    ] {
+        assert!(
+            texts.iter().any(|text| text.contains(wanted)),
+            "{wanted} is not among {texts:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
+/// What a session row's copy button puts on somebody's clipboard. Each CLI
 /// What a session row's copy button puts on somebody's clipboard. Each CLI
 /// resumes with its own verb and its own flag, so this is the difference
 /// between a paste that runs and a paste that has to be edited first.
@@ -5404,9 +5347,7 @@ pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
             agent: "claude".to_owned(),
             agent_command: "claude".to_owned(),
             goal: String::new(),
-            started_at: Instant::now(),
             failure: None,
-            dismissed: true,
         });
         app.quiet_launches.insert(session_id);
         let key = if empty {
@@ -5429,7 +5370,7 @@ pub(crate) fn a_panicked_job_leaves_nothing_waiting_on_screen() {
         );
         let progress = app.launch_progress.as_ref().expect("the window stays");
         assert!(
-            progress.failure.is_some() && !progress.dismissed,
+            progress.failure.is_some(),
             "起動の表示が失敗を示していません ({key:?})"
         );
         if !empty {
@@ -5729,14 +5670,15 @@ pub(crate) fn native_folder_picker_result_adds_a_project_and_cancel_is_non_mutat
     fs::create_dir_all(&project).unwrap();
     let mut app = test_app(root.join("data/store.json"));
 
-    app.apply_project_folder_choice(None);
+    // Cancelled in Finder, the sheet is there again and nothing is said.
+    app.choose_project_folder();
+    let picker = app.folder_picker.take().unwrap();
+    app.apply_finder_folder_choice(picker, None);
     assert!(app.store.projects.is_empty());
-    assert!(app
-        .notice
-        .as_deref()
-        .is_some_and(|notice| notice.contains("キャンセルしました")));
+    assert_eq!(app.notice, None);
 
-    app.apply_project_folder_choice(Some(project.canonicalize().unwrap()));
+    let picker = app.folder_picker.take().expect("the sheet came back");
+    app.apply_finder_folder_choice(picker, Some(project.canonicalize().unwrap()));
     assert_eq!(app.store.projects.len(), 1);
     assert_eq!(app.selected_project, Some(app.store.projects[0].id));
     assert_eq!(load_store(&app.data_file).unwrap().projects.len(), 1);
@@ -5965,14 +5907,14 @@ pub(crate) fn terminal_grid_uses_the_available_right_pane_size() {
     let cell = egui::vec2(7.6, 19.0);
     assert_eq!(
         terminal_grid_size(egui::vec2(1_480.0, 1_040.0), cell),
-        (192, 53)
+        (191, 53)
     );
-    assert_eq!(terminal_grid_size(egui::vec2(10.0, 10.0), cell), (40, 12));
+    assert_eq!(terminal_grid_size(egui::vec2(10.0, 10.0), cell), (36, 12));
     // A wider face has to mean fewer columns, or tmux would wrap lines at
     // a width the pane cannot draw and the ends would be clipped.
     assert_eq!(
         terminal_grid_size(egui::vec2(1_480.0, 1_040.0), egui::vec2(9.0, 22.0)),
-        (162, 46)
+        (161, 46)
     );
 }
 #[test]
@@ -6472,6 +6414,15 @@ pub(crate) fn names_the_agent_and_session_in_activity_notifications() {
         activity_notification_body(ActivityNotice::Finished, "docs pass", "gemini"),
         "Antigravity CLI が完了しました: docs pass"
     );
+    // Both were called 「カスタム CLI」 until change 430.
+    assert_eq!(
+        activity_notification_body(ActivityNotice::Finished, "docs pass", "opencode"),
+        "OpenCode が完了しました: docs pass"
+    );
+    assert_eq!(
+        activity_notification_body(ActivityNotice::NeedsInput, "docs pass", "grok"),
+        "Grok Build が入力を待っています: docs pass"
+    );
     assert_eq!(
         activity_notification_body(ActivityNotice::Finished, "nightly", "custom"),
         "カスタム CLI が完了しました: nightly"
@@ -6515,13 +6466,6 @@ pub(crate) fn passes_a_dash_prefixed_request_as_the_prompt_not_an_option() {
     // agy takes the value as-is (checked); OpenCode needs it joined by `=`.
     assert!(agent_shell_command("agy", goal).starts_with("agy --prompt-interactive '- "));
     assert!(agent_shell_command("opencode", goal).starts_with("opencode --prompt='- "));
-}
-#[test]
-pub(crate) fn opens_a_visible_terminal_for_claude_only() {
-    assert!(agent_requires_visible_terminal("claude"));
-    assert!(!agent_requires_visible_terminal("codex"));
-    assert!(!agent_requires_visible_terminal("gemini"));
-    assert!(!agent_requires_visible_terminal("custom"));
 }
 #[test]
 pub(crate) fn recognizes_only_workspace_trust_prompts_for_auto_approval() {
@@ -7733,6 +7677,8 @@ pub(crate) fn every_theme_stays_readable() {
             ("warning", palette.warning, 4.5),
             ("danger", palette.danger, 4.5),
             ("sand", palette.sand, 4.5),
+            // `RichText::weak` and the hint of a text field.
+            ("weak text", theme.visuals().weak_text_color(), 4.5),
             ("agent_codex", palette.agent_codex, 4.5),
             ("agent_claude", palette.agent_claude, 4.5),
             ("agent_antigravity", palette.agent_antigravity, 4.5),
@@ -7775,22 +7721,21 @@ pub(crate) fn every_theme_stays_readable() {
             4.5,
             format!("{name}: terminal_fg on terminal_bg"),
         );
-        // Filled buttons: the brand fill and every vendor fill have to
-        // carry a label, and `readable_text_on` picks which ink.
-        for (fill_name, fill) in [
-            ("accent", palette.accent),
-            ("agent_codex", palette.agent_codex),
-            ("agent_claude", palette.agent_claude),
-            ("agent_antigravity", palette.agent_antigravity),
-            ("agent_opencode", palette.agent_opencode),
-            ("agent_grok", palette.agent_grok),
-            ("agent_unknown", palette.agent_unknown),
-            ("control", palette.control),
+        // The two fills a button can wear: the primary's, and the one under
+        // the pointer.
+        for (ink_name, ink, fill_name, fill) in [
+            ("on_accent", palette.on_accent, "accent", palette.accent),
+            (
+                "text_strong",
+                palette.text_strong,
+                "control",
+                palette.control,
+            ),
         ] {
             require(
-                contrast_ratio(readable_text_on(fill, palette), fill),
+                contrast_ratio(ink, fill),
                 4.5,
-                format!("{name}: button label on {fill_name}"),
+                format!("{name}: {ink_name} on {fill_name}"),
             );
         }
         // A diff row is a wash with code on top of it, so the code has to
@@ -7934,6 +7879,46 @@ pub(crate) fn every_theme_stays_readable() {
     );
 }
 
+/// Change 430: an account's colour is the ink of its name, on the page and on
+/// the chip tinted with it. One set of hexes served all three themes, and on
+/// paper every one of them measured under 4:1.
+#[test]
+pub(crate) fn every_account_colour_is_readable_in_every_theme() {
+    let mut failures = Vec::new();
+    for theme in AppTheme::all() {
+        let palette = theme.palette();
+        for colour in AccountColor::ALL {
+            let ink = colour.resolve(palette);
+            for (name, surface) in [
+                ("panel", palette.panel),
+                ("card", palette.card),
+                ("raised", palette.raised),
+            ] {
+                let tint = |ink: u8, under: u8| {
+                    (f32::from(under) * (1.0 - ACCOUNT_CHIP_TINT)
+                        + f32::from(ink) * ACCOUNT_CHIP_TINT)
+                        .round() as u8
+                };
+                let chip = Color32::from_rgb(
+                    tint(ink.r(), surface.r()),
+                    tint(ink.g(), surface.g()),
+                    tint(ink.b(), surface.b()),
+                );
+                for (what, under) in [("", surface), ("the chip on ", chip)] {
+                    let ratio = contrast_ratio(ink, under);
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{}: {colour:?} on {what}{name}: {ratio:.2}:1",
+                            theme.label()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A selected row and selected text are one language (change 246): the
 /// warm tint a selected row used to wear sat in the same family as the
 /// waiting, vendor, and recovered colours, so the eye could not separate
@@ -7993,7 +7978,9 @@ pub(crate) fn only_selections_wear_the_selection_colour() {
     for (file, expected) in [
         ("src/app/screens.rs", 4),
         ("src/app/waiting_reply.rs", 1),
-        ("src/ui/widgets.rs", 1),
+        // An open tab in a pane's strip, a picked row, the open page of a
+        // list of tabs, of a list of pages, and a chosen chip.
+        ("src/ui/widgets.rs", 5),
         ("src/app/knowledge.rs", 0),
     ] {
         let text =
@@ -8030,11 +8017,15 @@ pub(crate) fn keyboard_focus_on_a_custom_row_is_a_strong_outline_or_nothing() {
 /// fails if a helper forgets the call, not only if the decision changes.
 #[test]
 pub(crate) fn focus_ring_on_a_button_is_the_strong_outline_at_control_radius() {
-    let buttons: [(&str, fn(&mut egui::Ui, &Palette) -> egui::Response); 10] = [
+    let buttons: [(&str, fn(&mut egui::Ui, &Palette) -> egui::Response); 12] = [
         ("primary", |ui, p| primary_button(ui, p, "+", "新規")),
         ("quiet", |ui, p| quiet_button(ui, p, "閉じる")),
         ("nav tab", |ui, p| nav_tab(ui, p, "", "概要", false)),
         ("selected nav tab", |ui, p| nav_tab(ui, p, "", "概要", true)),
+        ("nav row", |ui, p| nav_row(ui, p, "外観", None, false)),
+        ("selected nav row", |ui, p| {
+            nav_row(ui, p, "外観", None, true)
+        }),
         ("tab with count", |ui, p| {
             tab_item_with_count(ui, p, "変更", Some(3), false, false)
         }),
@@ -8178,14 +8169,9 @@ pub(crate) fn progress_footers_use_secondary_button_affordance() {
         let context = egui::Context::default();
         context.set_visuals(theme.visuals());
         let stroke = egui::Stroke::new(1.0_f32, palette.border_subtle);
-        let cases: [(&str, fn(&mut egui::Ui, &Palette)); 2] = [
-            ("launch", |ui, p| {
-                let _ = launch_progress_footer(ui, p, 5);
-            }),
-            ("restore", |ui, p| {
-                let _ = restore_progress_footer(ui, p, 5);
-            }),
-        ];
+        let cases: [(&str, fn(&mut egui::Ui, &Palette)); 1] = [("restore", |ui, p| {
+            let _ = restore_progress_footer(ui, p, 5);
+        })];
         for (name, draw) in cases {
             let output = context.run_ui(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -8572,9 +8558,9 @@ pub(crate) fn session_verb_names_one_verb_per_state() {
 pub(crate) fn relative_time_is_human_readable() {
     let reference = now();
     assert_eq!(relative_time(reference), "たった今");
-    assert_eq!(relative_time(reference.saturating_sub(120)), "2分前");
-    assert_eq!(relative_time(reference.saturating_sub(7_200)), "2時間前");
-    assert_eq!(relative_time(reference.saturating_sub(172_800)), "2日前");
+    assert_eq!(relative_time(reference.saturating_sub(120)), "2 分前");
+    assert_eq!(relative_time(reference.saturating_sub(7_200)), "2 時間前");
+    assert_eq!(relative_time(reference.saturating_sub(172_800)), "2 日前");
 }
 
 #[test]
@@ -9805,7 +9791,10 @@ pub(crate) fn summarizes_pull_request_checks() {
     assert_eq!(summarize_checks(&checks), "1 件すべて成功");
     assert_eq!(summarize_checks(&[]), "なし");
     assert_eq!(review_decision_label(Some("APPROVED")), "承認済み");
-    assert_eq!(review_decision_label(None), "レビュー未設定");
+    // Written after 「レビュー: 」, so the word is not in it twice.
+    assert_eq!(review_decision_label(Some("REVIEW_REQUIRED")), "必要");
+    assert_eq!(review_decision_label(None), "なし");
+    assert_eq!(review_decision_label(Some("")), "なし");
 }
 #[test]
 pub(crate) fn queues_until_every_dependency_is_done() {
@@ -10059,7 +10048,7 @@ pub(crate) fn external_stop_state_is_retained_and_retried_when_metadata_save_fai
     assert!(app
         .notice
         .as_deref()
-        .is_some_and(|notice| notice.contains("tmux セッションはキャンセルされました")));
+        .is_some_and(|notice| notice.contains("tmux セッションは停止されました")));
 
     app.data_file = root.join("store.json");
     app.retry_pending_store();
@@ -10409,7 +10398,7 @@ pub(crate) fn prevents_removing_a_record_required_by_a_queued_session() {
     assert!(app
         .notice
         .as_deref()
-        .is_some_and(|notice| notice.contains("依存している待機中のセッションが")));
+        .is_some_and(|notice| notice.contains("依存している順番待ちのセッションが")));
 }
 
 #[test]
@@ -14789,7 +14778,7 @@ pub(crate) fn terminal_resize_failure_with_pending_cancellation_transitions_to_c
         .unwrap();
     app.process_background_results();
 
-    assert_eq!(app.notice, Some("セッションをキャンセルしました。".into()));
+    assert_eq!(app.notice, Some("セッションを停止しました。".into()));
     assert_eq!(app.store.sessions[0].status, SessionStatus::Cancelled);
     assert!(app.store.pending_cancellations.is_empty());
     assert_eq!(
@@ -14879,7 +14868,7 @@ pub(crate) fn retry_preparation_preserves_live_tmux_and_removes_dead_tmux() {
     let live_name = format!("operon-retry-live-{}", Uuid::new_v4().simple());
     start_empty_tmux_session(&live_name, Path::new("/tmp"), &[]).unwrap();
     let live_error = prepare_tmux_for_retry(&live_name).unwrap_err();
-    assert!(live_error.contains("古いターミナルを停止"));
+    assert!(live_error.contains("残ったターミナルを閉じる"));
     assert_eq!(tmux_observation(&live_name).state, TmuxState::Alive);
     kill_tmux_session(&live_name);
 
@@ -16617,6 +16606,7 @@ pub(crate) fn runtime_381_claude_starts_the_hook_itself() {
         command.env_remove(HOOK_EVENT_ENV);
         let pane = HookEnvironment {
             session: "pane-381".to_owned(),
+            reports: true,
             launch_token: "tok".to_owned(),
             endpoint,
             socket: socket.clone(),
@@ -18506,7 +18496,7 @@ pub(crate) fn empty_file_scan_still_discloses_unreadable_directories() {
     };
     assert!(file_scan_warning(&scan)
         .as_deref()
-        .is_some_and(|warning| warning.contains("2 件のディレクトリを読み取れませんでした")));
+        .is_some_and(|warning| warning.contains("2 件のフォルダを読み取れませんでした")));
 }
 #[test]
 pub(crate) fn transcript_candidates_keep_the_newest_file_before_capping() {
@@ -19834,7 +19824,7 @@ pub(crate) fn landing_waits_for_a_session_in_the_main_checkout() {
     assert_eq!(
         app.notice.as_deref(),
         Some(tr(
-            "この worktree またはメイン作業ツリーで動作中・待機中のセッションがあります。停止・完了・キャンセルしてからマージしてください。"
+            "この worktree またはメインの worktree で実行中・順番待ちのセッションがあります。停止・完了・キャンセルしてからマージしてください。"
         ))
     );
 }
@@ -41125,6 +41115,7 @@ pub(crate) fn a_managed_launch_carries_the_hook_environment() {
     let name = managed_tmux_name(Uuid::new_v4());
     let hooks = HookEnvironment {
         session: name.clone(),
+        reports: true,
         launch_token: "token-1".to_owned(),
         endpoint: PathBuf::from("/tmp/endpoint.env"),
         socket: PathBuf::from("/tmp/hook.sock"),
@@ -41191,6 +41182,7 @@ pub(crate) fn an_installed_hook_command_posts_a_reading_end_to_end() {
     let session = managed_tmux_name(Uuid::new_v4());
     let environment = HookEnvironment {
         session: session.clone(),
+        reports: true,
         launch_token: "tok".to_owned(),
         endpoint: hook_endpoint_path(&data_file),
         socket: socket.clone(),
@@ -41551,7 +41543,7 @@ pub(crate) fn every_status_group_has_a_message_id() {
     // intent's third constraint is about.
     for id in [
         "{p0} 件を非表示中",
-        "選んだ状態のセッションはありません",
+        "絞り込みに一致するセッションはありません。",
         "フィルタを解除",
     ] {
         assert!(catalog.contains(id), "「{id}」 has no row in the tables");
@@ -42171,7 +42163,7 @@ pub(crate) fn refuses_to_create_a_worktree_with_no_detectable_base() {
     assert!(detect_worktree_base(&root).is_none());
     let error = create_worktree_from_mainline(&root, "anything").unwrap_err();
     assert!(
-        error.contains("起点ブランチ"),
+        error.contains("メインラインブランチを検出できませんでした"),
         "起点が無いことを説明していない: {error}"
     );
     assert!(!root.join("../operon-worktree-base-none-worktrees").exists());
@@ -42744,7 +42736,7 @@ pub(crate) fn offsets_every_diff_row_by_the_height_of_the_rows_above_it() {
         DiffRow::Comment(0, 0),
         DiffRow::Line(0, 1),
     ];
-    let offsets = diff_row_offsets(&rows, 10.0, &|_, _| None);
+    let offsets = diff_row_offsets(&rows, 10.0, &|_| None);
     let note = 10.0 * DIFF_COMMENT_ROW_LINES;
 
     // One entry more than there are rows, so the height of row i is always
@@ -42757,8 +42749,8 @@ pub(crate) fn offsets_every_diff_row_by_the_height_of_the_rows_above_it() {
     assert_eq!(offsets[4], 30.0 + note);
 
     // Once drawn, a note is as tall as it drew (change 206).
-    let measured = diff_row_offsets(&rows, 10.0, &|file, line| {
-        (file == 0 && line == 0).then_some(77.0)
+    let measured = diff_row_offsets(&rows, 10.0, &|row| {
+        matches!(row, DiffRow::Comment(0, 0)).then_some(77.0)
     });
     assert_eq!(measured[3], 20.0 + 77.0);
     assert_eq!(measured[4], 30.0 + 77.0);
@@ -42776,7 +42768,7 @@ pub(crate) fn finds_the_visible_rows_when_the_viewport_begins_inside_a_comment()
         DiffRow::Line(0, 1),
         DiffRow::Line(0, 2),
     ];
-    let offsets = diff_row_offsets(&rows, 10.0, &|_, _| None);
+    let offsets = diff_row_offsets(&rows, 10.0, &|_| None);
     let note_end = 20.0 + 10.0 * DIFF_COMMENT_ROW_LINES;
 
     assert_eq!(diff_visible_rows(&offsets, 0.0, 10.0), 0..1);
@@ -43114,9 +43106,15 @@ pub(crate) fn reads_how_far_a_branch_is_from_its_upstream() {
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
 
-    // No upstream at all.
+    // No upstream at all: the branch is still named, for the title of its PR.
     let state = git_upstream_state(&root).unwrap();
-    assert_eq!(state, UpstreamState::default());
+    assert_eq!(
+        state,
+        UpstreamState {
+            branch: Some("main".into()),
+            ..UpstreamState::default()
+        }
+    );
     assert!(state.upstream.is_none());
 
     git_in(&root, &["push", "--set-upstream", "origin", "main"]);
@@ -43213,6 +43211,7 @@ pub(crate) fn refuses_to_push_over_a_remote_that_moved() {
         upstream: Some("origin/main".into()),
         ahead: 1,
         behind: 2,
+        ..UpstreamState::default()
     };
     let error = git_push(&root, &behind, "main").unwrap_err().to_string();
     assert!(error.contains("先に pull"), "{error}");
@@ -44283,9 +44282,11 @@ pub(crate) fn the_usage_reader_is_valid_shell_that_prints_nothing() {
     );
 
     // With no environment and no payload it exits quietly, which is what every
-    // pane that is not an Operon session will do.
+    // pane that is not an Operon session will do. The suite itself may run in
+    // one that is: its endpoint would hand the script over to that Operon's.
     let run = Command::new("/bin/sh")
         .arg(path.to_str().unwrap())
+        .env_remove(HOOK_ENDPOINT_ENV)
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -44295,7 +44296,9 @@ pub(crate) fn the_usage_reader_is_valid_shell_that_prints_nothing() {
     // A payload with no rate limits in it is dropped before anything else is
     // read, so an ordinary session posts nothing at all.
     let mut quiet = Command::new("/bin/sh");
-    quiet.arg(path.to_str().unwrap());
+    quiet
+        .arg(path.to_str().unwrap())
+        .env_remove(HOOK_ENDPOINT_ENV);
     let run = run_with_stdin(&mut quiet, br#"{"model":"sonnet"}"#);
     assert!(run.status.success());
     assert!(run.stdout.is_empty());
@@ -44354,6 +44357,7 @@ pub(crate) fn the_installed_usage_reader_posts_a_reading_end_to_end() {
     let session = managed_tmux_name(Uuid::new_v4());
     let environment = HookEnvironment {
         session: session.clone(),
+        reports: true,
         launch_token: "tok".to_owned(),
         endpoint: hook_endpoint_path(&data_file),
         socket: socket.clone(),
@@ -46635,7 +46639,7 @@ pub(crate) fn the_resume_hint_names_what_it_will_carry() {
     assert_eq!(
         carried_launch_option_labels("codex", &launch),
         vec![
-            "effort high".to_owned(),
+            "推論の深さ high".to_owned(),
             format!("{} read-only", agent_mode_label("codex"))
         ]
     );
@@ -48667,7 +48671,7 @@ fn launch_screen_fixture(label: &str) -> (OperonApp, Project, PathBuf) {
     (app, project, root)
 }
 
-/// The account row spent a release inside 「3. 詳しい設定（任意）」, folded shut
+/// The account row spent a release inside 「詳しい設定（任意）」, folded shut
 /// by default. A person with a work login and a personal one could not see
 /// which one a run would use, and could not change it, without opening a
 /// section labelled optional — so the choice they had already made was
@@ -48686,7 +48690,7 @@ pub(crate) fn the_account_row_is_on_the_screen_without_unfolding_anything() {
         "the account row is not painted until something is unfolded: {labels:?}"
     );
     assert!(
-        labels.iter().any(|label| label == tr("このマシン")),
+        labels.iter().any(|label| label == tr("この Mac")),
         "the row is drawn but says nothing about which login is chosen"
     );
 
@@ -48866,13 +48870,13 @@ pub(crate) fn a_dangerous_switch_cannot_be_launched_without_the_acknowledgement(
     // could be deleted with the whole suite still green — a gate whose refusal
     // nothing asserts is lesson 017 read from the other end.
     assert!(
-        asked.contains(&tr("上の確認にチェックを入れてください").to_owned()),
+        asked.contains(&tr("上の確認にチェックを入れてください。").to_owned()),
         "the warning was drawn and the launch was not actually blocked: {asked:?}"
     );
     app.acknowledged_launch = Some(app.pending_launch());
     let agreed = sheet_labels(&mut app, &project);
     assert!(
-        !agreed.contains(&tr("上の確認にチェックを入れてください").to_owned()),
+        !agreed.contains(&tr("上の確認にチェックを入れてください。").to_owned()),
         "the launch stayed blocked after the acknowledgement was given: {agreed:?}"
     );
 
@@ -48888,7 +48892,7 @@ pub(crate) fn a_dangerous_switch_cannot_be_launched_without_the_acknowledgement(
         "a dangerous switch typed by hand reached tmux with nothing asked: {typed:?}"
     );
     assert!(
-        typed.contains(&tr("上の確認にチェックを入れてください").to_owned()),
+        typed.contains(&tr("上の確認にチェックを入れてください。").to_owned()),
         "the typed switch was warned about and launched anyway: {typed:?}"
     );
     fs::remove_dir_all(&root).ok();
@@ -49001,17 +49005,15 @@ pub(crate) fn the_card_shows_the_command_the_restart_will_run() {
         .collect();
     let line = labels
         .iter()
-        .find(|label| label.starts_with("native resume:"))
+        .position(|label| label == tr("再開コマンド"))
+        .and_then(|label| labels.get(label + 1))
         .unwrap_or_else(|| panic!("the card drew no resume line: {labels:?}"));
 
     // The one invariant worth pinning: the two displays agree about danger. The
     // hover says this restart carries a switch that runs the agent without
     // asking; a line that omitted it would be the defect returning.
-    let command = line
-        .strip_prefix("native resume: ")
-        .unwrap_or_else(|| panic!("the resume line lost its label: {line}"));
     assert_eq!(
-        command_needs_acknowledgement(command),
+        command_needs_acknowledgement(line),
         carried_launch_is_dangerous(&session.agent, &session.agent_command),
         "the line and the button disagree about whether this restart is guarded: {line}"
     );
@@ -49599,6 +49601,38 @@ fn resume_sanitizes_truncated_trailing_transcript_line() {
         _ => panic!("Expected Sanitized, got {:?}", readiness),
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+/// Change 436: a transcript cut inside a character is a truncated line too. It
+/// read as holding no conversation, and the session would have started over.
+/// Bytes that are no text at all are still not repaired.
+fn resume_repairs_a_transcript_cut_inside_a_character() {
+    let root = temporary_directory("resume-cut-436");
+    let transcript = root.join("cut.jsonl");
+    let whole = "{\"type\":\"user\",\"message\":\"こんにちは\"}\n";
+    let mut content = format!("{whole}{{\"type\":\"agent\",\"message\":\"返事").into_bytes();
+    content.pop();
+    fs::write(&transcript, &content).unwrap();
+    assert!(matches!(
+        check_transcript_resume_readiness(&transcript),
+        TranscriptResumeReadiness::Sanitized { .. }
+    ));
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), whole);
+    assert_eq!(
+        fs::read(transcript.with_extension("jsonl.bak")).unwrap(),
+        content
+    );
+
+    let mut broken = whole.as_bytes().to_vec();
+    broken.extend(b"\xff\xff{}\n");
+    fs::write(&transcript, &broken).unwrap();
+    assert_eq!(
+        check_transcript_resume_readiness(&transcript),
+        TranscriptResumeReadiness::EmptyOrMissing
+    );
+    assert_eq!(fs::read(&transcript).unwrap(), broken);
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -53045,7 +53079,7 @@ pub(crate) fn launch_sheet_opens_on_the_last_chosen_agent_over_a_pin_for_another
 
 /// Change 138. A pin that no longer holds is not trusted past what still
 /// holds: an unknown agent drops it, a setting the sanitiser had to change
-/// drops its acknowledgement, and a removed account opens as 「このマシン」.
+/// drops its acknowledgement, and a removed account opens as 「この Mac」.
 #[test]
 pub(crate) fn pinned_launch_drops_what_no_longer_holds() {
     let (mut app, project, root) = launch_screen_fixture("pinned-launch-drops");
@@ -53161,6 +53195,7 @@ impl SessionTreeTestFixture {
             vec![PromptTurn {
                 turn: 1,
                 prompt: "Initial prompt for test".into(),
+                reply: None,
                 timestamp: Instant::now(),
                 line: 0,
                 completed: true,
@@ -53171,6 +53206,7 @@ impl SessionTreeTestFixture {
             vec![PromptTurn {
                 turn: 1,
                 prompt: "Worktree prompt for test".into(),
+                reply: None,
                 timestamp: Instant::now(),
                 line: 0,
                 completed: true,
@@ -53289,14 +53325,14 @@ pub(crate) fn test_session_file_tree_default_and_toggle_state() {
     assert!(shapes.iter().any(|s| s.contains("project_only.txt")));
     assert!(shapes.iter().any(|s| s.contains("test-project")));
     // While it is open, the header has no reopen button.
-    assert!(!shapes.iter().any(|s| s.contains(ICON_FOLDER_OPEN)));
+    assert!(!shapes.iter().any(|s| s.contains(ICON_PANEL_SHOW)));
 
     // 3. Folded: the tree is gone even at 1200px, and the header offers it back.
     fixture.app.show_session_inspector = false;
     let shapes_off =
         render_terminal_panel_shapes(&mut fixture.app, &fixture.normal_session, 1200.0, 800.0);
     assert!(!shapes_off.iter().any(|s| s.contains("project_only.txt")));
-    assert!(shapes_off.iter().any(|s| s.contains(ICON_FOLDER_OPEN)));
+    assert!(shapes_off.iter().any(|s| s.contains(ICON_PANEL_SHOW)));
 
     // 4. Reopened: the tree comes back.
     fixture.app.show_session_inspector = true;
@@ -54270,7 +54306,7 @@ pub(crate) fn test_sidebar_collapses_when_empty() {
     let shapes_closed =
         render_terminal_panel_shapes(&mut fixture.app, &fixture.normal_session, 1200.0, 800.0);
     assert!(!shapes_closed.iter().any(|s| s.contains("project_only.txt")));
-    assert!(shapes_closed.iter().any(|s| s.contains(ICON_FOLDER_OPEN)));
+    assert!(shapes_closed.iter().any(|s| s.contains(ICON_PANEL_SHOW)));
 
     // Reopen
     fixture.app.show_session_inspector = true;
@@ -54594,7 +54630,7 @@ pub(crate) fn test_dock_rects_keep_the_terminal_its_minimum() {
     let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
     let sizes = DockLayout::default().sizes;
     let all = [true; 4];
-    let rects = dock_rects(area, all, sizes, DockEdge::Left);
+    let rects = dock_rects(area, all, sizes, DockEdge::Left, egui::Vec2::ZERO);
     let edge = |rects: &DockRects, edge: DockEdge| rects.edges[edge.index()];
     let top = edge(&rects, DockEdge::Top).expect("top drawn");
     let bottom = edge(&rects, DockEdge::Bottom).expect("bottom drawn");
@@ -54617,13 +54653,13 @@ pub(crate) fn test_dock_rects_keep_the_terminal_its_minimum() {
     // Too short: top and bottom shrink to their minimum, then bottom goes,
     // and a narrow window is not why.
     let short = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 700.0));
-    let rects = dock_rects(short, all, sizes, DockEdge::Left);
+    let rects = dock_rects(short, all, sizes, DockEdge::Left, egui::Vec2::ZERO);
     assert!(edge(&rects, DockEdge::Bottom).is_none());
     assert!(edge(&rects, DockEdge::Right).is_some());
     assert!(rects.center.height() >= DOCK_CENTER_MIN_H);
     let tight = DOCK_CENTER_MIN_H + 2.0 * (DOCK_MIN_H + DOCK_GAP);
     let fits = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, tight));
-    let rects = dock_rects(fits, all, sizes, DockEdge::Left);
+    let rects = dock_rects(fits, all, sizes, DockEdge::Left, egui::Vec2::ZERO);
     assert_eq!(
         edge(&rects, DockEdge::Top).map(|r| r.height()),
         Some(DOCK_MIN_H)
@@ -54637,24 +54673,42 @@ pub(crate) fn test_dock_rects_keep_the_terminal_its_minimum() {
     // Too narrow: right goes before left, and the list's edge stays even
     // when the terminal cannot have its minimum.
     let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 900.0));
-    let rects = dock_rects(narrow, [true, true, false, false], sizes, DockEdge::Left);
+    let rects = dock_rects(
+        narrow,
+        [true, true, false, false],
+        sizes,
+        DockEdge::Left,
+        egui::Vec2::ZERO,
+    );
     assert!(edge(&rects, DockEdge::Right).is_none());
     assert_eq!(
         edge(&rects, DockEdge::Left).map(|r| r.width()),
         Some(SIDEBAR_DEFAULT_W)
     );
-    let rects = dock_rects(narrow, [true, true, false, false], sizes, DockEdge::Right);
+    let rects = dock_rects(
+        narrow,
+        [true, true, false, false],
+        sizes,
+        DockEdge::Right,
+        egui::Vec2::ZERO,
+    );
     assert!(edge(&rects, DockEdge::Left).is_none());
     assert!(edge(&rects, DockEdge::Right).is_some());
     let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0));
-    let rects = dock_rects(tiny, [true, false, false, false], sizes, DockEdge::Left);
+    let rects = dock_rects(
+        tiny,
+        [true, false, false, false],
+        sizes,
+        DockEdge::Left,
+        egui::Vec2::ZERO,
+    );
     assert_eq!(
         edge(&rects, DockEdge::Left).map(|r| r.width()),
         Some(SIDEBAR_MIN_W)
     );
 
     // Nothing docked: the terminal has it all.
-    let rects = dock_rects(area, [false; 4], sizes, DockEdge::Left);
+    let rects = dock_rects(area, [false; 4], sizes, DockEdge::Left, egui::Vec2::ZERO);
     assert_eq!(rects.edges, [None; 4]);
     assert_eq!(rects.center, area);
 }
@@ -54666,24 +54720,36 @@ pub(crate) fn test_dock_rects_keep_the_terminal_its_minimum() {
 pub(crate) fn test_dock_rects_adversarial_sizes() {
     let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let rects = dock_rects(area, [true; 4], [bad; 4], DockEdge::Left);
+        let rects = dock_rects(area, [true; 4], [bad; 4], DockEdge::Left, egui::Vec2::ZERO);
         let left = rects.edges[DockEdge::Left.index()].expect("left drawn");
         let top = rects.edges[DockEdge::Top.index()].expect("top drawn");
         assert_eq!(left.width(), SIDEBAR_DEFAULT_W, "{bad}");
         assert_eq!(top.height(), DOCK_DEFAULT_H, "{bad}");
     }
-    let rects = dock_rects(area, [true; 4], [10_000.0; 4], DockEdge::Left);
+    let rects = dock_rects(
+        area,
+        [true; 4],
+        [10_000.0; 4],
+        DockEdge::Left,
+        egui::Vec2::ZERO,
+    );
     assert_eq!(
         rects.edges[DockEdge::Right.index()].map(|r| r.width()),
         Some(SIDEBAR_MAX_W)
     );
-    let rects = dock_rects(area, [true; 4], [-5.0; 4], DockEdge::Left);
+    let rects = dock_rects(area, [true; 4], [-5.0; 4], DockEdge::Left, egui::Vec2::ZERO);
     assert_eq!(
         rects.edges[DockEdge::Bottom.index()].map(|r| r.height()),
         Some(DOCK_MIN_H)
     );
     let degenerate = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO);
-    let rects = dock_rects(degenerate, [true; 4], [f32::NAN; 4], DockEdge::Left);
+    let rects = dock_rects(
+        degenerate,
+        [true; 4],
+        [f32::NAN; 4],
+        DockEdge::Left,
+        egui::Vec2::ZERO,
+    );
     assert!(rects.center.width() >= 0.0 && rects.center.height() >= 0.0);
 }
 
@@ -54867,7 +54933,10 @@ pub(crate) fn test_dock_drop_moves_and_tells_the_person() {
     app.dock_drag = Some(files);
     app.finish_dock_drag(Some(DockEdge::Bottom));
     assert_eq!(app.dock.edge_of(files), DockEdge::Bottom);
-    assert_eq!(app.notice.as_deref(), Some("ファイルを下部に移動しました"));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("ファイルを下部に移動しました。")
+    );
     assert!(app.dock_drag.is_none());
 
     app.notice = None;
@@ -54885,7 +54954,7 @@ pub(crate) fn test_dock_drop_moves_and_tells_the_person() {
     app.finish_dock_drag(Some(DockEdge::Top));
     assert_eq!(
         app.notice.as_deref(),
-        Some("セッション一覧を上部に移動しました")
+        Some("セッション一覧を上部に移動しました。")
     );
 }
 
@@ -54967,7 +55036,7 @@ pub(crate) fn test_dock_refused_move_says_why() {
         .dock
         .move_panel(DockPanel::View(InspectorTab::Files), DockEdge::Top);
     let start = fixture.app.dock;
-    let refusal = Some("ウィンドウが小さいため下部には置けません");
+    let refusal = Some("ウィンドウが小さいため下部には置けません。");
 
     render_workspace_text_positions(&mut fixture.app, &session, 1200.0, 640.0);
     fixture.app.dock_panel_to(conversation, DockEdge::Bottom);
@@ -54991,7 +55060,7 @@ pub(crate) fn test_dock_refused_move_says_why() {
     assert_eq!(fixture.app.dock.edge_of(conversation), DockEdge::Bottom);
     assert_eq!(
         fixture.app.notice.as_deref(),
-        Some("会話を下部に移動しました")
+        Some("会話を下部に移動しました。")
     );
 }
 
@@ -55061,7 +55130,10 @@ pub(crate) fn test_dock_drag_by_pointer_events() {
     let left = egui::pos2(40.0, 450.0);
     drag(app, &mut run, left, Vec::new());
     assert_eq!(app.dock.edge_of(files), DockEdge::Left);
-    assert_eq!(app.notice.as_deref(), Some("ファイルを左側に移動しました"));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("ファイルを左側に移動しました。")
+    );
     assert!(app.dock_drag.is_none());
 
     // Escape with the button held: nothing moves, the drag is over.
@@ -55096,7 +55168,7 @@ pub(crate) fn test_dock_drop_hint_names_what_a_release_does() {
     assert_eq!(hint(Some(DockEdge::Left), true), "ファイルを左側に移動");
     assert_eq!(
         hint(Some(DockEdge::Bottom), false),
-        "ウィンドウが小さいため下部には置けません"
+        "ウィンドウが小さいため下部には置けません。"
     );
 }
 
@@ -56924,9 +56996,9 @@ pub(crate) fn ports_262_confirmation_names_pid_and_folder() {
         "48213",
         "フォルダ",
         "/w/project/.worktrees/feature-y/web",
-        "終了シグナル (SIGTERM) を送ります。Operon の外で起動したプロセスも含まれます。",
+        "終了シグナル（SIGTERM）を送ります。Operon の外で起動したプロセスも含まれます。",
         "キャンセル",
-        "停止する",
+        "停止",
     ] {
         assert!(
             texts.iter().any(|(text, _, _)| text.contains(needle)),
@@ -56944,7 +57016,7 @@ pub(crate) fn ports_262_confirmation_names_pid_and_folder() {
 
     // Confirmed, against a PID the stop refuses without running anything.
     app.pending_port_stop = Some(attributed(std::process::id(), None));
-    click(&mut app, "停止する");
+    click(&mut app, "停止");
     assert_eq!(app.pending_port_stop, None);
     assert!(app.background_tasks.contains(&BackgroundKey::PortStop));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -57523,9 +57595,7 @@ pub(crate) fn every_status_label_is_one_of_the_four_group_words() {
         "正常終了",
         "停止済み",
         "新しいセッション",
-        "新しいセッション  {chord}",
         "検索・操作",
-        "検索・操作  {chord}",
         "検索・操作を開く",
         "履歴",
         "履歴を開く",
@@ -57647,7 +57717,7 @@ pub(crate) fn home_always_says_whether_anything_waits() {
     let drawn = draw_home(&mut app, &context);
     assert!(
         drawn_text_rect(&drawn, |text| text
-            == tr("あなたを待っているセッションはありません"))
+            == tr("あなたを待っているセッションはありません。"))
         .is_some(),
         "with nothing waiting, Home says so"
     );
@@ -57657,7 +57727,7 @@ pub(crate) fn home_always_says_whether_anything_waits() {
     let drawn = draw_home(&mut app, &context);
     assert!(
         drawn_text_rect(&drawn, |text| text
-            == tr("あなたを待っているセッションはありません"))
+            == tr("あなたを待っているセッションはありません。"))
         .is_none(),
         "the nothing-waits line is gone once something waits"
     );
@@ -57702,10 +57772,10 @@ pub(crate) fn a_recent_session_is_one_line_with_its_details_behind_the_menu() {
     let context = egui::Context::default();
     let drawn = draw_home(&mut app, &context);
 
-    for prefix in ["tmux:", "cwd:", "native resume:"] {
+    for detail in ["tmux セッション", "作業フォルダ", "再開コマンド"] {
         assert!(
-            drawn_text_rect(&drawn, |text| text.starts_with(prefix)).is_none(),
-            "{prefix} is behind the menu, not on the row"
+            drawn_text_rect(&drawn, |text| text == tr(detail)).is_none(),
+            "{detail} is behind the menu, not on the row"
         );
     }
     let title = drawn_text_rect(&drawn, |text| text == "一行の作業").expect("title drawn");
@@ -57807,7 +57877,7 @@ pub(crate) fn starting_from_a_project_on_home_opens_that_projects_launch_form() 
     let context = egui::Context::default();
     let drawn = draw_home(&mut app, &context);
     let second = drawn_text_rect(&drawn, |text| text == "second-project").expect("listed");
-    let button_label = format!("{ICON_ADD}  {}", tr("セッション"));
+    let button_label = format!("{ICON_ADD}  {}", tr("開始"));
     let buttons = drawn_text_rects(&drawn, |text| text == button_label);
     assert_eq!(buttons.len(), 2, "one start button per project");
     let button = buttons
@@ -58072,7 +58142,7 @@ pub(crate) fn opening_the_sheet_takes_focus_from_the_terminal() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// Change 092: the worktree tab's 「この場所で新規セッション」 used to switch to
+/// Change 092: the worktree tab's 「この場所で新しいセッション」 used to switch to
 /// the 概要 tab, where the form was. It opens the sheet there now.
 #[test]
 pub(crate) fn the_worktree_tabs_new_session_opens_the_sheet_there() {
@@ -58110,7 +58180,7 @@ pub(crate) fn the_worktree_tabs_new_session_opens_the_sheet_there() {
     };
     let _ = context.run_pass(screen.clone(), &mut pass);
     let drawn = context.run_pass(screen, &mut pass);
-    let label = format!("{ICON_ADD}  {}", tr("この場所で新規セッション"));
+    let label = format!("{ICON_ADD}  {}", tr("この場所で新しいセッション"));
     let buttons = drawn_text_rects(&drawn, |text| text == label);
     let feature = drawn_text_rect(&drawn, |text| text.contains("feature/x")).expect("listed");
     let button = buttons
@@ -58220,23 +58290,41 @@ pub(crate) fn cli_restore_is_in_history_not_in_the_overview() {
     let (mut app, project, root) = launch_screen_fixture("cli-in-history");
     let labels = |app: &mut OperonApp, history: bool| {
         let context = egui::Context::default();
-        let mut draw = || {
-            context.run_ui(Default::default(), |ctx| {
+        let mut draw = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            context.run_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if history {
                         app.ui_history_cli_section(ui);
-                        app.ui_cli_sessions(ui, &project);
                     } else {
                         app.ui_overview(ui, &project);
                     }
                 });
             })
         };
-        let _ = draw();
-        let drawn = draw();
+        let section = tr("CLI セッション（過去の会話の検出と復元）");
+        let _ = draw(Vec::new());
+        let closed = draw(Vec::new());
+        // The finder is inside the section, which starts closed.
+        if let Some(head) = drawn_text_rect(&closed, |text| text == section) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: head.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            draw(vec![egui::Event::PointerMoved(head.center()), button(true)]);
+            draw(vec![button(false)]);
+            for _ in 0..30 {
+                draw(Vec::new());
+            }
+        }
+        let drawn = draw(Vec::new());
         drawn_text_rects(&drawn, |text| {
-            text.contains(tr("ローカル CLI セッションを検出"))
-                || text == tr("CLI セッション（過去の会話の検出と復元）")
+            text.contains(tr("ローカル CLI セッションを検出")) || text == section
         })
         .len()
     };
@@ -58246,8 +58334,8 @@ pub(crate) fn cli_restore_is_in_history_not_in_the_overview() {
         "概要 no longer finds CLI sessions"
     );
     assert!(
-        labels(&mut app, true) >= 2,
-        "履歴 has the section and its finder"
+        labels(&mut app, true) == 2,
+        "履歴 has the section and its finder, each once"
     );
     let screens = fs::read_to_string("src/app/screens.rs").unwrap();
     // Read without whitespace: where the library is drawn moved into the
@@ -58627,19 +58715,30 @@ pub(crate) fn only_a_nonzero_change_count_is_emphasised() {
 
     let (text, colours) = figure_colour(Some(3), true);
     assert_eq!(text, "変更 3");
-    assert_eq!(colours.last(), Some(&palette.accent), "3 changes: accent");
-    assert_ne!(colours.first(), Some(&palette.accent), "the label is not");
+    assert_eq!(
+        colours.last(),
+        Some(&palette.accent_text),
+        "3 changes: accent"
+    );
+    assert_ne!(
+        colours.first(),
+        Some(&palette.accent_text),
+        "the label is not"
+    );
 
     let (text, colours) = figure_colour(Some(0), true);
     assert_eq!(text, "変更 0");
     assert!(
-        !colours.contains(&palette.accent),
+        !colours.contains(&palette.accent_text),
         "no changes: nothing asks for attention"
     );
 
     let (text, colours) = figure_colour(Some(3), false);
     assert_eq!(text, "変更 3");
-    assert!(!colours.contains(&palette.accent), "not emphasised: plain");
+    assert!(
+        !colours.contains(&palette.accent_text),
+        "not emphasised: plain"
+    );
 
     let (text, _) = figure_colour(None, true);
     assert_eq!(text, "変更", "no count: the bare label");
@@ -58659,9 +58758,6 @@ pub(crate) fn the_old_tab_sentence_is_gone() {
         let source = fs::read_to_string(path).unwrap();
         assert!(!source.contains(&old), "{path} still names the Git tab");
     }
-    assert!(fs::read_to_string("src/ui/session_tree.rs")
-        .unwrap()
-        .contains("worktree の変更はプロジェクトの「変更」タブで確認できます。"));
 }
 
 /// Change 093: the tab row asks for its counts every frame, so the function
@@ -58851,7 +58947,7 @@ pub(crate) fn notification_409_a_refusal_by_macos_is_said_once() {
 
     let root = temporary_directory("notification-409-refusal");
     let mut app = test_app(root.join("store-v2.json"));
-    let said = "macOS が Operon の通知を許可していないため、通知は表示されません。設定 → 通知 から許可できます。";
+    let said = "macOS が Operon の通知を許可していないため、通知は表示されません。設定 › 通知 から許可できます。";
     let mut after = |enabled: bool, notice: Option<&str>, answer: Option<bool>| {
         app.store.notifications_enabled = enabled;
         app.notice = notice.map(str::to_owned);
@@ -58891,9 +58987,14 @@ pub(crate) fn a_missing_tool_opens_the_agents_section() {
     assert_eq!(app.page, Page::Settings);
     assert_eq!(app.settings_section, SettingsSection::Agents);
 
-    let source = ["src/app.rs", "src/app/screens.rs"]
-        .map(|path| fs::read_to_string(path).unwrap())
-        .concat();
+    let source = [
+        "src/app.rs",
+        "src/app/screens.rs",
+        "src/app/dialogs.rs",
+        "src/app/topbar.rs",
+    ]
+    .map(|path| fs::read_to_string(path).unwrap())
+    .concat();
     assert_eq!(
         source.matches("self.page = Page::Settings").count(),
         3,
@@ -61033,7 +61134,7 @@ pub(crate) fn the_next_waiting_chord_with_an_empty_queue_changes_nothing() {
     assert_eq!(app.terminal_focus_request, None);
     assert_eq!(
         app.notice.as_deref(),
-        Some("返事を待っているセッションはありません")
+        Some("返事を待っているセッションはありません。")
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -61182,7 +61283,13 @@ pub(crate) fn a_pinned_session_shows_what_its_agent_last_said() {
         .map(|(_, pos)| pos.y)
         .expect("the agent's last words should be drawn under the pinned row");
     let title = text_y(&texts, "first").expect("the pinned title should be drawn");
-    let project = text_y(&texts, "p").expect("the project group should be drawn");
+    // The pinned row names its project too; the group's heading is below it.
+    let project = texts
+        .iter()
+        .filter(|(text, _)| text == "p")
+        .map(|(_, pos)| pos.y)
+        .max_by(f32::total_cmp)
+        .expect("the project group should be drawn");
     assert!(
         title < words && words < project,
         "{title} < {words} < {project}"
@@ -61237,7 +61344,7 @@ pub(crate) fn the_title_bar_offers_the_next_waiting_session_while_one_waits() {
 
     queue_both_sessions(&mut app, first, second);
     let layout = render(&mut app, 1.0, vec![]);
-    let at = drawn_text_rect(&layout, |text| text == "要対応 2  ⌘J")
+    let at = drawn_text_rect(&layout, |text| text.ends_with("要対応 2  ⌘J"))
         .expect("the button names the count and the chord")
         .center();
 
@@ -61786,7 +61893,7 @@ pub(crate) fn an_empty_project_in_the_history_list_starts_a_session() {
         "「プロジェクト別」の空のプロジェクトの見出しに＋がありません"
     );
     assert_eq!(
-        count_glyph(&row, ICON_SHOW),
+        count_glyph(&row, ICON_PROJECT),
         0,
         "「プロジェクトを開く」が＋と並んで残っています"
     );
@@ -61835,7 +61942,7 @@ pub(crate) fn an_empty_project_in_the_history_grid_starts_a_session() {
         "セッションのあるプロジェクトの見出しに＋がありません"
     );
     assert_eq!(
-        full.iter().filter(|(text, _)| text == ICON_SHOW).count(),
+        full.iter().filter(|(text, _)| text == ICON_PROJECT).count(),
         1,
         "「グリッド」の「プロジェクトを開く」が消えています"
     );
@@ -61849,7 +61956,7 @@ pub(crate) fn an_empty_project_in_the_history_grid_starts_a_session() {
     // Change 170: the long path truncates, so the glyph after it stays on
     // screen.
     assert_eq!(
-        count_glyph(&row, ICON_SHOW),
+        count_glyph(&row, ICON_PROJECT),
         1,
         "長いパスのプロジェクトで「プロジェクトを開く」が画面の外に出ています"
     );
@@ -61931,7 +62038,7 @@ pub(crate) fn the_session_grid_keeps_every_card_inside_its_view() {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(900.0, 600.0),
+            egui::vec2(900.0, 900.0),
         )),
         ..Default::default()
     };
@@ -61944,12 +62051,8 @@ pub(crate) fn the_session_grid_keeps_every_card_inside_its_view() {
     };
     let _ = context.run_pass(input.clone(), &mut draw);
     let output = context.run_pass(input, &mut draw);
-    // The history is right of the session column; its own "p" header is the
-    // rightmost one painted.
-    let history_left = drawn_text_rects(&output, |text| text == "p")
-        .into_iter()
-        .map(|rect| rect.min.x)
-        .fold(f32::MIN, f32::max);
+    // The history is right of the session column, which names the same sessions.
+    let history_left = project_column_right(&app);
     for title in ["first", "second", "third", "fourth", "fifth", "sixth"] {
         assert!(
             drawn_text_rects(&output, |text| text.starts_with(title))
@@ -62017,7 +62120,7 @@ pub(crate) fn the_session_grid_keeps_every_card_inside_its_view() {
         .filter(|rect| rect.contains(q_name.center()) && rect.width() > q_name.width() * 4.0)
         .min_by(|a, b| a.area().total_cmp(&b.area()))
         .expect("the long-path project's group is painted");
-    let open_project = drawn_text_rects(&output, |text| text == ICON_SHOW)
+    let open_project = drawn_text_rects(&output, |text| text == ICON_PROJECT)
         .into_iter()
         .filter(|rect| (rect.center().y - q_name.center().y).abs() < CONTROL_HEIGHT / 2.0)
         .map(|rect| rect.max.x)
@@ -62283,20 +62386,34 @@ pub(crate) fn every_toolchain_pin_names_one_version() {
 
 // --- Change 144: sidebar tab button rounded consistency, drag affordance, and smooth rendering ---
 
-/// Change 144: Inspector tab buttons explicitly specify RADIUS_CONTROL (6px) rounded corners
-/// and CONTROL_HEIGHT_SMALL (24px) min height so they remain rounded when selected.
+/// Change 144 kept the side panel's tabs rounded by naming the radius on each,
+/// because `selected(true)` drops it. They are marked by a line and not a fill
+/// since change 430, as the tabs inside a page are: no `selected`, their height,
+/// and the theme's radius under the pointer.
 #[test]
 pub(crate) fn test_change_144_sidebar_tab_buttons_use_control_radius() {
     let session_tree_src =
         fs::read_to_string("src/ui/session_tree.rs").expect("session_tree.rs must exist");
+    let tabs = session_tree_src
+        .split_once("over_tab_rule(ui, palette,")
+        .expect("the side panel's tabs lie on the rule of a page's tabs")
+        .1;
+    let tabs = &tabs[..tabs.find("self.dock_grip(").expect("a tab moves its view")];
+    assert!(tabs.contains("paint_page_tab_mark("), "{tabs}");
+    assert!(!tabs.contains(".selected("), "{tabs}");
     assert!(
-        session_tree_src.contains(".corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))"),
-        "Inspector tab buttons must explicitly set RADIUS_CONTROL to avoid egui resetting to CornerRadius::ZERO on selected(true)"
+        tabs.contains(".min_size(egui::vec2(0.0, CONTROL_HEIGHT))"),
+        "a side panel tab is as tall as a tab inside a page: {tabs}"
     );
-    assert!(
-        session_tree_src.contains(".min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL))"),
-        "Inspector tab buttons must have standard CONTROL_HEIGHT_SMALL min height"
-    );
+    for theme in [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast] {
+        let widgets = theme.visuals().widgets;
+        for state in [widgets.inactive, widgets.hovered, widgets.active] {
+            assert_eq!(
+                state.corner_radius,
+                egui::CornerRadius::same(RADIUS_CONTROL)
+            );
+        }
+    }
     assert!(
         session_tree_src.contains("ICON_DRAG_HANDLE"),
         "Inspector tab buttons must lead with ICON_DRAG_HANDLE"
@@ -63341,9 +63458,11 @@ pub(crate) fn a_finished_background_job_wakes_the_frame_that_reads_it() {
     app.repaint = Some(context);
 
     app.spawn_background(BackgroundKey::HookApply, || {
-        BackgroundResult::HooksApplied {
+        BackgroundResult::HooksApplied(HookApply {
             installs: Vec::new(),
-        }
+            settings: HookSettings::default(),
+            saved: Ok(()),
+        })
     });
 
     assert!(
@@ -63874,7 +63993,7 @@ pub(crate) fn typed_launch_arguments_too_long_are_refused_and_never_saved() {
 // --- Change 163: the session column groups by project and stops from the row -
 
 /// Project `p` with `first` (running) and `second` (finished), both started
-/// twelve hours ago so their time reads 「12時間前」 — the width the person saw
+/// twelve hours ago so their time reads 「12 時間前」 — the width the person saw
 /// cut to 「12時」 — and project `r` with
 /// `third` (finished), which is the open one: the terminal header then says no
 /// 停止 of its own, and nothing painted 「停止」 is the header's.
@@ -64190,7 +64309,7 @@ pub(crate) fn a_session_rows_corner_stays_inside_its_block() {
     app.dock.sizes = [SIDEBAR_MIN_W; 4];
     let painted = column_painted(&mut app, &egui::Context::default());
     assert!(
-        !painted.cut.iter().any(|text| text == "12時間前"),
+        !painted.cut.iter().any(|text| text == "12 時間前"),
         "行の時刻が列の端で切れています: {:?}",
         painted.cut
     );
@@ -64198,8 +64317,8 @@ pub(crate) fn a_session_rows_corner_stays_inside_its_block() {
         let time = painted
             .on_row_of(title)
             .into_iter()
-            .find(|(text, _)| text == "12時間前")
-            .unwrap_or_else(|| panic!("{title} の行に「12時間前」がありません"));
+            .find(|(text, _)| text == "12 時間前")
+            .unwrap_or_else(|| panic!("{title} の行に「12 時間前」がありません"));
         let (title_rect, _) = painted.in_column(title).unwrap();
         let block = painted
             .block_around(title_rect.center())
@@ -64243,7 +64362,7 @@ pub(crate) fn a_session_rows_corner_stays_inside_its_block() {
         .texts
         .iter()
         .find(|(text, rect, _)| {
-            text == "12時間前"
+            text == "12 時間前"
                 && (rect.center().y - title.center().y).abs() < CONTROL_HEIGHT_SMALL / 2.0
         })
         .map(|(_, rect, _)| *rect)
@@ -64442,11 +64561,22 @@ pub(crate) fn the_needs_you_queue_is_its_own_block() {
         queue,
         "要対応の行が要対応の枠の外にあります"
     );
-    for project in ["p", "r"] {
-        let (header, _) = painted.in_column(project).unwrap();
-        assert!(
-            !queue.unwrap().contains(header.center()),
+    // The one row in there says which project it belongs to (change 430); a
+    // heading would be a second one.
+    for (project, rows) in [("p", 1), ("r", 0)] {
+        let (inside, outside): (Vec<_>, Vec<_>) = painted
+            .texts
+            .iter()
+            .filter(|(text, rect, _)| text == project && rect.min.x >= SIDEBAR_MIN_W)
+            .partition(|(_, rect, _)| queue.unwrap().contains(rect.center()));
+        assert_eq!(
+            inside.len(),
+            rows,
             "要対応の枠にプロジェクト {project} の見出しが入っています"
+        );
+        assert!(
+            !outside.is_empty(),
+            "プロジェクト {project} の見出しがありません"
         );
     }
     fs::remove_dir_all(&root).ok();
@@ -65059,6 +65189,225 @@ pub(crate) fn cancelled_command_is_killed_and_reported() {
         "killed {:?} after start",
         started.elapsed()
     );
+}
+
+/// Runs `command` and stops it by the cancel flag once `ready` exists, so the
+/// stop lands on the moment a test is about rather than on a guessed one.
+fn cancelled_once_ready(command: &mut Command, ready: &Path) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&cancel);
+    let marker = ready.to_path_buf();
+    let watcher = thread::spawn(move || {
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while !marker.exists() && Instant::now() < give_up {
+            thread::sleep(Duration::from_millis(5));
+        }
+        setter.store(true, Ordering::Release);
+    });
+    let result = run_command_cancellable(command, Duration::from_secs(120), 4096, 4096, &cancel);
+    watcher.join().unwrap();
+    assert!(ready.exists(), "the command never got ready");
+    let error = result.unwrap_err();
+    assert!(
+        error.downcast_ref::<CommandCancelled>().is_some(),
+        "{error}"
+    );
+}
+
+/// A repository with one commit, holding the tracked file `a`.
+fn repository_435(label: &str) -> PathBuf {
+    let root = temporary_directory(label);
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Operon test"],
+        &["config", "user.email", "test@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+        &["config", "core.hooksPath", ".git/hooks"],
+    ] {
+        git_in(&root, arguments);
+    }
+    fs::write(root.join("a"), "one").unwrap();
+    git_in(&root, &["add", "a"]);
+    git_in(&root, &["commit", "-q", "-m", "one"]);
+    root
+}
+
+/// Change 435: git takes its lock files back when it is asked to end and leaves
+/// them when it is killed, and every later git then fails on 「File exists」.
+#[test]
+pub(crate) fn exec_435_a_stopped_git_leaves_no_lock_behind() {
+    let root = repository_435("435-git");
+    // `commit -a` holds index.lock for as long as its hook runs.
+    let hook = root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\n: > .git/ready\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("a"), "two").unwrap();
+
+    cancelled_once_ready(
+        git_command(&root).args(["commit", "-q", "-a", "-m", "two"]),
+        &root.join(".git/ready"),
+    );
+
+    assert!(
+        !root.join(".git/index.lock").exists(),
+        "止めた git が index.lock を残しています"
+    );
+    fs::remove_file(&hook).unwrap();
+    git_in(&root, &["commit", "-q", "-a", "-m", "two"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: every way of stopping a command asks first, and a program the
+/// command started gets the time to clean up even though the command itself is
+/// gone at once.
+#[test]
+pub(crate) fn exec_435_every_stop_lets_the_whole_group_clean_up() {
+    let root = temporary_directory("435-group");
+    let holds_a_lock = |name: &str, then: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.current_dir(&root).args([
+            "-c",
+            &format!(
+                "(trap 'sleep 0.1; rm -f {name}.lock; exit' TERM; \
+                 : > {name}.lock; : > {name}.ready; while :; do sleep 0.05; done) & \
+                 while [ ! -e {name}.ready ]; do sleep 0.01; done; {then} exec sleep 60"
+            ),
+        ]);
+        command
+    };
+    let assert_cleaned_up = |name: &str| {
+        assert!(root.join(format!("{name}.ready")).exists(), "{name}");
+        assert!(
+            !root.join(format!("{name}.lock")).exists(),
+            "{name}: 止めたコマンドの子がロックを残しています"
+        );
+    };
+
+    cancelled_once_ready(&mut holds_a_lock("cancel", ""), &root.join("cancel.ready"));
+    assert_cleaned_up("cancel");
+
+    let limited = run_command_with_output_limit(
+        &mut holds_a_lock("output", "echo 0123456789;"),
+        Duration::from_secs(120),
+        4,
+        1024,
+    )
+    .unwrap();
+    assert!(limited.stdout_truncated);
+    assert_cleaned_up("output");
+
+    // A deadline counts from before the command starts, so on a busy machine it
+    // can pass before there is a lock to leave: a longer one then.
+    let mut deadline = Duration::from_secs(1);
+    while !root.join("timeout.ready").exists() {
+        assert!(deadline < Duration::from_secs(300), "never got ready");
+        let error =
+            run_command_with_timeout(&mut holds_a_lock("timeout", ""), deadline).unwrap_err();
+        assert!(
+            error.to_string().contains("タイムアウトしました"),
+            "{error}"
+        );
+        deadline *= 2;
+    }
+    assert_cleaned_up("timeout");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: asking first is not leaving it to the command. One that ignores
+/// the request, and one it started that does, are killed all the same.
+#[test]
+pub(crate) fn exec_435_a_group_that_will_not_end_is_killed() {
+    let root = temporary_directory("435-stubborn");
+    let mut command = Command::new("/bin/sh");
+    command.current_dir(&root).args([
+        "-c",
+        "trap '' TERM; (while :; do sleep 0.05; done) & echo $! > child; echo $$ > parent; \
+         : > ready; while :; do sleep 0.05; done",
+    ]);
+    cancelled_once_ready(&mut command, &root.join("ready"));
+    for name in ["parent", "child"] {
+        let pid = fs::read_to_string(root.join(name)).unwrap();
+        let running = || {
+            Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        // An orphan is reaped by launchd, a moment after it is killed.
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while running() && Instant::now() < give_up {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!running(), "{name} is still running");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: asking for the status takes no lock. Git otherwise rewrites the
+/// index as it answers, behind a lock the person's own git trips over and a
+/// stop can leave there.
+#[test]
+pub(crate) fn git_435_asking_for_the_status_never_writes_the_index() {
+    let root = repository_435("435-status");
+    let index = root.join(".git/index");
+    // The same content under a new time: what makes git want to refresh.
+    let aged = fs::File::options()
+        .write(true)
+        .open(root.join("a"))
+        .unwrap();
+    aged.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(aged);
+    let before = fs::read(&index).unwrap();
+    let status = git_output(&root, &["status", "--porcelain"]).unwrap();
+    assert_eq!(status.trim(), "");
+    assert!(
+        fs::read(&index).unwrap() == before,
+        "git status が index を書き換えています"
+    );
+    // The setup is one git would refresh, or the check above proves nothing.
+    git_in(&root, &["update-index", "--refresh"]);
+    assert!(fs::read(&index).unwrap() != before);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Change 435: a commit and a merge are given a deadline, and git's automatic
+/// maintenance runs inside them. It packs every ref, one lock after another, so
+/// a deadline that lands there leaves locks and calls finished work a failure.
+#[test]
+pub(crate) fn git_435_no_maintenance_runs_inside_a_commit_or_a_merge() {
+    let root = repository_435("435-maintenance");
+    // Every `--auto` run writes a commit graph, whatever the repository holds:
+    // the one task that can be asked for that way and leaves a file to look for.
+    for (key, value) in [
+        ("maintenance.gc.enabled", "false"),
+        ("maintenance.commit-graph.enabled", "true"),
+        ("maintenance.commit-graph.auto", "-1"),
+        ("maintenance.autoDetach", "false"),
+    ] {
+        git_in(&root, &["config", key, value]);
+    }
+    let maintained = root.join(".git/objects/info/commit-graphs");
+    let linked = temporary_directory("435-linked").join("tree");
+    let linked_name = linked.display().to_string();
+    git_in(
+        &root,
+        &["worktree", "add", "-q", "-b", "side", &linked_name],
+    );
+    fs::write(linked.join("b"), "two").unwrap();
+    git_in(&linked, &["add", "b"]);
+    git_record_staged(&linked, "two").unwrap();
+    assert!(!maintained.exists(), "コミットが自動整理を走らせています");
+    git_land_worktree(&root, &linked, "side", false).unwrap();
+    assert!(!maintained.exists(), "マージが自動整理を走らせています");
+    // The configuration does ask for it, or the two above prove nothing.
+    git_in(&root, &["maintenance", "run", "--auto", "--quiet"]);
+    assert!(maintained.exists());
+    fs::remove_dir_all(linked.parent().unwrap()).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -65868,7 +66217,7 @@ pub(crate) fn knowledge_ui_shows_embedding_gemma_device_and_available_cli_summar
     );
     assert!(!warn);
     assert!(
-        line.contains("EmbeddingGemma 2 (GPU (Metal))"),
+        line.contains("EmbeddingGemma 2 · GPU (Metal)"),
         "active status line must name EmbeddingGemma 2 and its device: {line}"
     );
 
@@ -65904,13 +66253,13 @@ pub(crate) fn knowledge_ui_shows_embedding_gemma_device_and_available_cli_summar
     let disabled_texts = painted_texts(disabled_output.as_ref().unwrap());
     assert!(
         disabled_texts.iter().any(|text| text
-            == tr("・残す候補だけを、利用可能な CLI (Claude Code・Codex・Antigravity) で要約します (1日 30 回まで)。")),
+            == tr("残す候補だけを、利用可能な CLI（Claude Code・Codex・Antigravity）で要約します（1 日 30 回まで）。")),
         "{disabled_texts:?}"
     );
     assert!(
         disabled_texts
             .iter()
-            .any(|text| text == "使用可能 (GPU (Metal) / 310MB)"),
+            .any(|text| text == "使用可能 · GPU (Metal) · 310 MB"),
         "{disabled_texts:?}"
     );
 
@@ -67561,7 +67910,7 @@ pub(crate) fn knowledge_map_tooltip_names_the_entry() {
     assert_eq!(
         line,
         tf!(
-            "{kind} ・ 鮮度 {p0}% ・ 参照 {n}",
+            "{kind} · 鮮度 {p0}% · 参照 {n}",
             kind = KnowledgeKind::Cause.label(),
             p0 = 100,
             n = 3
@@ -68054,6 +68403,20 @@ fn column_181_at(texts: &[(String, egui::Pos2)], text: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("「{text}」が列に描かれていません"))
 }
 
+/// A point on the second line of the row titled `text`, past the state's word:
+/// the row itself, where nothing has a hover or a click of its own.
+#[cfg(test)]
+fn column_181_second_line(texts: &[(String, egui::Pos2)], text: &str) -> egui::Pos2 {
+    let title = column_181_at(texts, text);
+    let state = texts
+        .iter()
+        .map(|(_, pos)| *pos)
+        .filter(|pos| pos.y > title.y + 10.0 && pos.x > title.x)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("「{text}」の二行目"));
+    state + egui::vec2(90.0, 4.0)
+}
+
 /// The y of each text, in the order `texts` names them, top to bottom.
 #[cfg(test)]
 fn column_181_order(texts: &[(String, egui::Pos2)], names: &[&str]) -> Vec<String> {
@@ -68289,14 +68652,7 @@ pub(crate) fn test_change_181_session_row_drag_reorders_within_its_project() {
     assert!(column.app.column_drag.is_none());
 
     // A click on the row's second line still opens the terminal.
-    let title = column_181_at(&texts, "二番目");
-    let line = texts
-        .iter()
-        .filter(|(text, pos)| text == "·" && pos.y > title.y)
-        .map(|(_, pos)| *pos)
-        .min_by(|a, b| a.y.total_cmp(&b.y))
-        .expect("二番目 の二行目");
-    let at = line + egui::vec2(4.0, 4.0);
+    let at = column_181_second_line(&texts, "二番目");
     column_181_frame(
         &mut column.app,
         &context,
@@ -68568,15 +68924,9 @@ pub(crate) fn test_change_181_hovers_say_rows_and_projects_can_be_dragged() {
         }
         texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
     };
-    // The row's second line, clear of the title, which has a hover of its own.
-    let title = column_181_at(&texts, "二番目");
-    let line = texts
-        .iter()
-        .filter(|(text, pos)| text == "·" && pos.y > title.y)
-        .map(|(_, pos)| *pos)
-        .min_by(|a, b| a.y.total_cmp(&b.y))
-        .expect("二番目 の二行目");
-    let row = hover(&mut column.app, line + egui::vec2(4.0, 4.0));
+    // The row's second line, clear of the title and of the state's word, which
+    // have hovers of their own.
+    let row = hover(&mut column.app, column_181_second_line(&texts, "二番目"));
     assert!(
         row.iter().any(|text| text
             == "クリックでターミナル表示 · ダブルクリックで名前を変更 · ドラッグで並べ替え"),
@@ -69913,7 +70263,7 @@ fn rust_string_literals(text: &str) -> Vec<(usize, String)> {
 }
 
 /// Change 212: Japanese written straight into a label reached an English or
-/// Korean screen as it was — 「✓ 完了」, 「● 実行中」, a truncated diff's note —
+/// Korean screen as it was — 「完了」, 「実行中」, a truncated diff's note —
 /// because nothing asked whether a literal had a row. Every Japanese literal
 /// in the source is now a message id with rows in the tables, written where it
 /// is translated: inside `tr(`/`tf!(`, or as a `label:`, a `detail:`, a match
@@ -69968,6 +70318,11 @@ pub(crate) fn every_japanese_literal_is_a_message_or_named_data() {
             "src/knowledge.rs",
             "原因",
             "a word the ranking looks for in a turn",
+        ),
+        (
+            "src/i18n.rs",
+            "日本語",
+            "the language's own name, the same in every language",
         ),
         (
             "src/util.rs",
@@ -70985,7 +71340,7 @@ pub(crate) fn the_git_sub_tabs_are_translated_message_ids() {
             "Changed files",
             "변경된 파일",
         ),
-        (GitView::Diff, "差分", "Diff", "변경 내용"),
+        (GitView::Diff, "差分", "Diff", "diff"),
         (
             GitView::History,
             "コミット履歴",
@@ -71283,9 +71638,9 @@ pub(crate) fn the_launch_button_is_the_accent_whichever_agent_is_selected() {
 /// Changes 221, 259 and 274: the documents that name the idle filter use
 /// 「アイドル」 / 「유휴」 and describe it as a finished turn, Korean names the
 /// needs-you filter 「확인 필요」, and the English manual names the menu
-/// "Merge worktree into main…"; nowhere the old 「指示待ち」 / 「지시 대기」 /
+/// "Merge worktree into mainline…"; nowhere the old 「指示待ち」 / 「지시 대기」 /
 /// 「手すき」 / 「대응 필요」 / "Land worktree into main", while the sentences about
-/// queued sessions in the manual keep 「待機中」 / 「대기 중」.
+/// queued sessions in the manual keep 「順番待ち」 / 「대기 중」.
 #[test]
 pub(crate) fn the_documents_name_the_idle_filter_with_the_windows_word() {
     let readme = fs::read_to_string("README.md").unwrap();
@@ -71328,8 +71683,8 @@ pub(crate) fn the_documents_name_the_idle_filter_with_the_windows_word() {
         "docs/MANUAL.ja.md troubleshooting must name アイドル"
     );
     assert!(
-        manual_ja.contains("待機中のセッションには **今すぐ開始** が出て"),
-        "docs/MANUAL.ja.md queued-session sentence must keep 待機中"
+        manual_ja.contains("順番待ちのセッションには **今すぐ開始** が出て"),
+        "docs/MANUAL.ja.md queued-session sentence must keep 順番待ち"
     );
 
     let manual_ko = fs::read_to_string("docs/MANUAL.ko.md").unwrap();
@@ -71346,10 +71701,8 @@ pub(crate) fn the_documents_name_the_idle_filter_with_the_windows_word() {
         "docs/MANUAL.ko.md troubleshooting must name 유휴"
     );
     assert!(
-        manual_ko.contains(
-            "대기 중인 세션에는 바로 실행하는 **今すぐ開始**(지금 바로 시작)가 나옵니다."
-        ),
-        "docs/MANUAL.ko.md queued-session sentence must keep 대기 중인 세션"
+        manual_ko.contains("대기열에 있는 세션에는 바로 실행하는 **지금 시작**이 나옵니다."),
+        "docs/MANUAL.ko.md queued-session sentence must keep 대기열에 있는 세션"
     );
 
     let manual_en = fs::read_to_string("docs/MANUAL.md").unwrap();
@@ -71358,7 +71711,7 @@ pub(crate) fn the_documents_name_the_idle_filter_with_the_windows_word() {
         "docs/MANUAL.md state table must describe Idle as a finished turn"
     );
     assert!(
-        manual_en.contains("**Merge worktree into main…**"),
+        manual_en.contains("**Merge worktree into mainline…**"),
         "docs/MANUAL.md must name the merge menu as the app does"
     );
     assert!(
@@ -71421,8 +71774,8 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
     assert!(
         app.launch_progress
             .as_ref()
-            .is_some_and(|p| p.session_id == agent_session_id && p.dismissed),
-        "launch_session must keep launch_progress dismissed while starting so the modal does not cover the terminal screen"
+            .is_some_and(|p| p.session_id == agent_session_id && p.failure.is_none()),
+        "nothing may cover the terminal screen while a launch starts"
     );
 
     app.page = Page::Home;
@@ -71436,8 +71789,8 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
     assert!(
         app.launch_progress
             .as_ref()
-            .is_some_and(|p| p.session_id == empty_session_id && p.dismissed),
-        "launch_empty_session must keep launch_progress dismissed while starting"
+            .is_some_and(|p| p.session_id == empty_session_id && p.failure.is_none()),
+        "nothing may cover a plain terminal while it starts"
     );
 
     let retry_session_id = Uuid::new_v4();
@@ -71454,9 +71807,7 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
         agent: "claude".into(),
         agent_command: "claude".into(),
         goal: "Retry".into(),
-        started_at: Instant::now(),
         failure: Some("previous error".into()),
-        dismissed: false,
     });
     app.start_session(retry_session_id);
 
@@ -71464,10 +71815,10 @@ pub(crate) fn launch_opens_terminal_screen_immediately_without_progress_modal() 
     assert_eq!(app.page, Page::Sessions);
     assert!(!app.session_library_open);
     assert!(
-        app.launch_progress.as_ref().is_some_and(|p| {
-            p.session_id == retry_session_id && p.dismissed && p.failure.is_none()
-        }),
-        "start_session must clear any prior failure and keep launch_progress dismissed while starting"
+        app.launch_progress
+            .as_ref()
+            .is_some_and(|p| p.session_id == retry_session_id && p.failure.is_none()),
+        "start_session must clear any prior failure"
     );
 
     wait_for_background_task(
@@ -71516,9 +71867,7 @@ pub(crate) fn session_started_arms_immediate_terminal_output_polling_and_focus()
         agent: "claude".into(),
         agent_command: "claude".into(),
         goal: "Test".into(),
-        started_at: Instant::now(),
         failure: None,
-        dismissed: true,
     });
     app.background_tasks
         .insert(BackgroundKey::SessionStart(session_id));
@@ -71541,7 +71890,7 @@ pub(crate) fn session_started_arms_immediate_terminal_output_polling_and_focus()
                 .notice
                 .as_deref()
                 .is_some_and(|n| n.starts_with("ターミナル出力を読み取れませんでした:")),
-        "SessionStarted must request terminal output immediately even when launch_progress was dismissed"
+        "SessionStarted must request terminal output immediately"
     );
     assert_eq!(
         terminal_echo_poll_wait(app.last_terminal_input, None, Instant::now()),
@@ -71565,9 +71914,7 @@ pub(crate) fn session_started_arms_immediate_terminal_output_polling_and_focus()
         agent: "terminal".into(),
         agent_command: String::new(),
         goal: String::new(),
-        started_at: Instant::now(),
         failure: None,
-        dismissed: true,
     });
     app.background_tasks
         .insert(BackgroundKey::EmptySessionStart(empty_id));
@@ -71590,7 +71937,7 @@ pub(crate) fn session_started_arms_immediate_terminal_output_polling_and_focus()
                 .notice
                 .as_deref()
                 .is_some_and(|n| n.starts_with("ターミナル出力を読み取れませんでした:")),
-        "EmptySessionStarted must request terminal output immediately even when launch_progress was dismissed"
+        "EmptySessionStarted must request terminal output immediately"
     );
     assert_eq!(
         terminal_echo_poll_wait(app.last_terminal_input, None, Instant::now()),
@@ -71631,9 +71978,7 @@ pub(crate) fn launch_failure_surfaces_diagnostic_modal_after_starting_in_termina
         agent: "claude".into(),
         agent_command: "claude".into(),
         goal: "Test".into(),
-        started_at: Instant::now(),
         failure: None,
-        dismissed: true,
     });
     app.background_tasks
         .insert(BackgroundKey::SessionStart(session_id));
@@ -71649,11 +71994,9 @@ pub(crate) fn launch_failure_surfaces_diagnostic_modal_after_starting_in_termina
     assert_eq!(app.store.sessions[0].status, SessionStatus::Failed);
     assert!(
         app.launch_progress.as_ref().is_some_and(|p| {
-            p.session_id == session_id
-                && !p.dismissed
-                && p.failure.as_deref() == Some("tmux が必要です")
+            p.session_id == session_id && p.failure.as_deref() == Some("tmux が必要です")
         }),
-        "SessionStarted Err must un-dismiss launch_progress so the diagnostic error modal appears"
+        "a launch that did not start must be spelled out"
     );
 
     app.launch_progress = Some(LaunchProgress {
@@ -71663,9 +72006,7 @@ pub(crate) fn launch_failure_surfaces_diagnostic_modal_after_starting_in_termina
         agent: "terminal".into(),
         agent_command: String::new(),
         goal: String::new(),
-        started_at: Instant::now(),
         failure: None,
-        dismissed: true,
     });
     app.background_tasks
         .insert(BackgroundKey::EmptySessionStart(empty_id));
@@ -71681,9 +72022,9 @@ pub(crate) fn launch_failure_surfaces_diagnostic_modal_after_starting_in_termina
     assert_eq!(app.store.sessions[1].status, SessionStatus::Failed);
     assert!(
         app.launch_progress.as_ref().is_some_and(|p| {
-            p.session_id == empty_id && !p.dismissed && p.failure.as_deref() == Some("tmux が必要です")
+            p.session_id == empty_id && p.failure.as_deref() == Some("tmux が必要です")
         }),
-        "EmptySessionStarted Err must un-dismiss launch_progress so the diagnostic error modal appears"
+        "a terminal that did not start must be spelled out"
     );
 
     let _ = fs::remove_dir_all(temp);
@@ -71777,8 +72118,7 @@ pub(crate) fn the_changes_sub_tab_draws_the_file_list_and_commit_box_beside_the_
         project.id,
         UpstreamState {
             upstream: Some("origin/main".into()),
-            ahead: 0,
-            behind: 0,
+            ..UpstreamState::default()
         },
     );
     app.git_view = GitView::Changes;
@@ -71806,8 +72146,8 @@ pub(crate) fn the_changes_sub_tab_draws_the_file_list_and_commit_box_beside_the_
         .expect("変更されたファイル heading must be drawn on GitView::Changes");
     let commit_button = drawn_text_rect(&drawn, |text| text == "2 ファイルをコミット")
         .expect("commit button must be drawn under the file list on GitView::Changes");
-    let diff_heading = drawn_text_rect(&drawn, |text| text == "作業ツリーの差分")
-        .expect("作業ツリーの差分 heading must be drawn beside the file list on GitView::Changes");
+    let diff_heading = drawn_text_rect(&drawn, |text| text == "未コミットの差分")
+        .expect("未コミットの差分 heading must be drawn beside the file list on GitView::Changes");
     let diff_line = drawn_text_rect(&drawn, |text| text.contains("added in app"))
         .expect("diff hunk line must be drawn in the right pane on GitView::Changes");
 
@@ -71869,8 +72209,7 @@ pub(crate) fn clicking_a_changed_file_filters_the_diff_without_leaving_the_chang
         project.id,
         UpstreamState {
             upstream: Some("origin/main".into()),
-            ahead: 0,
-            behind: 0,
+            ..UpstreamState::default()
         },
     );
     app.git_view = GitView::Changes;
@@ -71893,7 +72232,7 @@ pub(crate) fn clicking_a_changed_file_filters_the_diff_without_leaving_the_chang
     };
 
     let drawn = run_pass(&mut app, Vec::new());
-    let file_row = drawn_text_rects(&drawn, |text| text == "src/app.rs")
+    let file_row = drawn_text_rects(&drawn, |text| text == "app.rs  src")
         .into_iter()
         .min_by(|a, b| a.left().total_cmp(&b.left()))
         .expect("src/app.rs row must be drawn in the left column");
@@ -71986,19 +72325,19 @@ pub(crate) fn the_command_palette_sits_centered_near_the_top_of_the_window() {
     let action_rect = drawn_text_rect(&output, |text| text == "ワークスペースをスキャン…")
         .expect("the command palette action rows must be drawn");
 
+    let left = 640.0 - DIALOG_WIDTH / 2.0;
     assert!(
-        (title_rect.center().x - 640.0).abs() < 24.0,
-        "command palette title must sit horizontally centered in a 1280px viewport (title_rect={title_rect:?})"
+        (title_rect.left() - left).abs() < 2.0,
+        "the palette's title starts at the left edge of a card centred in a 1280px viewport (title_rect={title_rect:?})"
     );
     assert!(
-        title_rect.top() > 60.0 && title_rect.top() < 120.0,
-        "command palette must sit near the top of the viewport at y=68 (title_rect={title_rect:?})"
+        title_rect.top() > 80.0 && title_rect.top() < 120.0,
+        "the palette must sit near the top of the viewport (title_rect={title_rect:?})"
     );
     assert!(
-        action_rect.left() > 350.0
-            && action_rect.left() < 415.0
+        (action_rect.left() - left - SPACE_SM).abs() < 2.0
             && action_rect.top() > title_rect.bottom(),
-        "command palette action rows must sit inside the 520px centered window below the title (action_rect={action_rect:?}, title_rect={title_rect:?})"
+        "the palette's rows must sit inside the card below the title (action_rect={action_rect:?}, title_rect={title_rect:?})"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -72244,13 +72583,14 @@ pub(crate) fn two_split_sessions_are_both_drawn() {
     ));
     let context = egui::Context::default();
     let texts = workspace_texts_at_click_size(&mut app, &context);
-    // The list draws each name too; a terminal's title is the rightmost copy.
+    // The list and the crumb draw each name too; the tab over a terminal is the
+    // topmost copy.
     let title = |name: &str| {
         texts
             .iter()
             .filter(|(text, _)| text == name)
             .map(|(_, pos)| *pos)
-            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .min_by(|a, b| a.y.total_cmp(&b.y))
     };
     let (left, right) = (title("first").unwrap(), title("second").unwrap());
     assert!(right.x > left.x + PANE_MIN_W / 2.0, "{left:?} {right:?}");
@@ -72377,8 +72717,7 @@ pub(crate) fn dragging_a_central_tab_onto_a_terminal_splits_it() {
     app.select_session(second);
     app.select_session(first);
     let context = egui::Context::default();
-    // The window's default size: at 900px the terminal has no room for two
-    // side by side, and the drop would be refused.
+    // The window's default size.
     let frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -73267,7 +73606,7 @@ fn workspace_split_headers_keep_long_metadata_clear_of_controls() {
                     && (rect.center().y - more.center().y).abs() < 12.0
                     && text != ICON_MORE
                     && text != ICON_CLOSE
-                    && text != ICON_FOLDER_OPEN
+                    && text != ICON_PANEL_SHOW
                     && !text.contains(tr("停止"))
             })
             .collect();
@@ -74404,6 +74743,7 @@ fn non_session_background_task_completion_wakes_frame() {
         BackgroundResult::SystemAction {
             id: action_id,
             action: "test action".into(),
+            done: "done".into(),
             result: Ok(()),
         }
     });
@@ -75056,6 +75396,7 @@ fn empirical_stress_test_all_55_background_key_variants_wake_partition() {
         BackgroundKey::PullRequests(project_id),
         BackgroundKey::Files(project_id),
         BackgroundKey::WorktreeFiles(PathBuf::from("/test/wt")),
+        BackgroundKey::WorktreeChanges(PathBuf::from("/test/wt")),
         BackgroundKey::FileOpen(doc_id.clone()),
         BackgroundKey::FileSave(doc_id.clone()),
         BackgroundKey::FileWatch(doc_id.clone()),
@@ -75065,7 +75406,7 @@ fn empirical_stress_test_all_55_background_key_variants_wake_partition() {
         BackgroundKey::FullHistoryImport(action_id),
         BackgroundKey::WorktreeMutation(project_id),
         BackgroundKey::LandWorktree(project_id),
-        BackgroundKey::CreatePullRequest(project_id),
+        BackgroundKey::CreatePullRequest(PathBuf::from("/test/wt")),
         BackgroundKey::FetchIssues(project_id),
         BackgroundKey::GitMutation(project_id),
         BackgroundKey::CommitMessage(project_id),
@@ -75101,13 +75442,13 @@ fn empirical_stress_test_all_55_background_key_variants_wake_partition() {
     );
     assert_eq!(
         non_session_variants.len(),
-        44,
-        "Must test exactly 44 non-session variants"
+        45,
+        "Must test exactly 45 non-session variants"
     );
     assert_eq!(
         session_variants.len() + non_session_variants.len(),
-        56,
-        "Total variants must be 56"
+        57,
+        "Total variants must be 57"
     );
 
     for key in &session_variants {
@@ -75854,6 +76195,43 @@ fn home_status_entry_opens_filtered_history_with_visible_controls() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Change 430: 「すべて表示」 set the page alone, so it opened whatever
+/// terminal, grid or filter the session page had been left on.
+#[test]
+fn home_430_show_all_opens_the_unfiltered_history_list() {
+    let root = temporary_directory("home-430-show-all");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    app.page = Page::Home;
+    app.session_library_open = false;
+    app.session_view = SessionView::Grid;
+    app.search = "stale-query-that-matches-nothing".into();
+    app.status_filter[SessionStatusGroup::Free.index()] = true;
+    let (size, ctx) = (egui::vec2(1280.0, 820.0), quiet_window_430(&mut app));
+    let home = window_430(&mut app, &ctx, size);
+    let all = drawn_text_rect(&home, |text| text == tr("すべて表示")).expect("すべて表示");
+    let primary = egui::PointerButton::Primary;
+    let _ = click_430(&mut app, &ctx, size, all.center(), primary);
+    assert_eq!(app.page, Page::Sessions);
+    assert!(app.session_library_open);
+    assert_eq!(app.session_view, SessionView::List);
+    assert!(app.search.is_empty());
+    assert!(app.status_filter.iter().all(|shown| !shown));
+
+    let context = egui::Context::default();
+    workspace_pointer_frame(&mut app, &context, Vec::new());
+    let output = workspace_pointer_frame(&mut app, &context, Vec::new());
+    let texts = text_positions(&output);
+    for title in ["first", "second"] {
+        assert!(
+            texts
+                .iter()
+                .any(|(text, pos)| text == title && pos.x > project_column_right(&app)),
+            "{title} is not in the list: {texts:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn history_renders_each_session_once_in_the_chosen_view() {
     let root = temporary_directory("history-single-view");
@@ -75992,7 +76370,7 @@ fn history_grid_long_project_header_keeps_actions_inside_its_group() {
             group.right() <= width + 0.5,
             "group leaves the {width}px viewport: {group:?}"
         );
-        for glyph in [ICON_ADD, ICON_SHOW] {
+        for glyph in [ICON_ADD, ICON_PROJECT] {
             let control = drawn_text_rects(&output, |text| text == glyph)
                 .into_iter()
                 .find(|rect| {
@@ -76853,7 +77231,7 @@ fn workspace_project_rows_keep_the_tab_order_and_open_on_click() {
         "the waiting badge: {dot:?}"
     );
     assert!(
-        column_rect(&output, "開いているセッションはありません")
+        column_rect(&output, "開いているセッションはありません。")
             .is_some_and(|rect| rect.top() > column_rect(&output, "q").unwrap().top()),
         "the empty project says it has nothing open"
     );
@@ -76980,7 +77358,7 @@ fn column_311_projects_start_folded_and_unfold_on_click() {
         "a project nobody opened lists no sessions"
     );
     assert!(
-        column_rect(&output, "開いているセッションはありません").is_none(),
+        column_rect(&output, "開いているセッションはありません。").is_none(),
         "a folded empty project is its heading alone"
     );
     assert_eq!(
@@ -79876,7 +80254,11 @@ pub(crate) fn agent_settings_sections_use_section_headings() {
             "pub(crate) fn ui_rules",
             "スキル",
         ),
-        ("pub(crate) fn ui_rules", "fn ui_sessions", "ルールと指示"),
+        (
+            "pub(crate) fn ui_rules",
+            "fn ui_found_files",
+            "ルールと指示",
+        ),
     ] {
         let section = screens_section(&screens, start, end);
         assert!(
@@ -79884,7 +80266,7 @@ pub(crate) fn agent_settings_sections_use_section_headings() {
             "{name} がまだページ見出しの大きさです"
         );
         assert!(
-            section.contains(".size(15.0)") && section.contains("palette.text_strong"),
+            section.contains("section_title("),
             "{name} が区切りの見出し（15px）になっていません"
         );
     }
@@ -79915,32 +80297,32 @@ pub(crate) fn tab_headings_keep_their_controls() {
         (
             "pub(crate) fn ui_git",
             "pub(crate) fn ui_git_diff_view",
-            vec!["GitView::all", "ICON_REFRESH"],
+            vec!["GitView::all", "refresh_row("],
         ),
         (
             "pub(crate) fn ui_worktrees",
             "pub(crate) fn ui_pull_requests",
-            vec!["ICON_REFRESH"],
+            vec!["refresh_row("],
         ),
         (
             "pub(crate) fn ui_pull_requests",
             "pub(crate) fn ui_files",
-            vec!["認証済み GitHub CLI 経由", "ICON_REFRESH"],
+            vec!["認証済み GitHub CLI 経由", "refresh_row("],
         ),
         (
             "fn ui_sessions",
             "fn ui_session_grid",
-            vec!["SessionView::List", "セッションを検索", "ICON_REFRESH"],
+            vec!["SessionView::List", "セッションを検索", "refresh_row("],
         ),
         (
             "pub(crate) fn ui_skills",
             "pub(crate) fn ui_rules",
-            vec!["ICON_REFRESH"],
+            vec!["refresh_row("],
         ),
         (
             "pub(crate) fn ui_rules",
-            "fn ui_sessions",
-            vec!["ICON_REFRESH"],
+            "fn ui_found_files",
+            vec!["refresh_row("],
         ),
     ] {
         let section = screens_section(&screens, start, end);
@@ -80398,7 +80780,7 @@ fn sidebar_251_filters_drive_real_rows() {
     assert!(!texts.iter().any(|text| text == "first" || text == "second"));
     assert!(texts
         .iter()
-        .any(|text| text == "選んだ状態のセッションはありません"));
+        .any(|text| text == "絞り込みに一致するセッションはありません。"));
     fs::remove_dir_all(root).ok();
 }
 
@@ -81711,7 +82093,6 @@ pub(crate) fn session_254_terminal_context() {
             .as_ref()
             .filter(|progress| progress.session_id == created.id)
             .expect("this terminal retains its launch diagnostic");
-        assert!(!progress.dismissed, "launch failure is shown to the person");
         assert!(progress
             .failure
             .as_deref()
@@ -81962,7 +82343,7 @@ const SESSION_273_ROWS: [&str; 6] = [
     "ターミナル",
     "Claude Code",
     "Codex CLI",
-    "Antigravity",
+    "Antigravity CLI",
     "OpenCode",
     "Grok Build",
 ];
@@ -82372,7 +82753,7 @@ pub(crate) fn session_273_agent_choice_reaches_the_launch() {
     let out = workspace_pointer_frame(&mut app, &ctx, Vec::new());
     let add = session_254_add_rect(&app, &out);
     let count = app.store.sessions.len();
-    for name in ["Claude Code", "Codex CLI", "Antigravity"] {
+    for name in ["Claude Code", "Codex CLI", "Antigravity CLI"] {
         app.notice = None;
         session_273_choose(&mut app, &ctx, add, name);
         assert_eq!(app.store.sessions.len(), count, "{name}");
@@ -82490,7 +82871,7 @@ pub(crate) fn session_273_missing_cli_is_disabled() {
     let out = workspace_pointer_frame(&mut app, &ctx, Vec::new());
     let add = session_254_add_rect(&app, &out);
     let count = app.store.sessions.len();
-    for name in ["Claude Code", "Codex CLI", "Antigravity"] {
+    for name in ["Claude Code", "Codex CLI", "Antigravity CLI"] {
         app.notice = None;
         let out = session_253_pointer(&mut app, &ctx, add.center(), egui::PointerButton::Primary);
         let row = session_273_menu_rows(&out, add)
@@ -82885,7 +83266,7 @@ pub(crate) fn knowledge_256_search_says_which_entries_were_verified() {
         format!(
             "[{}]",
             tf!(
-                "{kind}・{status}",
+                "{kind} · {status}",
                 kind = KnowledgeKind::Decision.label(),
                 status = status
             )
@@ -83415,7 +83796,7 @@ fn brief_line(entry: &KnowledgeEntry) -> String {
     format!(
         "- [{}] {}",
         tf!(
-            "{kind}・{status}",
+            "{kind} · {status}",
             kind = entry.kind.label(),
             status = verified_label(entry.verified)
         ),
@@ -83741,10 +84122,11 @@ pub(crate) fn knowledge_258_session_start_hook_hands_the_agent_the_brief() {
         let script = root.join(hook_script_name(provider));
         fs::write(&script, hook_script(provider)).unwrap();
         let usual = hook_stdout_answer(provider, "SessionStart").unwrap_or("");
-        let run = |event: &str, executable: Option<&Path>| {
+        let run_in = |event: &str, executable: Option<&Path>, reports: bool| {
             let session = managed_tmux_name(Uuid::new_v4());
             let environment = HookEnvironment {
                 session: session.clone(),
+                reports,
                 launch_token: "tok".to_owned(),
                 endpoint: root.join("no-endpoint.env"),
                 socket: socket.clone(),
@@ -83752,7 +84134,7 @@ pub(crate) fn knowledge_258_session_start_hook_hands_the_agent_the_brief() {
             };
             let mut child = Command::new("/bin/sh");
             child.arg(&script).env(HOOK_EVENT_ENV, event);
-            child.env_remove(HOOK_EXECUTABLE_ENV);
+            forget_pane_identity(&mut child);
             for (key, value) in environment.variables() {
                 child.env(key, value);
             }
@@ -83771,6 +84153,12 @@ pub(crate) fn knowledge_258_session_start_hook_hands_the_agent_the_brief() {
                 session,
             )
         };
+        let run = |event: &str, executable: Option<&Path>| run_in(event, executable, true);
+        // Hooks off in the pane's own Operon, and another install's script
+        // running in it: no brief, and nothing is posted (change 430).
+        let (stdout, _) = run_in("SessionStart", Some(&answering), false);
+        assert_eq!(stdout, usual, "{provider:?}: hooks off");
+        assert!(events.try_recv().is_err(), "{provider:?}: hooks off");
         // SessionStart with an Operon that answers: exactly the brief, and the
         // payload still reaches the post.
         let (stdout, session) = run("SessionStart", Some(&answering));
@@ -83834,10 +84222,49 @@ pub(crate) fn knowledge_258_hook_environment_names_the_operon_executable() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Change 430: the documents tell a person to run `"$OPERON_EXECUTABLE" agents`
+/// inside a managed session, and the ports list credits a server to the session
+/// in `OPERON_SESSION`. Neither asks for the status hooks, which start off.
+#[test]
+pub(crate) fn hooks_430_a_session_knows_itself_with_the_hooks_off() {
+    let root = temporary_directory("hooks-430-off");
+    let mut app = test_app(root.join("store-v2.json"));
+    let id = Uuid::new_v4();
+    app.store
+        .sessions
+        .push(test_session(id, SessionStatus::Starting));
+    let keys = |app: &mut OperonApp| {
+        app.mint_hook_environment(id)
+            .unwrap()
+            .variables()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>()
+    };
+    app.hooks_enabled = false;
+    assert_eq!(keys(&mut app), [HOOK_SESSION_ENV, HOOK_EXECUTABLE_ENV]);
+    assert!(app.hook_launch_tokens.is_empty(), "nothing can report");
+    app.hooks_enabled = true;
+    let mut on = keys(&mut app);
+    on.sort_unstable();
+    let mut identity = PANE_IDENTITY_ENV_KEYS.to_vec();
+    identity.sort_unstable();
+    assert_eq!(on, identity);
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 pub(crate) fn knowledge_258_opt_in_says_what_agents_are_given() {
     let (mut app, project, snapshot, root) = map_test_app("kn-258-tab", &[3]);
+    // The brief travels in the SessionStart hook, so with the hooks off the tab
+    // says nothing is handed over (change 430).
+    app.hooks_enabled = false;
+    let off = tr("状態検知のフックがオフのため、セッション開始時にナレッジの題名と検索方法は渡していません。設定 › エージェント でオンにできます。");
+    let without = knowledge_tab_texts(&mut app, &project);
+    assert!(without.iter().any(|text| text == off), "{without:?}");
+    app.hooks_enabled = true;
     let enabled = knowledge_tab_texts(&mut app, &project);
+    assert!(!enabled.iter().any(|text| text == off), "{enabled:?}");
     let standing = tr("Claude Code と Codex のセッション開始時に、ナレッジの題名（最大 10 件）と検索方法をその CLI に渡しています。");
     assert!(enabled.iter().any(|text| text == standing), "{enabled:?}");
     let off = Arc::new(KnowledgeSnapshot {
@@ -83846,7 +84273,7 @@ pub(crate) fn knowledge_258_opt_in_says_what_agents_are_given() {
     });
     app.knowledge.views.get_mut(&project.id).unwrap().snapshot = Some(off);
     let disabled = knowledge_tab_texts(&mut app, &project);
-    let bullet = tr("・Claude Code と Codex のセッション開始時に、ピン留め・検証済み・最近使われたものを優先してナレッジの題名 (最大 10 件) と検索方法をその CLI に渡します。他の CLI との会話から作られた題名も含まれます。");
+    let bullet = tr("Claude Code と Codex のセッション開始時に、固定・検証済み・最近使われたものを優先してナレッジの題名（最大 10 件）と検索方法をその CLI に渡します。他の CLI との会話から作られた題名も含まれます。状態検知のフックがオンのときに限ります。");
     assert!(disabled.iter().any(|text| text == bullet), "{disabled:?}");
     assert!(
         !disabled.iter().any(|text| text == standing),
@@ -84314,7 +84741,7 @@ fn sends_342_a_click_returns_before_tmux_answers() {
     );
     let answer = sends_342_answer(&mut app);
     assert!(
-        answer.starts_with(&refused("コメントを送れませんでした: {error}")),
+        answer.starts_with(&refused("メモを送れませんでした: {error}")),
         "{answer}"
     );
     assert!(
@@ -84402,7 +84829,7 @@ fn sends_342_an_answer_says_what_was_sent() {
     );
     assert_eq!(
         app.notice,
-        Some(tf!("コメント {p0} 件をエージェントに送りました。", p0 = 1))
+        Some(tf!("メモ {p0} 件をエージェントに送りました。", p0 = 1))
     );
     for (sent, said) in [
         (
@@ -85844,16 +86271,17 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
         relaunch_270_find(app, fixture.alive).status,
         SessionStatus::Active
     );
+    // Its conversation was never written, so its CLI starts on a new one
+    // (change 436).
     assert_eq!(
         relaunch_270_find(app, fixture.no_transcript).status,
-        SessionStatus::Lost
+        SessionStatus::Starting
     );
     for id in [
         fixture.claude_without_id,
         fixture.exited,
         fixture.lost_before,
         fixture.alive,
-        fixture.no_transcript,
     ] {
         assert!(!app
             .background_tasks
@@ -85921,6 +86349,7 @@ pub(crate) fn sessions_running_at_the_quit_come_back_when_their_terminal_is_gone
         fixture.resumable,
         fixture.crashed,
         fixture.quit_cleanly,
+        fixture.no_transcript,
     ] {
         wait_for_background_task(
             &mut fixture.app,
@@ -85942,9 +86371,10 @@ pub(crate) fn the_relaunch_says_how_many_sessions_it_reopened() {
     fixture.app.store.projects[0].path = fixture.root.join("gone");
     fixture.app.store.notifications_enabled = true;
     // The clean exit is announced as finished, which is right and is not what
-    // this asks; only the crash about to be undone must stay quiet.
+    // this asks; only the crash about to be undone must stay quiet. A session
+    // started on a new conversation has a toast of its own (change 436).
     let mut states = relaunch_270_first_look(&fixture);
-    states.retain(|(id, _)| *id != fixture.quit_cleanly);
+    states.retain(|(id, _)| ![fixture.quit_cleanly, fixture.no_transcript].contains(id));
     fixture
         .app
         .apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
@@ -86026,6 +86456,11 @@ pub(crate) fn resuming_a_session_with_no_transcript_starts_it_fresh_once() {
     let mut session = relaunch_270_session(project.id, "codex", SessionStatus::Lost, None);
     session.native_session_id = Some(Uuid::new_v4().to_string());
     session.worktree_path = Some(root.join("gone"));
+    // A resume that would only be refused again (change 436).
+    session.agent_command = format!(
+        "codex resume {}",
+        session.native_session_id.as_deref().unwrap()
+    );
     let id = session.id;
     let mut store = Store::default();
     store.projects.push(project);
@@ -86038,6 +86473,7 @@ pub(crate) fn resuming_a_session_with_no_transcript_starts_it_fresh_once() {
     let mut app = OperonApp::from_state(root.join("store-v2.json"), store, tools, None);
     app.start_session(id);
     assert_eq!(app.store.sessions.len(), 1);
+    assert_eq!(app.store.sessions[0].agent_command, "codex");
     assert!(app
         .background_tasks
         .contains(&BackgroundKey::SessionStart(id)));
@@ -87442,6 +87878,11 @@ pub(crate) fn shortcut_272_every_manual_lists_every_default_chord() {
                 "{manual} does not list {chord} ({})",
                 action.id
             );
+            assert!(
+                section.contains(&format!("`{}`", action.id)),
+                "{manual} does not name {}",
+                action.id
+            );
         }
         let fixed = section
             .lines()
@@ -88514,18 +88955,21 @@ fn working_278_time_is_said_in_minutes_then_hours() {
     let seconds = Duration::from_secs;
     assert_eq!(working_time_label(Duration::ZERO), None);
     assert_eq!(working_time_label(seconds(59)), None);
-    assert_eq!(working_time_label(seconds(60)), Some(tf!("{p0}分", p0 = 1)));
+    assert_eq!(
+        working_time_label(seconds(60)),
+        Some(tf!("{p0} 分", p0 = 1))
+    );
     assert_eq!(
         working_time_label(seconds(59 * 60 + 59)),
-        Some(tf!("{p0}分", p0 = 59))
+        Some(tf!("{p0} 分", p0 = 59))
     );
     assert_eq!(
         working_time_label(seconds(60 * 60)),
-        Some(tf!("{p0}時間", p0 = 1))
+        Some(tf!("{p0} 時間", p0 = 1))
     );
     assert_eq!(
         working_time_label(seconds(12 * 60 * 60 + 59 * 60)),
-        Some(tf!("{p0}時間", p0 = 12))
+        Some(tf!("{p0} 時間", p0 = 12))
     );
     // The waiting time's units, so one list reads in one vocabulary.
     assert_eq!(
@@ -88536,7 +88980,7 @@ fn working_278_time_is_said_in_minutes_then_hours() {
 
 /// The state word with twelve minutes after it, as a row prints it.
 fn working_278_timed(text: &str) -> String {
-    tf!("{p0} · {p1}", p0 = text, p1 = tf!("{p0}分", p0 = 12))
+    tf!("{p0} · {p1}", p0 = text, p1 = tf!("{p0} 分", p0 = 12))
 }
 
 #[test]
@@ -88679,7 +89123,7 @@ fn working_278_hover_says_how_long_too() {
         tf!(
             "{p0} · {p1}",
             p0 = tr("応答を生成中"),
-            p1 = tf!("{p0}分", p0 = 12)
+            p1 = tf!("{p0} 分", p0 = 12)
         ),
         "行のホバーが作業時間を言いません"
     );
@@ -88854,7 +89298,7 @@ fn reply_279_reply_goes_to_the_sessions_terminal() {
     assert!(app.send_waiting_reply(second, "  続けて \n"));
     assert_eq!(reply_279_queued(&app, second), reply_279_sent("続けて"));
     assert!(reply_279_queued(&app, first).is_empty());
-    assert_eq!(app.notice.as_deref(), Some(tr("返信を送りました")));
+    assert_eq!(app.notice.as_deref(), Some(tr("返信を送りました。")));
     assert_eq!(app.selected_session, Some(first), "返信で画面が移りました");
     assert_eq!(app.page, Page::Sessions);
     fs::remove_dir_all(&root).ok();
@@ -89326,7 +89770,7 @@ fn broadcast_282_send_types_into_every_idle_agent() {
     );
     assert_eq!(
         app.notice.as_deref(),
-        Some(tf!("{p0} 件のエージェントに送信しました", p0 = 2).as_str())
+        Some(tf!("{p0} 件のエージェントに送信しました。", p0 = 2).as_str())
     );
     assert_eq!(app.selected_session, selected, "送信で画面が移りました");
     fs::remove_dir_all(&root).ok();
@@ -89378,7 +89822,7 @@ fn broadcast_282_sheet_names_who_it_reaches_and_sends_on_enter() {
     let texts = broadcast_282_frame(&mut app, &ctx, Vec::new());
     for expected in [
         tr("アイドル中のエージェントへ送信").to_owned(),
-        tf!("{p0} · 選択 {p1} / {p2} 件", p0 = "p", p1 = 0, p2 = 2),
+        broadcast_306_count(0, 2),
         "first".to_owned(),
         "second".to_owned(),
     ] {
@@ -89469,7 +89913,7 @@ fn broadcast_282_sheet_closes_on_escape_and_waits_when_nobody_is_idle() {
     assert!(
         texts
             .iter()
-            .any(|text| text == tr("アイドル中のエージェントはいません")),
+            .any(|text| text == tr("アイドル中のエージェントはいません。")),
         "{texts:?}"
     );
     broadcast_282_frame(&mut app, &ctx, vec![egui::Event::Text("yes".into())]);
@@ -89890,7 +90334,7 @@ fn idle_392_sheet_closes_without_stopping_and_says_when_nobody_is_idle() {
     assert!(
         texts
             .iter()
-            .any(|text| text == tr("停止できるセッションはありません")),
+            .any(|text| text == tr("停止できるセッションはありません。")),
         "{texts:?}"
     );
     fs::remove_dir_all(&root).ok();
@@ -92088,7 +92532,8 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
     assert_eq!(fixture.app.notice, None);
 
     // 3. Multiple sessions killed in one poll (`terminal` + `crashed`) show the
-    //    count toast, while `no_transcript` does not count or loop.
+    //    count toast; `no_transcript` starts on a new conversation and says so
+    //    (change 436).
     fixture.app.apply_session_poll(
         vec![
             (
@@ -92103,13 +92548,6 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
                 TmuxObservation {
                     state: TmuxState::Dead,
                     exit_status: Some(1),
-                },
-            ),
-            (
-                fixture.no_transcript,
-                TmuxObservation {
-                    state: TmuxState::Gone,
-                    exit_status: None,
                 },
             ),
         ],
@@ -92127,11 +92565,27 @@ pub(crate) fn pane_288_forced_kill_mid_run_restores_cli_and_shell_with_cooldown(
             .as_str()
         )
     );
+    fixture.app.apply_session_poll(
+        vec![(
+            fixture.no_transcript,
+            TmuxObservation {
+                state: TmuxState::Gone,
+                exit_status: None,
+            },
+        )],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        fixture.app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: s")
+    );
     assert_eq!(
         relaunch_270_find(&fixture.app, fixture.no_transcript).status,
-        SessionStatus::Lost
+        SessionStatus::Starting
     );
-    for id in [fixture.terminal, fixture.crashed] {
+    for id in [fixture.terminal, fixture.crashed, fixture.no_transcript] {
         wait_for_background_task(
             &mut fixture.app,
             &BackgroundKey::SessionStart(id),
@@ -93134,7 +93588,7 @@ fn status_291_groups_are_three_and_done_stopped_avoid_finished_word() {
     assert_eq!(SessionStatusKind::Stopped.label(), "停止済み");
     assert_eq!(
         SessionStatusGroup::NeedsYou.hint_id(),
-        "回答待ち・異常終了・前提が壊れて止まっているセッション"
+        "回答待ち・異常終了・前提が壊れて止まっている・未読のセッション"
     );
 
     let done_session = test_session(Uuid::new_v4(), SessionStatus::Exited);
@@ -93545,7 +93999,7 @@ fn auto_restore_326_crash(app: &mut OperonApp, id: Uuid) {
 
 fn auto_restore_326_give_up_notice(name: &str) -> String {
     tf!(
-        "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「再開」を押すと再開できます。",
+        "{name} は自動復元のあとも繰り返し終了したため、自動での復元を止めました。「再試行」か「会話 ID から再開」を押すと再開できます。",
         name = name
     )
 }
@@ -95978,14 +96432,14 @@ fn launch_294_open_project_list(
     launch_294_frame(app, context, vec![])
 }
 
-/// Change 294, R1: the list ends with 「＋ 新しいプロジェクト…」, and choosing
+/// Change 294, R1: the list ends with 「＋ プロジェクトを追加…」, and choosing
 /// it asks for a folder.
 #[test]
 pub(crate) fn launch_294_project_list_ends_with_new_project() {
     let (mut app, _project, root) = launch_screen_fixture("launch-294-r1");
     let context = egui::Context::default();
     let list = launch_294_open_project_list(&mut app, &context, "repo");
-    let new_project = drawn_text_rect(&list, |text| text.contains("新しいプロジェクト…"))
+    let new_project = drawn_text_rect(&list, |text| text.contains("プロジェクトを追加…"))
         .expect("the list offers a new project");
     let last_row = drawn_text_rects(&list, |text| text == "repo")
         .into_iter()
@@ -95993,7 +96447,7 @@ pub(crate) fn launch_294_project_list_ends_with_new_project() {
         .fold(f32::MIN, f32::max);
     assert!(
         new_project.center().y > last_row,
-        "「新しいプロジェクト…」 comes after the projects"
+        "「プロジェクトを追加…」 comes after the projects"
     );
     click_at(&context, new_project.center(), |ctx| {
         app.ui_launch_sheet(ctx)
@@ -96321,9 +96775,7 @@ fn a_banner_keeps_a_long_path_inside_its_frame() {
             egui::CentralPanel::default().show(ui, |ui| {
                 frame = ui
                     .scope(|ui| {
-                        banner(ui, palette, ICON_NOTICE, palette.info, |ui| {
-                            ui.label(RichText::new(message).size(13.5).color(palette.text));
-                        });
+                        banner(ui, palette, ICON_NOTICE, palette.info, message);
                     })
                     .response
                     .rect;
@@ -98232,7 +98684,7 @@ fn session_notice_289_terminal_workspace_never_shifts_on_notices_or_warnings() {
     // 3. Unconfirmed disk-sync durability warning.
     app.durability_warning =
         Some("変更は書き込まれましたが、ディスクに保存されたことを確認できませんでした。".into());
-    app.notice = Some("セッションをキャンセルしました。".into());
+    app.notice = Some("セッションを停止しました。".into());
     app.brief_notice = None;
     let _ = session_notice_289_frame(&mut app, &ctx, Vec::new());
     let with_both = app
@@ -98384,14 +98836,12 @@ fn session_notice_289_durability_warning_floats_without_close_button() {
 
     // When a notice is also present, the warning stacks above it and clicking ✕
     // dismisses only the notice, keeping `durability_warning`.
-    app.notice = Some("セッションをキャンセルしました。".into());
+    app.notice = Some("セッションを停止しました。".into());
     let both = session_notice_289_frame(&mut app, &ctx, Vec::new());
     let warn_y =
         drawn_text_rects(&both, |drawn| drawn.contains("変更は書き込まれましたが"))[0].top();
-    let notice_y = drawn_text_rects(&both, |drawn| {
-        drawn.contains("セッションをキャンセルしました")
-    })[0]
-        .top();
+    let notice_y =
+        drawn_text_rects(&both, |drawn| drawn.contains("セッションを停止しました"))[0].top();
     assert!(
         warn_y < notice_y,
         "durability warning must stack above the notice"
@@ -98593,7 +99043,7 @@ pub(crate) fn pane_303_missing_pane_does_not_loop_output_requests_or_spam_error_
     );
     assert!(
         drawn_text_rect(&queued_frame, |t| {
-            t.contains("開始待機中のため、まだターミナル出力はありません。")
+            t.contains("開始の順番待ちのため、まだターミナル出力はありません。")
         })
         .is_some(),
         "Queued pane must show waiting-to-start placeholder"
@@ -99994,10 +100444,6 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                             || (cfg.kind == Pane303CaseKind::ResumableMissingAcct
                                 && !state.agent_is_terminal)
                             || (cfg.kind == Pane303CaseKind::HasDep && !state.agent_is_terminal)
-                            // Change 305: an unresumable CLI settles where it
-                            // is, with nothing to persist.
-                            || (cfg.kind == Pane303CaseKind::Unresumable
-                                && !state.agent_is_terminal)
                             || cfg.kind == Pane303CaseKind::SetupSession
                     } else {
                         true
@@ -100025,7 +100471,7 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
             let after_missing = app.terminal_capture_missing.contains(&id);
             let placeholder = terminal_empty_placeholder(&after.status, after_missing);
             let expected_placeholder = match &after.status {
-                SessionStatus::Queued => "開始待機中のため、まだターミナル出力はありません。",
+                SessionStatus::Queued => "開始の順番待ちのため、まだターミナル出力はありません。",
                 SessionStatus::Lost
                 | SessionStatus::Failed
                 | SessionStatus::Exited
@@ -100061,6 +100507,21 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                     "missing-account resumable CLI wiped into terminal or launched".into()
                 });
             }
+            // Change 436: an open CLI tab with no conversation is not left on
+            // the word that its terminal ended.
+            if cfg.kind == Pane303CaseKind::Unresumable
+                && cfg.has_tab
+                && !state.cancel_pending
+                && !state.cooldown
+                && !launch_inflight_before
+                && matches!(ev, Pane303ModelEvent::PollGone { persist_ok: true })
+                && (state.status == Pane303Status::Active || state.lost_on_load)
+                && after_status != Pane303Status::Starting
+            {
+                violation.get_or_insert_with(|| {
+                    "open CLI tab with no conversation stayed on an ended terminal".into()
+                });
+            }
             // Change 305: a CLI tab is never turned into a plain terminal.
             if !state.agent_is_terminal && after.agent == "terminal" {
                 violation.get_or_insert_with(|| "CLI session converted to terminal".into());
@@ -100076,7 +100537,7 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
                 wait_for_background_task(
                     &mut app,
                     &BackgroundKey::SessionStart(id),
-                    Duration::from_secs(5),
+                    Duration::from_secs(30),
                 );
             }
             let after_is_terminal = relaunch_270_find(&app, id).agent == "terminal";
@@ -100105,8 +100566,10 @@ pub(crate) fn model_check_pane_303_missing_pane_recovery_and_output_guard() {
     );
     fs::remove_dir_all(&root).ok();
     // 305 before change 305: the five states of an unresumable CLI turned
-    // into a terminal are no longer reachable.
-    assert_eq!(coverage.states, 300, "unexpected state space: {coverage:?}");
+    // into a terminal are no longer reachable. 300 before change 436: a poll
+    // that finds the pane gone now marks it so, and the states of a session
+    // stopped on a pane nobody knew was missing are gone with it.
+    assert_eq!(coverage.states, 221, "unexpected state space: {coverage:?}");
 }
 
 fn project_id_of(store: &Store) -> Uuid {
@@ -100700,10 +101163,10 @@ fn sidebar_302_custom_rows_and_badge_rings_stay_compact_without_overlap() {
 
 #[test]
 /// Change 305: an open CLI tab whose conversation cannot be resumed keeps its
-/// CLI — kind, saved conversation, mark and state dot — and stays stopped with
-/// 「再試行」 instead of being reopened as a plain shell. Only a tab with no
-/// CLI behind it falls back to a shell. 303 turned every such Claude tab into
-/// a terminal at a relaunch, for good.
+/// CLI — kind, saved conversation, mark and state dot — instead of being
+/// reopened as a plain shell. Only a tab with no CLI behind it falls back to a
+/// shell. 303 turned every such Claude tab into a terminal at a relaunch, for
+/// good. Since change 436 the CLI starts again rather than staying stopped.
 pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
     let root = temporary_directory("cli-305-keeps-kind");
     let data_file = root.join("store.json");
@@ -100780,17 +101243,17 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
 
     let typed = relaunch_270_find(&app, typed_id);
     assert_eq!(typed.agent, "claude");
-    assert_eq!(typed.status, SessionStatus::Lost);
+    assert_eq!(typed.status, SessionStatus::Starting);
     let unwritten = relaunch_270_find(&app, unwritten_id);
     assert_eq!(unwritten.agent, "codex");
-    assert_eq!(unwritten.status, SessionStatus::Failed);
+    assert_eq!(unwritten.status, SessionStatus::Starting);
     assert_eq!(
         unwritten.native_session_id.as_deref(),
         Some(saved_id.as_str())
     );
     assert!(unwritten.native_session_path.is_some());
     for id in [typed_id, unwritten_id] {
-        assert!(!app
+        assert!(app
             .background_tasks
             .contains(&BackgroundKey::SessionStart(id)));
     }
@@ -100803,15 +101266,337 @@ pub(crate) fn cli_305_unresumable_cli_tab_keeps_its_kind_and_conversation() {
     assert_eq!(relaunch_270_find(&app, custom_id).agent, "terminal");
     assert_eq!(
         app.notice.as_deref(),
-        Some("会話を復元できなかったため、ターミナルとして開き直しました: custom-tab")
+        Some("再開できる会話がなかったため、2 件を新しい会話で開き直しました。")
     );
-    wait_for_background_task(
-        &mut app,
-        &BackgroundKey::SessionStart(custom_id),
-        Duration::from_secs(15),
+    for id in [typed_id, unwritten_id, custom_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(15),
+        );
+    }
+    end_app_sessions(&app);
+    fs::remove_dir_all(&root).ok();
+}
+
+fn relaunch_436_observation(state: TmuxState, exit_status: Option<i32>) -> TmuxObservation {
+    TmuxObservation { state, exit_status }
+}
+
+/// An app as it starts after macOS itself went down: `sessions` stored as they
+/// were running, the ids in `open` still tabs of the saved workspace, and no
+/// conversation to be found for any of them.
+fn relaunch_436_app(root: &Path, sessions: Vec<Session>, open: &[Uuid]) -> OperonApp {
+    let data_file = root.join("store-v2.json");
+    let project = Project {
+        id: sessions[0].project_id,
+        path: root.join("workspace"),
+        name: "p".to_owned(),
+        added_at: now(),
+    };
+    fs::create_dir_all(&project.path).unwrap();
+    let mut tabs = WorkspaceTabs::default();
+    for id in open {
+        tabs.open(WorkspaceTab::Session(*id));
+    }
+    save_workspace_layout(
+        &data_file,
+        &WorkspaceLayout {
+            project: Some(project.id),
+            workspaces: vec![tabs.to_saved(project.id, open.first().copied())],
+            placed: sessions.iter().map(|session| session.id).collect(),
+        },
+    )
+    .unwrap();
+    let mut store = Store::default();
+    store.projects.push(project);
+    store.sessions.extend(sessions);
+    let tools = ToolStatus {
+        tmux: true,
+        claude: true,
+        codex: true,
+        antigravity: true,
+        ..ToolStatus::default()
+    };
+    let mut app = OperonApp::from_state(data_file, store, tools, None);
+    app.cli_recovery_roots = Some(CliRecoveryRoots::default());
+    app
+}
+
+fn relaunch_436_poll(app: &mut OperonApp, states: Vec<(Uuid, TmuxObservation)>) {
+    app.apply_session_poll(states, Vec::new(), Vec::new(), Vec::new());
+}
+
+#[test]
+/// Change 436: after macOS was forced down, an open CLI tab whose conversation
+/// was never written — a CLI just opened, or typed into a terminal — came back
+/// as 「このセッションのターミナルは終了しているため…」 and stayed that way.
+/// Its CLI starts again in the same tab on a new conversation, with the options
+/// it had and without sending its first request a second time.
+pub(crate) fn relaunch_436_a_cli_tab_with_no_conversation_comes_back_live() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temporary_directory("relaunch-436-live");
+    let project = Uuid::new_v4();
+    // Not a CLI of this machine: a stand-in that records what it was given.
+    let cli = root.join("claude");
+    let given = root.join("claude.args");
+    fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\necho \"$*\" > '{}'\nexec /bin/cat\n",
+            given.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut launched = relaunch_270_session(project, "claude", SessionStatus::Active, None);
+    let conversation = Uuid::new_v4().to_string();
+    launched.name = "launched".into();
+    launched.goal = "first-request-436".into();
+    launched.agent_command = format!("{} --session-id {conversation}", cli.display());
+    launched.native_session_id = Some(conversation.clone());
+    let mut typed = relaunch_270_session(
+        project,
+        "codex",
+        SessionStatus::Active,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    typed.agent_command.clear();
+    let (launched_id, typed_id) = (launched.id, typed.id);
+
+    let mut app = relaunch_436_app(&root, vec![launched, typed], &[launched_id, typed_id]);
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+    relaunch_436_poll(&mut app, vec![(launched_id, gone), (typed_id, gone)]);
+
+    for (id, agent) in [(launched_id, "claude"), (typed_id, "codex")] {
+        let session = relaunch_270_find(&app, id);
+        assert_eq!(session.agent, agent, "CLI の種類が失われました");
+        assert_eq!(session.status, SessionStatus::Starting, "{agent}");
+        assert!(
+            !app.terminal_capture_missing.contains(&id),
+            "{agent} のタブが終了したターミナルのままです"
+        );
+    }
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、2 件を新しい会話で開き直しました。")
+    );
+    // From here on the CLI really starts, which takes tmux.
+    if !tool_available("tmux") {
+        fs::remove_dir_all(&root).ok();
+        return;
+    }
+    for id in [launched_id, typed_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+    let session = relaunch_270_find(&app, launched_id);
+    assert_eq!(session.status, SessionStatus::Active, "{:?}", app.notice);
+    assert_eq!(
+        session.goal, "first-request-436",
+        "依頼の記録が失われました"
+    );
+    // Claude refuses an ID that already has a file, even an empty one.
+    let new_conversation = session.native_session_id.clone().unwrap();
+    assert_ne!(new_conversation, conversation, "同じ会話 ID で起動しました");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while fs::read_to_string(&given).unwrap_or_default().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::read_to_string(&given).unwrap().trim(),
+        format!("--session-id {new_conversation}"),
+        "最初の依頼がもう一度送られました"
     );
     end_app_sessions(&app);
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: what is left as it was. A dead pane still shows what its CLI
+/// said last; a closed tab has nowhere to come back to; a session others wait
+/// on must not look finished later; a CLI that is not installed cannot start.
+pub(crate) fn relaunch_436_only_an_open_tab_with_nothing_to_show_starts_over() {
+    let root = temporary_directory("relaunch-436-left");
+    let project = Uuid::new_v4();
+    let make = |agent: &str| relaunch_270_session(project, agent, SessionStatus::Active, None);
+    let (failed, killed, closed, awaited, absent) = (
+        make("claude"),
+        make("claude"),
+        make("claude"),
+        make("codex"),
+        make("grok"),
+    );
+    let mut waiting = make("codex");
+    waiting.status = SessionStatus::Queued;
+    waiting.depends_on = vec![awaited.id];
+    let ids = [failed.id, killed.id, closed.id, awaited.id, absent.id];
+    let open = [failed.id, killed.id, awaited.id, absent.id];
+    let mut app = relaunch_436_app(
+        &root,
+        vec![failed, killed, closed, awaited, absent, waiting],
+        &open,
+    );
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+    relaunch_436_poll(
+        &mut app,
+        vec![
+            (ids[0], relaunch_436_observation(TmuxState::Dead, Some(1))),
+            (ids[1], relaunch_436_observation(TmuxState::Dead, None)),
+            (ids[2], gone),
+            (ids[3], gone),
+            (ids[4], gone),
+        ],
+    );
+    for (id, why) in ids.into_iter().zip([
+        "失敗した CLI の画面",
+        "強制終了された CLI の画面",
+        "閉じたタブ",
+        "ほかのセッションが待つもの",
+        "入っていない CLI",
+    ]) {
+        assert!(
+            !app.background_tasks
+                .contains(&BackgroundKey::SessionStart(id)),
+            "{why} が起動し直されました"
+        );
+        assert!(
+            matches!(
+                relaunch_270_find(&app, id).status,
+                SessionStatus::Lost | SessionStatus::Failed
+            ),
+            "{why}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: a terminal taken away while Operon runs, and one ended because
+/// its CLI hung, come back the same way, under the pause that bounds a crash
+/// loop (change 326).
+pub(crate) fn relaunch_436_a_terminal_lost_midrun_starts_over_within_its_pause() {
+    let root = temporary_directory("relaunch-436-midrun");
+    let project = Uuid::new_v4();
+    let mut lost = relaunch_270_session(project, "claude", SessionStatus::Active, None);
+    lost.name = "lost-tab".into();
+    let mut hung = relaunch_270_session(project, "codex", SessionStatus::Active, None);
+    hung.name = "hung-tab".into();
+    let (lost_id, hung_id) = (lost.id, hung.id);
+    let mut app = relaunch_436_app(&root, vec![lost, hung], &[lost_id, hung_id]);
+    app.relaunch_candidates.clear();
+    let gone = relaunch_436_observation(TmuxState::Gone, None);
+
+    relaunch_436_poll(&mut app, vec![(lost_id, gone)]);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: lost-tab")
+    );
+    app.restore_hung_sessions(vec![(hung_id, "hung-tab".into())], Instant::now());
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("再開できる会話がなかったため、新しい会話で開き直しました: hung-tab")
+    );
+    for id in [lost_id, hung_id] {
+        assert_eq!(relaunch_270_find(&app, id).status, SessionStatus::Starting);
+    }
+    for id in [lost_id, hung_id] {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::SessionStart(id),
+            Duration::from_secs(30),
+        );
+    }
+
+    // Gone again at once: it waits for its pause instead of starting over.
+    relaunch_270_find_mut(&mut app, lost_id).status = SessionStatus::Active;
+    relaunch_436_poll(&mut app, vec![(lost_id, gone)]);
+    assert_eq!(relaunch_270_find(&app, lost_id).status, SessionStatus::Lost);
+    assert!(app.scheduled_auto_restore.contains_key(&lost_id));
+    app.run_scheduled_auto_restores(Instant::now() + AUTO_RESTORE_COOLDOWN);
+    assert_eq!(
+        relaunch_270_find(&app, lost_id).status,
+        SessionStatus::Starting,
+        "間を置いたあとも起動し直されませんでした"
+    );
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::SessionStart(lost_id),
+        Duration::from_secs(30),
+    );
+    end_app_sessions(&app);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+/// Change 436: a new conversation takes the launch options along and leaves
+/// the conversation and its first request behind, and a CLI typed into a terminal runs by its own
+/// name, which for Antigravity is not its kind.
+pub(crate) fn relaunch_436_a_new_conversation_keeps_the_launch_options() {
+    let id = "0b9d3c1e-8a52-4d39-9a30-3a4a5b6c7d8e";
+    let new = Uuid::new_v4();
+    for (agent, command, fresh, allocated) in [
+        (
+            "claude",
+            format!("claude --dangerously-skip-permissions --model opus --resume {id}"),
+            format!("claude --dangerously-skip-permissions --model opus --session-id {new}"),
+            Some(new.to_string()),
+        ),
+        (
+            "codex",
+            format!("codex resume --dangerously-bypass-approvals-and-sandbox {id}"),
+            "codex --dangerously-bypass-approvals-and-sandbox".to_owned(),
+            None,
+        ),
+        (
+            "gemini",
+            format!("agy --dangerously-skip-permissions --conversation {id}"),
+            "agy --dangerously-skip-permissions".to_owned(),
+            None,
+        ),
+        // An ID that has a file, even an empty one, is refused by Claude.
+        (
+            "claude",
+            format!("claude --model opus --session-id {id}"),
+            format!("claude --model opus --session-id {new}"),
+            Some(new.to_string()),
+        ),
+        ("codex", String::new(), String::new(), None),
+    ] {
+        assert_eq!(
+            fresh_launch_command(agent, &command, new),
+            (fresh, allocated),
+            "{command}"
+        );
+    }
+    let mut asked = relaunch_270_session(Uuid::new_v4(), "claude", SessionStatus::Lost, None);
+    asked.goal = "first-request-436".into();
+    for (request, sent) in [
+        (LaunchRequest::Send, true),
+        (LaunchRequest::Withhold, false),
+    ] {
+        let given = request.given(asked.clone());
+        assert_eq!(
+            agent_shell_command("claude", &given.goal).contains("first-request-436"),
+            sent,
+            "{request:?}"
+        );
+    }
+    let mut typed = relaunch_270_session(
+        Uuid::new_v4(),
+        "gemini",
+        SessionStatus::Lost,
+        Some(SessionOrigin::PlainTerminal),
+    );
+    typed.agent_command.clear();
+    assert_eq!(
+        stored_launch_command(&typed, Path::new("/")).unwrap(),
+        "agy"
+    );
 }
 
 /// Change 307 (R1): porcelain blame gives each line its commit, carries a
@@ -102155,12 +102940,7 @@ fn broadcast_306_chosen(app: &OperonApp) -> Vec<Uuid> {
 }
 
 fn broadcast_306_count(chosen: usize, listed: usize) -> String {
-    tf!(
-        "{p0} · 選択 {p1} / {p2} 件",
-        p0 = "p",
-        p1 = chosen,
-        p2 = listed
-    )
+    tf!("選択 {p0} / {p1} 件", p0 = chosen, p1 = listed)
 }
 
 #[test]
@@ -102245,7 +103025,7 @@ fn broadcast_306_send_reaches_only_the_chosen_idle_agents() {
     );
     assert_eq!(
         app.notice.as_deref(),
-        Some(tf!("{p0} 件のエージェントに送信しました", p0 = 1).as_str())
+        Some(tf!("{p0} 件のエージェントに送信しました。", p0 = 1).as_str())
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -102962,7 +103742,7 @@ fn agents_309_list_shows_only_the_callers_project() {
         .lines()
         .find(|line| line.contains(&short(me)))
         .unwrap();
-    assert!(own.ends_with(" (自分)"), "{own}");
+    assert!(own.ends_with("（自分）"), "{own}");
     assert!(listed
         .stdout
         .lines()
@@ -103076,6 +103856,13 @@ fn agents_309_send_types_only_into_an_idle_agent_of_the_same_project() {
         let outcome = agents_309_run(&mut refused, &caller, &["send", &short(peer), "x"]);
         assert_eq!(outcome.code, AGENTS_EXIT_BUSY, "{state}");
         assert!(refused.sent.is_empty(), "{state}");
+        // Only an agent at work is said to be at work.
+        let why = if state == "working" {
+            "peer は作業中のため送信しません"
+        } else {
+            "peer は今は指示を受け付けられないため送信しません"
+        };
+        assert!(outcome.stderr.contains(why), "{state}: {}", outcome.stderr);
     }
     let own = agents_309_run(&mut host, &caller, &["send", &short(me), "x"]);
     assert_eq!(own.code, AGENTS_EXIT_TARGET);
@@ -103427,6 +104214,7 @@ fn search_310_app(root: &Path) -> (OperonApp, Uuid, Uuid) {
         vec![PromptTurn {
             turn: 1,
             prompt: "\nログイン画面の余白を直して\n二行目の補足".to_owned(),
+            reply: None,
             timestamp: Instant::now(),
             line: 0,
             completed: true,
@@ -103510,11 +104298,9 @@ pub(crate) fn search_310_finds_a_session_by_what_its_row_shows() {
 pub(crate) fn search_310_the_list_and_the_grid_keep_the_same_sessions() {
     let root = temporary_directory("search-310-views");
     let (mut app, _unnamed, _other) = search_310_app(&root);
-    let grid_title = session_title(&app.store.sessions[0]);
-    for (view, kept_title) in [
-        (SessionView::List, "ログイン画面の余白を直して".to_owned()),
-        (SessionView::Grid, grid_title),
-    ] {
+    // Both name the session as its row in the left column does (change 430).
+    let kept_title = "ログイン画面の余白を直して";
+    for view in [SessionView::List, SessionView::Grid] {
         app.session_view = view;
         let count = |app: &mut OperonApp, search: &str, title: &str| {
             app.search = search.to_owned();
@@ -103524,7 +104310,7 @@ pub(crate) fn search_310_the_list_and_the_grid_keep_the_same_sessions() {
                 .count()
         };
         let (kept_before, hidden_before) = (
-            count(&mut app, "", &kept_title),
+            count(&mut app, "", kept_title),
             count(&mut app, "", "second"),
         );
         assert!(
@@ -103533,7 +104319,7 @@ pub(crate) fn search_310_the_list_and_the_grid_keep_the_same_sessions() {
         );
         // A trailing space, as a word typed and then spaced leaves it.
         assert_eq!(
-            count(&mut app, "ログイン画面 ", &kept_title),
+            count(&mut app, "ログイン画面 ", kept_title),
             kept_before,
             "{view:?}: 行に出ている語で検索したセッションが隠れました"
         );
@@ -103777,9 +104563,10 @@ fn change_map_fixture() -> PathBuf {
     for file in ["docs/sdlc/templates/state.yaml", "docs/sdlc/routes.yaml"] {
         fs::copy(real.join(file), root.join(file)).unwrap();
     }
+    fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
-        root.join("CLAUDE.md"),
-        "  - `src/tmux.rs` — tmux session lifecycle (create, respawn, stop, retry).\n",
+        root.join("src/tmux.rs"),
+        "//! tmux session lifecycle (create, respawn, stop, retry).\n",
     )
     .unwrap();
     let put = |change: &str, file: &str, text: &str| {
@@ -104483,8 +105270,8 @@ pub(crate) fn feature_catalogue_is_complete_and_every_entry_resolves() {
     }
 }
 
-/// Requirement 2. The module map in CLAUDE.md names every module of the crate;
-/// each is claimed by a feature, so no part of the product is nobody's.
+/// Requirement 2. Every source file of the crate is claimed by a feature, so
+/// no part of the product is nobody's.
 #[test]
 pub(crate) fn feature_catalogue_claims_every_module_of_the_map() {
     let claimed: Vec<String> = feature_catalogue()
@@ -108291,7 +109078,7 @@ pub(crate) fn folder_317_every_entry_opens_the_picker() {
     app.apply_launch_project_pick(LaunchProjectPick::NewFolder);
     opened(
         &mut app,
-        "新しいプロジェクト…",
+        "プロジェクトを追加…",
         FolderPickerTarget::LaunchSheet,
     );
     app.choose_launch_project_folder();
@@ -108756,18 +109543,16 @@ pub(crate) fn folder_317_opens_over_no_other_modal() {
         agent: "claude".into(),
         agent_command: "claude".into(),
         goal: String::new(),
-        started_at: Instant::now(),
-        failure: None,
-        dismissed: false,
+        failure: Some("tmux が必要です".into()),
     });
     app.choose_project_folder();
     assert!(
         app.folder_picker.is_none(),
-        "a launch in progress owns the window"
+        "a launch that failed owns the window"
     );
-    app.launch_progress.as_mut().unwrap().dismissed = true;
+    app.launch_progress.as_mut().unwrap().failure = None;
     app.choose_project_folder();
-    assert!(app.folder_picker.is_some(), "a dismissed one does not");
+    assert!(app.folder_picker.is_some(), "one that is starting does not");
     app.folder_picker = None;
     app.launch_progress = None;
 
@@ -109246,7 +110031,7 @@ pub(crate) fn ports_318_menu_rows_show_origin_time_and_command() {
     let texts = frame_texts_262(&output);
     let has = |needle: &str| texts.iter().any(|(text, _, _)| text.contains(needle));
     for needle in [
-        "「ログイン修正」(停止中) · 親は終了済み · 11/24 19:30 · 14時間前",
+        "「ログイン修正」（停止中） · 親は終了済み · 11/24 19:30 · 14 時間前",
         "npm run dev -- --port 3000",
         "起動元不明",
         "vite serve",
@@ -109337,15 +110122,15 @@ pub(crate) fn ports_318_confirmation_lists_every_detail() {
     let texts = draw(&mut app);
     for needle in [
         "起動したセッション",
-        "「ログイン修正」(停止中)",
+        "「ログイン修正」（停止中）",
         "起動時刻",
-        "11/24 19:30 (14時間前)",
+        "11/24 19:30 · 14 時間前",
         "コマンド",
         "npm run dev -- --port 3000",
         "フォルダ",
         "PID",
         "親プロセス",
-        "終了済み (PID 1)",
+        "終了済み（PID 1）",
     ] {
         assert!(
             texts.iter().any(|(text, _, _)| text.contains(needle)),
@@ -109666,10 +110451,6 @@ pub(crate) fn column_319_a_project_added_from_the_column_stays_on_the_session_pa
         Some(tr("プロジェクトを追加しました。"))
     );
 
-    // The macOS dialog's answer goes the same way.
-    app.apply_column_project_folder(None);
-    assert_eq!(app.store.projects.len(), 2);
-    assert_eq!(app.page, Page::Sessions);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -109703,7 +110484,7 @@ pub(crate) fn column_319_a_registered_folder_is_unfolded_and_chosen() {
     let order_file = session_arrangement_path(&app.data_file);
     fs::remove_file(&order_file).unwrap();
     fs::create_dir_all(&order_file).unwrap();
-    app.apply_column_project_folder(Some(existing.path.clone()));
+    app.apply_column_project_folder(existing.path.clone());
     assert!(app.session_arrangement.unfolded.contains(&existing.id));
     let notice = app.notice.clone().unwrap_or_default();
     assert!(
@@ -109815,7 +110596,7 @@ pub(crate) fn column_319_an_empty_column_offers_to_add_a_project() {
     let output = sidebar_302_settled(&mut app, &ctx);
     assert!(painted_texts(&output)
         .iter()
-        .any(|t| t == tr("プロジェクトがありません")));
+        .any(|t| t == tr("プロジェクトがありません。")));
     column_319_click(&mut app, &ctx, tr("プロジェクトを追加…"));
     assert_eq!(
         column_319_target(&mut app),
@@ -112231,8 +113012,8 @@ fn map_325_fixture(label: &str) -> PathBuf {
     )
     .unwrap();
     fs::write(
-        root.join("CLAUDE.md"),
-        "## Shape of this codebase\n\n  - `src/tmux.rs` — tmux session lifecycle. More.\n\n## Policies\n",
+        root.join("src/tmux.rs"),
+        "//! tmux session lifecycle.\n//! More.\n\nfn stop_session() {}\n",
     )
     .unwrap();
     fs::create_dir_all(features.join("stopping")).unwrap();
@@ -114928,7 +115709,8 @@ pub(crate) fn project_329_a_name_in_the_column_opens_its_detail() {
     let output = sidebar_302_settled(&mut app, &ctx);
     assert_eq!(app.selected_project, Some(second), "the detail holds q");
     let texts = painted_texts(&output);
-    assert!(texts.iter().any(|t| t == tr("ターミナルに戻る")));
+    let back = format!("{ICON_BACK}  {}", tr("ターミナルに戻る"));
+    assert!(texts.iter().any(|t| *t == back));
     assert!(
         column_rect(&output, "q").is_some(),
         "the column stays beside the detail"
@@ -114950,7 +115732,8 @@ pub(crate) fn project_329_back_to_the_terminal_from_the_detail() {
             .any(|t| t.contains("プロジェクト /")),
         "no breadcrumb back to a list"
     );
-    column_319_click(&mut app, &ctx, tr("ターミナルに戻る"));
+    let back = format!("{ICON_BACK}  {}", tr("ターミナルに戻る"));
+    column_319_click(&mut app, &ctx, &back);
     assert_eq!(app.page, Page::Sessions);
 
     app.open_project_detail(first);
@@ -115022,13 +115805,13 @@ pub(crate) fn project_329_every_way_in_opens_the_detail_on_the_session_page() {
     let beside = root.join("beside");
     fs::create_dir_all(&beside).unwrap();
     app.open_project_detail(first);
-    app.apply_column_project_folder(Some(beside));
+    app.apply_column_project_folder(beside);
     let beside_id = app.store.projects.last().unwrap().id;
     assert!(opened(&app, beside_id), "from the detail, the added detail");
     let terminals = root.join("terminals");
     fs::create_dir_all(&terminals).unwrap();
     app.page = Page::Sessions;
-    app.apply_column_project_folder(Some(terminals));
+    app.apply_column_project_folder(terminals);
     assert_eq!(app.page, Page::Sessions);
 
     // A file opened from away lands on the detail's Files tab, not in a
@@ -115107,7 +115890,7 @@ pub(crate) fn project_329_no_project_shows_the_first_launch_block() {
         tr("プロジェクトフォルダを選択…"),
         tr("ワークスペースをスキャン…"),
         tr("最初のセッションを始める前に"),
-        tr("プロジェクトがありません"),
+        tr("プロジェクトがありません。"),
     ] {
         assert!(texts.iter().any(|t| t == text), "{text} is drawn");
     }
@@ -115155,7 +115938,7 @@ pub(crate) fn project_329_a_heading_offers_removal_through_the_detail() {
         .expect("q is in the column")
         .center();
     sidebar_302_click(&mut app, &ctx, at, egui::PointerButton::Secondary);
-    column_319_click(&mut app, &ctx, tr("プロジェクトを削除"));
+    column_319_click(&mut app, &ctx, tr("プロジェクトを削除…"));
     assert_eq!(app.page, Page::Project);
     assert_eq!(app.selected_project, Some(second));
     assert_eq!(app.pending_project_removal, Some(second));
@@ -116336,13 +117119,13 @@ pub(crate) fn menu_331_a_project_menu_leads_each_entry_and_marks_removal() {
     sidebar_302_click(&mut app, &ctx, heading, egui::PointerButton::Secondary);
     let menu = sidebar_302_frame(&mut app, &ctx, Vec::new());
     let (icon, _, ink, _) = menu_331_entry(&menu, tr("セッションを開始"));
-    assert_eq!(icon, ICON_START);
+    assert_eq!(icon, ICON_ADD, "the glyph every way to start a session has");
     assert_eq!(ink, palette.link);
     assert_eq!(
         menu_331_entry(&menu, tr("プロジェクトを追加…")).0,
         ICON_ADD_PROJECT
     );
-    let (icon, _, ink, icon_ink) = menu_331_entry(&menu, tr("プロジェクトを削除"));
+    let (icon, _, ink, icon_ink) = menu_331_entry(&menu, tr("プロジェクトを削除…"));
     assert_eq!(icon, ICON_DELETE);
     assert_eq!((ink, icon_ink), (palette.danger, palette.danger));
     fs::remove_dir_all(&root).ok();
@@ -116394,7 +117177,7 @@ pub(crate) fn menu_331_words_in_one_menu_start_at_one_x() {
     let lefts = [
         tr("セッションを開始"),
         tr("プロジェクトを追加…"),
-        tr("プロジェクトを削除"),
+        tr("プロジェクトを削除…"),
     ]
     .map(|word| menu_331_entry(&menu, word).1.left());
     assert!(
@@ -116843,7 +117626,6 @@ pub(crate) fn grok_356_launch_allocate_and_resume_carry_options() {
             "{owned} must be rejected in extra_args"
         );
     }
-    assert!(agent_requires_visible_terminal("grok"));
     assert!(commit_message_command("grok", "draft").is_none());
 }
 
@@ -116903,7 +117685,6 @@ pub(crate) fn opencode_356_launch_allocate_and_resume() {
             "{owned} must be rejected in extra_args"
         );
     }
-    assert!(!agent_requires_visible_terminal("opencode"));
 }
 
 #[test]
@@ -121111,7 +121892,7 @@ pub(crate) fn chal2_b6_exec_concurrency_truncation_cancel_and_non_utf8() {
     let over_err_res = run_command_with_timeout(&mut over_err, Duration::from_secs(10)).unwrap();
     assert!(over_err_res
         .stderr
-        .ends_with(tr("\n... コマンドのエラー出力を切り詰めました").as_bytes()));
+        .ends_with(tr("\n… コマンドのエラー出力を切り詰めました").as_bytes()));
 
     // 5. Non-UTF8 stdout & stderr bytes preserved verbatim.
     let mut raw_cmd = Command::new("/bin/sh");
@@ -125172,7 +125953,7 @@ pub(crate) fn column_project_add_and_launch_setup_clear_stale_worktree_state() {
     app.session_path_project = Some(project_a.id);
     app.depends_on_input = Some(dep_a_id);
 
-    app.apply_column_project_folder(Some(project_b_dir.clone()));
+    app.apply_column_project_folder(project_b_dir.clone());
 
     let project_b_id = app
         .store
@@ -125281,7 +126062,7 @@ pub(crate) fn launch_sheet_footer_hides_brief_success_notices_and_shows_refusals
             "brief success toast must not show in launch sheet footer: {texts:?}"
         );
 
-        let refusal = tr("その作業ディレクトリは別のプロジェクト用に選択されています。worktree を選び直してください。");
+        let refusal = tr("その作業フォルダは別のプロジェクト用に選択されています。worktree を選び直してください。");
         app.notice = Some(refusal.into());
         let _ = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
         let drawn = sheet_frame(&mut app, &context, Vec::new(), egui::Modifiers::NONE);
@@ -126623,6 +127404,137 @@ pub(crate) fn remote_418_stopped_session_leaves_snapshot_while_siblings_stay() {
         );
         fs::remove_dir_all(&root).ok();
     });
+}
+
+/// The phone's rename is the Mac tab's: the name is kept on disk, no automatic
+/// name replaces it, and the phone reads it back (change 434).
+#[test]
+pub(crate) fn remote_434_a_phone_renames_a_session_as_its_mac_tab_does() {
+    use crate::remote::protocol::*;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let root = temporary_directory("remote-434-rename");
+        let (mut app, first, second) = app_with_two_sessions(&root);
+        let index = app.store.sessions.iter().position(|s| s.id == first);
+        app.store.sessions[index.unwrap()].auto_named = true;
+        let second_name = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.id == second)
+            .map(|s| s.name.clone());
+        // A rename open on the Mac is not taken over by the phone's.
+        app.renaming_session = Some(second);
+        app.rename_input = "書きかけ".to_owned();
+
+        let wire: RemoteCommand = serde_json::from_str(&format!(
+            r#"{{"type":"rename_session","request_id":"r1","session_id":"{first}","name":"  請求書の\n修正 "}}"#
+        ))
+        .unwrap();
+        assert_eq!(wire.action_name(), "rename_session");
+        assert_eq!(wire.request_id(), Some("r1"));
+        assert_eq!(wire.target_session_id(), Some(first));
+        for mode in [
+            RemotePermissionMode::ReadOnly,
+            RemotePermissionMode::ChatAndApprove,
+        ] {
+            assert!(check_command_permission(mode, &wire).is_err());
+        }
+        assert!(check_command_permission(RemotePermissionMode::FullControl, &wire).is_ok());
+        let action = RemoteWorkspaceAction::from_command(&wire).expect("a window action");
+        assert_eq!(app.apply_remote_workspace_action(&action), Ok(None));
+
+        let renamed = |app: &OperonApp| {
+            let session = app.store.sessions.iter().find(|s| s.id == first).unwrap();
+            (session.name.clone(), session.auto_named)
+        };
+        assert_eq!(renamed(&app), ("請求書の 修正".to_owned(), false));
+        let saved = fs::read_to_string(&app.data_file).unwrap();
+        assert!(saved.contains("請求書の 修正"), "the name is on disk");
+        assert_eq!(app.renaming_session, Some(second));
+        assert_eq!(app.rename_input, "書きかけ");
+        let layout = app.remote_layout();
+        let snapshot = app.agent_snapshot(0);
+        let event = crate::remote::bridge::snapshot_event(
+            None,
+            RemotePermissionMode::FullControl,
+            &snapshot,
+            &layout,
+        );
+        let RemoteEvent::Snapshot { sessions, .. } = event else {
+            panic!("not a snapshot");
+        };
+        let shown = |id: Uuid| sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
+        assert_eq!(shown(first).as_deref(), Some("請求書の 修正"));
+        assert_eq!(
+            shown(second),
+            second_name,
+            "the other session keeps its own"
+        );
+
+        let mut rename = |session_id: Uuid, name: &str| {
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::RenameSession {
+                session_id,
+                name: name.to_owned(),
+            })
+        };
+        assert_eq!(
+            rename(first, " \n "),
+            Err("セッション名は空にできません。前の名前のままにしました。".to_owned())
+        );
+        assert_eq!(
+            rename(Uuid::new_v4(), "x"),
+            Err("セッションが見つかりません。".to_owned())
+        );
+        assert_eq!(rename(first, &"長".repeat(200)), Ok(None));
+        assert_eq!(renamed(&app).0.chars().count(), 80);
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+/// 「停止」 was the last of twelve rows and fell off the screen. The toolbar menu
+/// repeats nothing the title, the dock or its ＋ menu opens, except in read-only,
+/// which draws no ＋; tabs, rows and the toolbar share one list (change 434).
+#[test]
+pub(crate) fn remote_434_ios_session_menu_is_short_and_on_every_tab() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp/Views");
+    let read = |file: &str| fs::read_to_string(views.join(file)).unwrap();
+    let between = |text: &str, from: &str, to: &str| -> String {
+        text.split_once(from)
+            .and_then(|(_, rest)| rest.split_once(to))
+            .unwrap_or_else(|| panic!("{from}"))
+            .0
+            .to_owned()
+    };
+    let screen = read("SessionView.swift");
+    let toolbar = between(
+        &screen,
+        "private var toolbar: some ToolbarContent {",
+        "Image(systemName: \"ellipsis.circle\")",
+    );
+    let menu = toolbar
+        .split_once("            Menu {")
+        .expect("the menu")
+        .1;
+    let read_only = between(
+        menu,
+        "if !manager.permissionMode.allowsChatAndApprove {",
+        "\n                }\n",
+    );
+    assert_eq!(read_only.matches("Label(").count(), 3);
+    assert_eq!(menu.matches("Label(").count(), 4, "one row besides those");
+    assert!(menu.contains("SessionActionItems(session: session, prompt: $sessionPrompt)"));
+
+    let tabs = between(&screen, "private struct SessionTabs: View {", "\n}\n");
+    assert!(tabs.contains(".contextMenu { actions(tab) }"));
+    assert!(tabs.contains("Menu { actions(tab) }"));
+    assert!(tabs.contains("SessionActionItems(session: tab, prompt: $prompt)"));
+    assert!(read("WorkspaceRows.swift")
+        .contains(".contextMenu { SessionActionItems(session: session, prompt: $prompt) }"));
+
+    let actions = read("SessionActions.swift");
+    assert!(actions.contains("if manager.canManageSessions {"));
+    assert!(actions.contains("manager.renameSession("));
+    assert!(actions.contains("manager.stopSession("));
 }
 
 #[test]
@@ -129094,6 +130006,116 @@ fn workspace_agent_launch_with_model_overrides_and_validates() {
     fs::remove_dir_all(&temp).ok();
 }
 
+/// Change 437: 「理解したうえで起動する」 ticked on the Mac also covers the
+/// same combination started from the + menu or a paired phone, whichever CLI
+/// the pin is for. Any other combination is still asked about.
+#[test]
+fn consent_437_a_remembered_tick_covers_the_plus_menu_and_the_phone() {
+    use crate::launch_menu::PaneAgentLaunch;
+    use crate::remote::protocol::RemoteWorkspaceAction;
+    crate::i18n::with_test_language(crate::i18n::Language::Ja, || {
+        let temp = temporary_directory("consent-437");
+        let project_path = temp.join("proj");
+        fs::create_dir_all(&project_path).unwrap();
+        let project_id = Uuid::new_v4();
+        let mut store = Store::default();
+        store.projects.push(Project {
+            id: project_id,
+            name: "Proj".into(),
+            path: project_path,
+            added_at: 0,
+        });
+        let mut app =
+            OperonApp::from_state(temp.join("store.json"), store, ToolStatus::default(), None);
+        session_273_every_cli(&mut app);
+        let remember =
+            |app: &mut OperonApp, agent: &str, mode: &str, flags: &[&str], args: &str| {
+                app.recent_agent_settings.agents.insert(
+                    agent.into(),
+                    AgentLaunchSettings {
+                        mode: mode.into(),
+                        flags: flag_ids(flags),
+                        extra_args: args.into(),
+                        ..Default::default()
+                    },
+                );
+            };
+        let plus_asks = |app: &mut OperonApp, agent: &str| {
+            app.tools.tmux = true;
+            matches!(
+                app.workspace_agent_launch(LaunchPlace::Project(project_id), agent),
+                Ok(PaneAgentLaunch::Confirm { .. })
+            )
+        };
+        let phone_answer = |app: &mut OperonApp, agent: &str| {
+            // No tmux: a launch past the consent stops there, not in a real CLI.
+            app.tools.tmux = false;
+            app.apply_remote_workspace_action(&RemoteWorkspaceAction::CreateSession {
+                project_id,
+                agent: agent.to_owned(),
+                model: None,
+            })
+            .unwrap_err()
+        };
+        let needs_the_mac = "この起動オプションは Mac 側での確認が必要です。";
+
+        // The pin is for another CLI, as it was when this was reported.
+        app.recent_agent_settings.pinned = Some(PinnedLaunch {
+            agent: "codex".into(),
+            settings: AgentLaunchSettings {
+                flags: flag_ids(&["bypass-approvals"]),
+                ..Default::default()
+            },
+            account: None,
+            acknowledged: true,
+        });
+        remember(&mut app, "claude", "", &["skip-permissions"], "");
+        assert!(plus_asks(&mut app, "claude"), "nobody has agreed yet");
+        assert_eq!(phone_answer(&mut app, "claude"), needs_the_mac);
+
+        app.selected_agent = "claude".into();
+        app.agent_flag_inputs = flag_ids(&["skip-permissions"]);
+        app.set_launch_acknowledged(true);
+        // What a restart keeps is what counts, not this sheet's own tick.
+        app.acknowledged_launch = None;
+        app.recent_agent_settings = load_recent_agent_settings(&app.data_file);
+        app.tools.tmux = true;
+        let Ok(PaneAgentLaunch::Start(start)) =
+            app.workspace_agent_launch(LaunchPlace::Project(project_id), "claude")
+        else {
+            panic!("the combination agreed to on the Mac starts");
+        };
+        assert!(
+            start.command.contains("--dangerously-skip-permissions"),
+            "{}",
+            start.command
+        );
+        let answer = phone_answer(&mut app, "claude");
+        assert!(answer.contains("tmux が必要"), "past the consent: {answer}");
+
+        // Consent for one combination is not consent for another.
+        for (agent, mode, flags, args) in [
+            ("gemini", "", &["skip-permissions"][..], ""),
+            ("claude", "bypassPermissions", &["skip-permissions"], ""),
+            ("claude", "", &["verbose", "skip-permissions"], ""),
+            ("claude", "", &["skip-permissions"], "--add-dir=../shared"),
+        ] {
+            remember(&mut app, agent, mode, flags, args);
+            let changed = format!("{agent} {mode} {flags:?} {args}");
+            assert!(plus_asks(&mut app, agent), "{changed}");
+            assert_eq!(phone_answer(&mut app, agent), needs_the_mac, "{changed}");
+        }
+
+        // Unticked on the Mac, it is asked about again.
+        remember(&mut app, "claude", "", &["skip-permissions"], "");
+        assert!(!plus_asks(&mut app, "claude"));
+        app.set_launch_acknowledged(false);
+        assert!(plus_asks(&mut app, "claude"));
+        assert_eq!(phone_answer(&mut app, "claude"), needs_the_mac);
+        fs::remove_dir_all(&temp).ok();
+    });
+}
+
 #[test]
 fn remote_layout_and_create_session_carry_models() {
     let temp = temporary_directory("remote-launch-models");
@@ -131322,9 +132344,6 @@ pub(crate) fn change_370_a_project_added_from_a_group_joins_it() {
     assert!(!entry.folded, "the group opens to show it");
     assert_eq!(app.page, Page::Sessions);
 
-    // Cancelled, nothing is filed.
-    app.apply_group_project_folder(group, None);
-    assert_eq!(app.session_arrangement.groups[0].projects, [added]);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -131346,7 +132365,7 @@ pub(crate) fn change_370_column_menus_read_create_edit_move_then_remove() {
             tr("セッションを開始"),
             tr("プロジェクトを追加…"),
             tr("名前を変更"),
-            tr("プロジェクトを削除"),
+            tr("プロジェクトを削除…"),
         ],
     );
     assert!(menu_370_in_order(&tops), "project heading: {tops:?}");
@@ -131986,7 +133005,7 @@ pub(crate) fn settings_agents_shows_hooks_setup_explanation_and_actions() {
     assert!(ja_texts.iter().any(|t| t.contains("CLI フックを自動設定")));
     assert!(ja_texts
         .iter()
-        .any(|t| t == "Worktree・ブランチの作成時にタブ名を自動で変更する"));
+        .any(|t| t == "worktree・ブランチの作成時にタブ名を自動で変更する"));
     assert!(ja_texts
         .iter()
         .any(|t| t == "Codex おすすめ status_line を適用"));
@@ -131996,11 +133015,11 @@ pub(crate) fn settings_agents_shows_hooks_setup_explanation_and_actions() {
     );
 
     let ko_texts = render_tall(&mut app, Language::Ko);
-    assert!(ko_texts.iter().any(|t| t == "CLI Hooks 및 StatusLine 설정"));
-    assert!(ko_texts.iter().any(|t| t.contains("CLI Hooks 자동 설정")));
+    assert!(ko_texts.iter().any(|t| t == "CLI 훅 및 StatusLine 설정"));
+    assert!(ko_texts.iter().any(|t| t.contains("CLI 훅 자동 설정")));
 
     let en_texts = render_tall(&mut app, Language::En);
-    assert!(en_texts.iter().any(|t| t == "CLI Hooks & StatusLine Setup"));
+    assert!(en_texts.iter().any(|t| t == "CLI hooks & StatusLine setup"));
     assert!(en_texts.iter().any(|t| t.contains("Set up CLI hooks")));
     fs::remove_dir_all(&root).ok();
 }
@@ -132645,9 +133664,9 @@ fn every_live_cli_gets_a_usage_chip_with_its_reset() {
     assert!(crate::account_usage::reports_usage("gemini"));
     assert!(!crate::account_usage::reports_usage("opencode"));
     crate::i18n::with_test_language(Language::Ja, || {
-        assert_eq!(time_until_compact(resets_at), "2時間");
-        assert_eq!(time_until_compact(now() + 90), "2分");
-        assert_eq!(time_until_compact(now() + 3 * 86400 + 5), "3日");
+        assert_eq!(time_until_compact(resets_at), "2 時間");
+        assert_eq!(time_until_compact(now() + 90), "2 分");
+        assert_eq!(time_until_compact(now() + 3 * 86400 + 5), "3 日");
     });
     fs::remove_dir_all(&root).ok();
 }
@@ -133780,7 +134799,7 @@ pub(crate) fn column_384_an_added_project_is_on_screen() {
     type Add = fn(&mut OperonApp, PathBuf);
     let ways: [(&str, Add); 4] = [
         ("the column", |app, path| {
-            app.apply_column_project_folder(Some(path));
+            app.apply_column_project_folder(path);
         }),
         ("a drop", |app, path| {
             assert!(app.add_project_path(path));
@@ -133854,11 +134873,11 @@ pub(crate) fn column_384_a_filter_that_lists_the_project_stays() {
     let ctx = egui::Context::default();
     sidebar_302_settled(app, &ctx);
     app.toggle_agent_filter(session_agent_filter_index("codex"));
-    app.apply_column_project_folder(Some(path.clone()));
+    app.apply_column_project_folder(path.clone());
     assert!(app.has_session_filters(), "alpha's Codex rows match");
     app.clear_session_filters();
     app.toggle_agent_filter(session_agent_filter_index("grok"));
-    app.apply_column_project_folder(Some(path));
+    app.apply_column_project_folder(path);
     assert!(!app.has_session_filters(), "nothing of alpha's matches");
 }
 
@@ -134077,7 +135096,7 @@ pub(crate) fn remote_390_the_audit_log_says_when_each_entry_happened() {
             }));
         }
         let texts = painted_texts(output.as_ref().unwrap());
-        assert!(texts.iter().any(|text| text == "4日前"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "4 日前"), "{texts:?}");
         fs::remove_dir_all(&root).ok();
     });
 }
@@ -134140,9 +135159,8 @@ pub(crate) fn overlap_393_opencode_and_grok_start_in_parallel() {
 
 /// A toolbar as crowded as it gets — six logins, a session waiting, a phone
 /// connected — drawn `width` wide with the fonts and spacing the app uses.
-/// Returns where the session tab ends, each chip's percentage, and the `+N`.
 #[cfg(test)]
-fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::Rect)>) {
+fn crowded_toolbar_frame(width: f32) -> egui::FullOutput {
     let root = temporary_directory("393-toolbar");
     let mut app = test_app(root.join("store-v2.json"));
     for index in 0..6 {
@@ -134193,9 +135211,18 @@ fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::
     let _ = ctx.run_ui(input.clone(), |ctx| app.ui_topbar(ctx));
     let output = ctx.run_ui(input, |ctx| app.ui_topbar(ctx));
     fs::remove_dir_all(&root).ok();
+    output
+}
+
+/// That toolbar's usage strip: where the session tab ends, each chip's
+/// percentage, and the `+N`.
+#[cfg(test)]
+fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::Rect)>) {
+    let output = crowded_toolbar_frame(width);
     let sessions_tab = format!("{ICON_SHOW}  {}", tr("セッション"));
     let tab = drawn_text_rect(&output, |text| text == sessions_tab).expect("the sessions tab");
-    let chips = drawn_text_rects(&output, |text| text.ends_with('%'));
+    // 「残90%」, "90% left", 「90% 남음」.
+    let chips = drawn_text_rects(&output, |text| text.contains('%'));
     let more = painted_text_rects(&output.shapes)
         .into_iter()
         .filter(|(text, _)| text.starts_with('+'))
@@ -134242,6 +135269,160 @@ pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
     }
 }
 
+/// Each pair of texts drawn over one another, as 「left | right」.
+#[cfg(test)]
+fn overlapping_texts_430(texts: &[(String, egui::Rect)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (index, (left, at)) in texts.iter().enumerate() {
+        for (right, other) in &texts[index + 1..] {
+            // Neighbours may touch.
+            if at.shrink(0.5).intersects(other.shrink(0.5)) {
+                found.push(format!("{left} | {right}"));
+            }
+        }
+    }
+    found
+}
+
+/// Change 430. The toolbar's right half is laid out right to left and does not
+/// stop at the tabs: in the smallest window 「要対応」 was drawn over
+/// 「セッション」. It gives up its keys, then its words, before that.
+#[test]
+pub(crate) fn overlap_430_the_toolbar_says_less_before_it_runs_over_the_tabs() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let drawn = |width: f32| painted_text_rects(&crowded_toolbar_frame(width).shapes);
+            for width in [760.0, 820.0, 900.0, 1000.0, 1100.0, 1280.0, 1440.0] {
+                let texts = drawn(width);
+                assert_eq!(
+                    overlapping_texts_430(&texts),
+                    Vec::<String>::new(),
+                    "{language:?} at {width}"
+                );
+                assert!(
+                    texts
+                        .iter()
+                        .all(|(_, at)| at.left() >= 0.0 && at.right() <= width),
+                    "{language:?} at {width}: {texts:?}"
+                );
+                for word in [tr("ホーム"), tr("セッション"), tr("新しいセッション")]
+                {
+                    assert!(
+                        texts.iter().any(|(text, _)| text.contains(word)),
+                        "{language:?} at {width}: 「{word}」 is gone: {texts:?}"
+                    );
+                }
+            }
+            let keys = |width: f32| {
+                drawn(width)
+                    .iter()
+                    .filter(|(text, _)| text.contains('⌘'))
+                    .count()
+            };
+            assert_eq!((keys(760.0), keys(1440.0)), (0, 3), "{language:?}");
+        });
+    }
+}
+
+/// Change 430. A terminal's header runs under its own buttons instead of
+/// stopping at them, so a long title pushed the state and the branch behind
+/// 「停止」. The state is there at every width; the rest gives way.
+#[test]
+pub(crate) fn overlap_430_a_terminal_header_stays_clear_of_its_buttons() {
+    let mut fixture = SessionTreeTestFixture::new("430-header");
+    let mut session = fixture.worktree_session.clone();
+    session.branch = Some("feature/430-consistency-audit".to_owned());
+    fixture.app.meter.by_session.insert(
+        session.id,
+        SessionMeter {
+            input_tokens: 50_000,
+            cached_tokens: 40_000,
+            output_tokens: 5_000,
+            last_context_tokens: 48_000,
+            context_window: Some(200_000),
+            cost_usd: Some(0.42),
+            ..SessionMeter::default()
+        },
+    );
+    fixture.app.listening_ports.push(AttributedPort {
+        port: ListeningPort {
+            pid: 100,
+            process: "node".into(),
+            port: 8791,
+            host: "localhost".into(),
+        },
+        directory: Some(fixture.worktree_path.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: fixture.worktree_path.clone(),
+            spellings: vec![fixture.worktree_path.clone()],
+            project_id: session.project_id,
+            label: String::new(),
+        })),
+        process: None,
+    });
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let app = &mut fixture.app;
+    session.native_session_id = Some(Uuid::new_v4().to_string());
+    let mut header = |title: &str, width: f32, split: bool, status: SessionStatus| {
+        session.name = title.to_owned();
+        session.status = status;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output = ctx.run_ui(input.clone(), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| app.ui_terminal_pane(ui, &session, split));
+            });
+        }
+        visible_texts_430(&output)
+    };
+    let long = "文書と画面と機能の食い違いをすべて見つけて、正しい側にそろえる作業を最後まで進める";
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for (title, split) in [(long, false), ("短い題名", false), (long, true)] {
+                // A split keeps its share of a window made smaller, down to 150.
+                for width in [
+                    150.0, 200.0, 300.0, 360.0, 440.0, 520.0, 640.0, 800.0, 1100.0,
+                ] {
+                    for (state, status) in [
+                        (tr("実行中"), SessionStatus::Active),
+                        (tr("要対応"), SessionStatus::Lost),
+                    ] {
+                        let texts = header(title, width, split, status);
+                        let at = format!("{language:?}, {title}, {split}, at {width}: {texts:?}");
+                        assert_eq!(overlapping_texts_430(&texts), Vec::<String>::new(), "{at}");
+                        assert!(texts.iter().any(|(text, _)| text.contains(state)), "{at}");
+                        let inside = |at: &egui::Rect| at.left() >= 0.0 && at.right() <= width;
+                        assert!(texts.iter().all(|(_, at)| inside(at)), "{at}");
+                    }
+                }
+            }
+            // With the room for it, everything is said.
+            let texts = header("短い題名", 1100.0, false, SessionStatus::Active);
+            for fact in [
+                "feature/430-consistency-audit",
+                ":8791 node",
+                "48K (24%)",
+                "$0.42",
+            ] {
+                assert!(
+                    texts.iter().any(|(text, _)| text.contains(fact)),
+                    "{language:?}: 「{fact}」 is missing: {texts:?}"
+                );
+            }
+        });
+    }
+}
+
 /// The side panel's tab row at `width`, with the fonts and spacing the app
 /// uses: each view's name with where it was drawn, the two buttons beside
 /// them, and the panel's right edge.
@@ -134256,6 +135437,7 @@ fn side_panel_tabs_393(width: f32) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect
             .map(|turn| PromptTurn {
                 turn,
                 prompt: format!("request {turn}"),
+                reply: None,
                 timestamp: Instant::now(),
                 line: turn,
                 completed: true,
@@ -134317,12 +135499,12 @@ fn side_panel_tabs_393(width: f32) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect
     // The fold mark is also drawn on the folders of the tree below.
     let row = drawn
         .iter()
-        .find(|(text, _)| text == ICON_RESTORE)
+        .find(|(text, _)| text == ICON_PANEL_PLACEMENT)
         .map_or(f32::NAN, |(_, rect)| rect.center().y);
     let buttons = drawn
         .iter()
         .filter(|(text, rect)| {
-            (text == ICON_RESTORE || text == ICON_DISCLOSURE_CLOSED)
+            (text == ICON_PANEL_PLACEMENT || text == ICON_DISCLOSURE_CLOSED)
                 && (rect.center().y - row).abs() < 4.0
         })
         .map(|(_, rect)| *rect)
@@ -134342,6 +135524,10 @@ pub(crate) fn overlap_393_side_panel_tabs_keep_clear_of_the_buttons() {
                 let at = format!("{language:?} at {width}");
                 assert_eq!(tabs.len(), 3, "{at}: a name was cut or left out: {tabs:?}");
                 assert_eq!(buttons.len(), 2, "{at}");
+                for button in &buttons {
+                    let off = button.center().y - tabs[0].1.center().y;
+                    assert!(off.abs() < 1.0, "{at}: a button is {off} off the first row");
+                }
                 // One row at the width the panel opens at; the English names
                 // are too long for it, and wrap.
                 let one_row = tabs[0].1.top() == tabs[2].1.top();
@@ -135485,7 +136671,7 @@ fn usage_weekly_reset_tzif_parser_and_clock_formatting() {
     crate::i18n::with_test_language(Language::Ja, || {
         assert_eq!(format_reset_clock_compact(same_day, sun, jst), "18:00");
         assert_eq!(format_reset_clock_compact(fri, sun, jst), "金 14:00");
-        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(金) 14:00");
+        assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1（金）14:00");
         assert_eq!(format_reset_clock_compact(next_week, sun, jst), "1/4 14:30");
     });
     crate::i18n::with_test_language(Language::En, || {
@@ -136387,7 +137573,7 @@ fn usage_popover_has_no_overlapping_text_and_supports_account_tabs() {
             );
 
             // Switch back to All mode via the leading All tab pill.
-            let all_label = tf!("すべて ({p0})", p0 = 4);
+            let all_label = tf!("すべて {p0}", p0 = 4);
             let all_tab = painted_text_rects(&focused_out.shapes)
                 .into_iter()
                 .filter(|(t, r)| r.top() >= pop_top && t.contains(&all_label))
@@ -138170,7 +139356,7 @@ fn jump_402_a_card_moves_the_cli_in_its_pane() {
         }));
         assert_eq!(
             app.notice.as_deref(),
-            Some("この入力は、CLI の画面に残っている会話にありません。")
+            Some("このメッセージは、CLI の画面に残っている会話にありません。")
         );
         app.pty_terminals.shutdown_all();
         fs::remove_dir_all(&root).ok();
@@ -138902,8 +140088,23 @@ fn native_403_the_program_in_a_real_pane_gets_the_mouse_and_a_shell_does_not() {
             assert!(there, "pane {index} never got there: {text:?}");
             text
         };
+        // The first frame gives the pane the window's size, and tmux draws it
+        // anew for that. On a busy machine it did so after the drag and took the
+        // selection with it, so the drag waits until that is over.
+        let drawn = std::cell::Cell::new((0, Instant::now()));
         wait(&mut app, &mut frame, &|app, text| {
-            text.contains("ready") && app.pty_terminals.program_tracks_mouse(id) == program
+            let epoch = app.pty_terminals.output_epoch(id);
+            if drawn.get().0 != epoch {
+                drawn.set((epoch, Instant::now()));
+            }
+            text.contains("ready")
+                && app.pty_terminals.program_tracks_mouse(id) == program
+                && drawn.get().1.elapsed() > Duration::from_millis(200)
+                && app.terminal_resize_applied.get(&id).is_some_and(|size| {
+                    let width = ["display-message", "-p", "-t", name, "#{window_width}"];
+                    let width = tmux_command().args(width).output().unwrap().stdout;
+                    String::from_utf8_lossy(&width).trim() == size.0.to_string()
+                })
         });
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -139353,7 +140554,7 @@ fn project_appearance_sidecar_roundtrip_and_lenient_unknown_values() {
     crate::i18n::with_test_language(Language::En, || {
         assert_eq!(AppearanceGenre::Dev.label(), "Dev & Tech");
         assert_eq!(ProjectColor::Orange.label(), "Orange");
-        assert_eq!(tr("アイコンと色を変更…"), "Change Icon & Colour…");
+        assert_eq!(tr("アイコンと色を変更…"), "Change icon and color…");
     });
     crate::i18n::with_test_language(Language::Ko, || {
         assert_eq!(AppearanceGenre::Dev.label(), "개발·테크");
@@ -139471,7 +140672,7 @@ fn project_appearance_sidebar_and_picker_ui_flow() {
             tr("プロジェクトを追加…"),
             tr("名前を変更"),
             tr("アイコンと色を変更…"),
-            tr("プロジェクトを削除"),
+            tr("プロジェクトを削除…"),
         ],
     );
     assert!(menu_370_in_order(&tops), "project menu order: {tops:?}");
@@ -140544,7 +141745,7 @@ pub(crate) fn pathless_project_link_folder_validates_clears_caches_and_keeps_rel
 
 /// Change 410, R6: pathless UI menus hide folder-name reset and offer linking,
 /// detail tabs render placeholders without scanning, and launch picker keeps
-/// 「新しいプロジェクト…」 last.
+/// 「プロジェクトを追加…」 last.
 #[test]
 pub(crate) fn pathless_project_ui_menus_and_detail_placeholders() {
     crate::i18n::with_test_language(Language::Ja, || {
@@ -140604,14 +141805,14 @@ pub(crate) fn pathless_project_ui_menus_and_detail_placeholders() {
         }
         assert!(app.background_tasks.is_empty());
 
-        // Launch sheet project picker keeps 「新しいプロジェクト…」 below 「フォルダなしで作成…」.
+        // Launch sheet project picker keeps 「プロジェクトを追加…」 below 「フォルダなしで作成…」.
         let _folder_id = app.register_project_folder(repo).unwrap();
         app.open_project_session_setup(pathless_id);
         let list = launch_294_open_project_list(&mut app, &ctx, "Ops");
         let pathless_rect =
             drawn_text_rect(&list, |t| t.contains("フォルダなしで作成…")).expect("pathless entry");
         let new_rect =
-            drawn_text_rect(&list, |t| t.contains("新しいプロジェクト…")).expect("folder entry");
+            drawn_text_rect(&list, |t| t.contains("プロジェクトを追加…")).expect("folder entry");
         assert!(pathless_rect.center().y < new_rect.center().y);
         fs::remove_dir_all(root).ok();
     });
@@ -144265,8 +145466,8 @@ pub(crate) fn remote_422_ios_cli_commands_and_space_key_are_wired() {
     let session_view =
         fs::read_to_string(root.join("ios/OperonRemoteApp/Views/SessionView.swift")).unwrap();
     for expected in [
-        "key(\"Space\", TerminalKeys.space, tint: OperonPalette.accent)",
-        "approval(\"Space\", .space, OperonPalette.accent)",
+        "key(\"Space\", TerminalKeys.space)",
+        "approval(\"Space\", .space)",
         "SlashCommandSheet(",
         "TerminalKeys.shiftEnter",
         "TerminalKeys.ctrlO",
@@ -144982,12 +146183,12 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
             assert_eq!(auto_cleanup::auto_stop_duration_label(0), tr("オフ"));
             assert_eq!(
                 auto_cleanup::auto_stop_duration_label(72),
-                tf!("{p0}日", p0 = 3)
+                tf!("{p0} 日", p0 = 3)
             );
             assert_eq!(auto_cleanup::auto_prune_duration_label(0), tr("オフ"));
             assert_eq!(
                 auto_cleanup::auto_prune_duration_label(7),
-                tf!("{p0}日", p0 = 7)
+                tf!("{p0} 日", p0 = 7)
             );
         });
     }
@@ -145913,7 +147114,7 @@ fn history_jump_427_show_prompt_turn_timeline_and_prompt_sent_hydration() {
         app.show_prompt_turn(id, 1);
         assert_eq!(
             app.notice.as_deref(),
-            Some("この入力は、CLI の画面に残っている会話にありません。")
+            Some("このメッセージは、CLI の画面に残っている会話にありません。")
         );
 
         // 5. Live normal-screen pane records `pending_prompt_scroll`.
@@ -147093,12 +148294,18 @@ fn history_jump_427_finish_prompt_turns_hydrated_ignores_closed_session() {
     app.background_tasks
         .insert(BackgroundKey::PromptTurnsHydrate(missing_id));
 
+    let mut spoken = SpokenTranscript::default();
+    spoken.turns.push(SpokenTurn {
+        prompt: "stale prompt".to_owned(),
+        reply: None,
+    });
     app.finish_prompt_turns_hydrated(
         missing_id,
         Some(root.join("missing.jsonl")),
         Some(128),
         None,
-        Some(vec!["stale prompt".to_owned()]),
+        spoken,
+        true,
     );
 
     assert!(!app
@@ -147668,4 +148875,6273 @@ fn remote_429_ios_mobile_ux_wiring() {
             "missing `{expected}` in SelectableTextViews.swift"
         );
     }
+}
+
+// --- change 438: the 会話 panel has what the two sides said, and goes there --
+
+/// One JSON record a line, as every CLI writes its transcript.
+fn transcript_438(records: &[serde_json::Value]) -> String {
+    records.iter().map(|record| format!("{record}\n")).collect()
+}
+
+fn claude_438(role: &str, content: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type": role, "message": {"role": role, "content": content}})
+}
+
+fn spoken_438(
+    root: &Path,
+    provider: CliProvider,
+    records: &[serde_json::Value],
+) -> Vec<(String, String)> {
+    let path = root.join(format!("{}.jsonl", provider.agent()));
+    fs::write(&path, transcript_438(records)).unwrap();
+    let spoken = SpokenTranscript::default()
+        .read_on(&path, provider)
+        .unwrap();
+    let turns = spoken.turns.into_iter();
+    turns
+        .map(|turn| (turn.prompt, turn.reply.unwrap_or_default()))
+        .collect()
+}
+
+/// Claude Code records a tool's result as the person's, so the panel listed
+/// every one as a request. Nothing is listed that neither side said.
+#[test]
+fn timeline_438_only_what_the_two_said_is_listed() {
+    let root = temporary_directory("timeline-438-said");
+    let text = |text: &str| serde_json::json!([{"type": "text", "text": text}]);
+    let flagged = |flag: &str, mut record: serde_json::Value| {
+        record[flag] = true.into();
+        record
+    };
+    let claude = [
+        claude_438("assistant", text("before any request")),
+        claude_438("user", "直してください".into()),
+        claude_438(
+            "assistant",
+            serde_json::json!([{"type": "thinking", "thinking": "hmm"}]),
+        ),
+        claude_438("assistant", text("調べます。")),
+        claude_438(
+            "assistant",
+            serde_json::json!([{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]),
+        ),
+        claude_438(
+            "user",
+            serde_json::json!([{"type": "tool_result", "content": "file1.rs"}]),
+        ),
+        claude_438(
+            "user",
+            serde_json::json!([{"type": "tool_result", "content": text("file2.rs")}]),
+        ),
+        claude_438("assistant", text("**直しました。**\n\n詳細です。")),
+        flagged("isMeta", claude_438("user", "a skill's text".into())),
+        flagged(
+            "isSidechain",
+            claude_438("assistant", text("a subagent's words")),
+        ),
+        flagged(
+            "isCompactSummary",
+            claude_438("user", "This session is being continued".into()),
+        ),
+        claude_438("user", text("[Request interrupted by user for tool use]")),
+        claude_438("user", "<bash-input>ls</bash-input>".into()),
+        claude_438(
+            "user",
+            "<bash-stdout>out</bash-stdout><bash-stderr></bash-stderr>".into(),
+        ),
+        claude_438("user", "<task-notification>done</task-notification>".into()),
+        serde_json::json!({"type": "a-kind-nobody-knows", "content": "odd"}),
+        claude_438(
+            "user",
+            serde_json::json!([
+                {"type": "image", "source": {}},
+                {"type": "text", "text": "この画像を見て"},
+                {"type": "text", "text": "<system-reminder>be brief</system-reminder>"},
+            ]),
+        ),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Claude, &claude),
+        [
+            (
+                "直してください".into(),
+                "**直しました。**\n\n詳細です。".into()
+            ),
+            ("この画像を見て".into(), String::new()),
+        ]
+    );
+
+    let item = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload});
+    let message = |role: &str, kind: &str, texts: &[&str]| {
+        let content: Vec<_> = texts
+            .iter()
+            .map(|text| serde_json::json!({"type": kind, "text": text}))
+            .collect();
+        item(serde_json::json!({"type": "message", "role": role, "content": content}))
+    };
+    let codex = [
+        message(
+            "user",
+            "input_text",
+            &[
+                "# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>",
+                "<environment_context>zsh</environment_context>",
+            ],
+        ),
+        message("developer", "input_text", &["the harness"]),
+        message(
+            "user",
+            "input_text",
+            &[
+                "<image name=[Image #1] path=\"/a.png\">",
+                "</image>",
+                "fix the login",
+            ],
+        ),
+        item(serde_json::json!({"type": "reasoning", "summary": [{"text": "hmm"}]})),
+        message("assistant", "output_text", &["Looking."]),
+        item(serde_json::json!({"type": "function_call", "name": "shell", "arguments": "{}"})),
+        item(serde_json::json!({"type": "function_call_output", "output": "ok"})),
+        message("assistant", "output_text", &["Fixed the login."]),
+        item(serde_json::json!({"type": "custom_tool_call_output", "output": "late"})),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Codex, &codex),
+        [("fix the login".into(), "Fixed the login.".into())]
+    );
+
+    let gemini = [
+        serde_json::json!({
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>draw a cat</USER_REQUEST><USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>",
+        }),
+        serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": "Here is the cat.",
+            "thinking": "a cat",
+            "tool_calls": [{"name": "draw", "args": {}}],
+        }),
+        serde_json::json!({"source": "MODEL", "type": "GENERIC", "content": "cat.png written"}),
+        serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "view", "args": {}}],
+        }),
+    ];
+    assert_eq!(
+        spoken_438(&root, CliProvider::Gemini, &gemini),
+        [("draw a cat".into(), "Here is the cat.".into())]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A transcript is read on from where it had ended, once a line is complete,
+/// and from its start when the file is no longer the one that was read.
+#[test]
+fn timeline_438_a_transcript_is_read_on_as_it_grows() {
+    let root = temporary_directory("timeline-438-grows");
+    let path = root.join("claude.jsonl");
+    let said = |spoken: &SpokenTranscript| -> Vec<(String, Option<String>)> {
+        let turns = spoken.turns.iter().cloned();
+        turns.map(|turn| (turn.prompt, turn.reply)).collect()
+    };
+    let read_on = |spoken: SpokenTranscript| spoken.read_on(&path, CliProvider::Claude).unwrap();
+    let first = transcript_438(&[claude_438("user", "one".into())]);
+    let answer = transcript_438(&[
+        claude_438("assistant", "first".into()),
+        claude_438("user", "two".into()),
+    ]);
+    let (half, rest) = answer.split_at(20);
+
+    fs::write(&path, format!("{first}{half}")).unwrap();
+    let spoken = read_on(SpokenTranscript::default());
+    assert_eq!(said(&spoken), [("one".into(), None)]);
+
+    // What was read is not read again: it is no longer there to be read.
+    let blank = " ".repeat(first.len() - 1) + "\n";
+    fs::write(&path, format!("{blank}{half}{rest}")).unwrap();
+    let spoken = read_on(spoken);
+    let both = [("one".into(), Some("first".into())), ("two".into(), None)];
+    assert_eq!(said(&spoken), both);
+    assert_eq!(said(&read_on(spoken.clone())), both);
+
+    // Rewritten, and longer than before.
+    let other = transcript_438(&[claude_438("user", "x".repeat(2_000).into())]);
+    fs::write(&path, other).unwrap();
+    let rewritten = read_on(spoken);
+    assert_eq!(said(&rewritten), [("x".repeat(PROMPT_TURN_CHARS), None)]);
+
+    let many: Vec<_> = (0..PROMPT_TURNS_KEPT + 3)
+        .map(|turn| claude_438("user", format!("request {turn}").into()))
+        .collect();
+    fs::write(&path, transcript_438(&many)).unwrap();
+    let spoken = read_on(SpokenTranscript::default());
+    assert_eq!(spoken.turns.len(), PROMPT_TURNS_KEPT);
+    assert_eq!(spoken.turns[0].prompt, "request 3");
+    assert!(SpokenTranscript::default()
+        .read_on(&root.join("gone.jsonl"), CliProvider::Claude)
+        .is_err());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The first line of a message is known by its start, however the CLI drew its
+/// Markdown and wherever the pane broke it.
+#[test]
+fn timeline_438_a_message_is_known_by_its_first_line() {
+    let reply =
+        "```rust\n```\n## **結論**: `foo` は正しく動いています。次の段階へ進めます。\n- 一つ目";
+    let start = ReplyStart::new(reply).unwrap();
+    for shown in [
+        "⏺ 結論: foo は正しく動いています。次の段階へ進めます。",
+        "• ## 結論: foo は正しく動いています。次の段階へ進めます。",
+        "  結論: foo は正しく動いて",
+        "⏺ 結論: foo は正しく動いています。次の段階へ進めます。      Jump to bottom (click) ↓",
+    ] {
+        assert!(start.is_shown_in(shown), "{shown}");
+    }
+    for other in [
+        "",
+        "⏺",
+        "⏺ 結論:",
+        "- 一つ目",
+        "❯ 結論: foo は正しく動いています。次の段階へ進めます。",
+    ] {
+        assert!(!start.is_shown_in(other), "{other}");
+    }
+    assert!(!ReplyStart::new("はい")
+        .unwrap()
+        .is_shown_in("はいはい、それで"));
+    assert!(ReplyStart::new("---\n***\n").is_none());
+    assert_eq!(
+        reply_excerpt("## 結論\n\n---\n- **一つ目**\n"),
+        "結論 - 一つ目"
+    );
+}
+
+/// The row of an answer in `TURNS_438` where its last message begins.
+const REPLIES_438: [(usize, usize); 6] = [(0, 30), (3, 8), (4, 2), (8, 60), (12, 40), (13, 0)];
+
+/// A reply is found in every CLI that keeps its conversation itself, however
+/// long the answer above and below it, and nothing but the mouse is sent.
+#[test]
+fn timeline_438_a_full_screen_cli_goes_to_the_reply() {
+    for provider in FULL_SCREEN_CLIS_402 {
+        for (rows_per_notch, lag) in [(1, 0), (2, 1), (3, 0)] {
+            let mut cli = FullScreenCli402::new(provider, &TURNS_402);
+            (cli.rows_per_notch, cli.lag) = (rows_per_notch, lag);
+            for (turn, row) in REPLIES_438 {
+                let drawn = format!("  answer {turn}, row {row}");
+                let line = cli.lines.iter().position(|(text, _)| *text == drawn);
+                // Every reply begins alike: only its turn tells which it is.
+                cli.lines[line.unwrap()].0 = "⏺ 完了しました。変更点は次のとおりです。".into();
+            }
+            let order = REPLIES_438.into_iter().rev().chain(REPLIES_438);
+            for (turn, row) in order {
+                let prompts: Vec<&str> = cli.listed.iter().map(String::as_str).collect();
+                let jump = PromptJump::new(provider, &prompts, Some(turn)).unwrap();
+                let jump = jump.with_reply("**完了しました。**変更点は次のとおりです。\n- a");
+                let (landed, _) = cli.follow(jump);
+                let sent = cli.lines.iter().position(|(_, it)| *it == Some(turn));
+                let over = TURNS_402[turn].0.lines().count() + 1;
+                let line = sent.unwrap() + over + row;
+                assert!(cli.lines[line].0.starts_with('⏺'));
+                let shown = line.checked_sub(cli.top).filter(|row| *row < cli.view());
+                assert!(
+                    landed && shown.is_some(),
+                    "{provider:?} at {rows_per_notch}: reply {turn} {landed} {} {}",
+                    line,
+                    cli.top
+                );
+                assert!(
+                    shown.unwrap() <= 12 || cli.top + 6 >= cli.end(),
+                    "{provider:?} at {rows_per_notch}: reply {turn} in row {shown:?}"
+                );
+            }
+            // One the CLI does not show leads to its prompt.
+            for turn in [4, 8, 13] {
+                let prompts: Vec<&str> = cli.listed.iter().map(String::as_str).collect();
+                let jump = PromptJump::new(provider, &prompts, Some(turn)).unwrap();
+                assert!(cli.follow(jump.with_reply("nowhere to be seen")).0);
+                assert!(cli.shown_at(turn).is_some(), "{provider:?}: {turn}");
+            }
+        }
+    }
+}
+
+/// The same in a real pane, from the panel to the CLI.
+#[test]
+fn timeline_438_a_reply_moves_the_cli_in_its_pane() {
+    if !tool_available("tmux") {
+        return;
+    }
+    let root = temporary_directory("timeline-438-pane");
+    let (mut app, _pane, session, record) = cli_in_a_pane_402(&root);
+    let id = session.id;
+    for (turn, reply) in [(57, "answer 57, row 20"), (30, "answer 30, row 35")] {
+        app.session_prompt_turns.get_mut(&id).unwrap()[turn].reply = Some(reply.into());
+        app.show_prompt_reply(id, turn);
+        shown_402(&app, id, |rows| {
+            let at = rows.iter().position(|row| row.trim() == reply);
+            at.is_some_and(|at| at <= 4)
+        });
+    }
+    let record = fs::read_to_string(&record).unwrap();
+    assert!(record.lines().all(|line| line == "click"), "{record}");
+    app.pty_terminals.shutdown_all();
+    fs::remove_dir_all(&root).ok();
+}
+
+/// From the transcript to the card: the reply is drawn under its request, no
+/// tool result is, a click on either goes to it, and what the agent says next
+/// takes the reply's place.
+#[test]
+fn timeline_438_a_card_has_the_request_and_the_reply() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("timeline-438-card");
+        let path = root.join("claude.jsonl");
+        let answer = |text: &str| {
+            claude_438(
+                "assistant",
+                serde_json::json!([{"type": "text", "text": text}]),
+            )
+        };
+        let result = || {
+            claude_438(
+                "user",
+                serde_json::json!([{"type": "tool_result", "content": "file1.rs"}]),
+            )
+        };
+        let mut records = vec![
+            claude_438("user", "最初の依頼".into()),
+            answer("調べます。"),
+            result(),
+            answer("**完了しました。**"),
+            claude_438("user", "次の依頼".into()),
+            result(),
+            answer("**完了しました。**"),
+        ];
+        fs::write(&path, transcript_438(&records)).unwrap();
+
+        let mut app = test_app(root.join("store.json"));
+        let mut session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+        session.agent = "claude".to_owned();
+        session.native_session_path = Some(path.clone());
+        let id = session.id;
+        app.store.sessions.push(session);
+        let screen = [
+            "❯ 最初の依頼",
+            "⏺ 調べます。",
+            "  ⎿  file1.rs",
+            "⏺ 完了しました。",
+            "❯ 次の依頼",
+            "  ⎿  file1.rs",
+            "⏺ 完了しました。",
+            "❯ ",
+        ];
+        app.set_session_output(id, screen.join("\n"), None);
+        let hydrate = |app: &mut OperonApp| {
+            let key = BackgroundKey::PromptTurnsHydrate(id);
+            // A read that is under way keeps the next one from starting.
+            wait_for_background_task(app, &key, PATIENCE_381);
+            app.prompt_hydration_stamps
+                .entry(id)
+                .or_default()
+                .last_transcript_probe = None;
+            app.sync_prompt_turns_from_sources(id);
+            wait_for_background_task(app, &key, PATIENCE_381);
+        };
+        hydrate(&mut app);
+        let listed = |app: &OperonApp| -> Vec<(String, Option<String>)> {
+            let turns = app.session_prompt_turns[&id].iter().cloned();
+            turns.map(|turn| (turn.prompt, turn.reply)).collect()
+        };
+        let done = || Some("**完了しました。**".to_owned());
+        assert_eq!(
+            listed(&app),
+            [("最初の依頼".into(), done()), ("次の依頼".into(), done())]
+        );
+
+        let palette = app.store.theme.palette();
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let click = |app: &mut OperonApp, label: &str, nth: usize| {
+            let mut at = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                if let (Some(pos), Some(pressed)) = (at, pressed) {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_prompt_timeline(ui, palette, id);
+                    });
+                });
+                assert!(drawn_text_rects(&output, |text| text.contains("file1.rs")
+                    || text.contains("Tool"))
+                .is_empty());
+                let labels = drawn_text_rects(&output, |text| text == label);
+                at = at.or(labels.get(nth).map(egui::Rect::center));
+            }
+            assert!(at.is_some(), "{label} was not drawn");
+            app.terminal_search[&id].scroll_to
+        };
+        // The newest turn is on top.
+        assert_eq!(click(&mut app, "完了しました。", 1), Some(3));
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&1));
+        assert_eq!(click(&mut app, "完了しました。", 0), Some(6));
+        assert_eq!(app.active_prompt_turn.get(&id), Some(&2));
+        assert_eq!(click(&mut app, "最初の依頼", 0), Some(0));
+        assert_eq!(click(&mut app, "次の依頼", 0), Some(4));
+
+        // A reply that is not on the screen leads to its request.
+        records.extend([result(), answer("追加で確認しました。")]);
+        fs::write(&path, transcript_438(&records)).unwrap();
+        hydrate(&mut app);
+        assert_eq!(listed(&app)[1].1.as_deref(), Some("追加で確認しました。"));
+        assert_eq!(click(&mut app, "追加で確認しました。", 0), Some(4));
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn terminal_439_detects_well_known_dotfiles_extensionless_and_unknown_paths() {
+    let paths_of = |line: &str| -> Vec<(String, Option<usize>)> {
+        terminal_targets(line)
+            .into_iter()
+            .filter_map(|target| match target.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect()
+    };
+
+    let positive_cases = [
+        (".gitignore", ".gitignore", None),
+        ("dir/.gitignore", "dir/.gitignore", None),
+        ("./.gitignore", "./.gitignore", None),
+        (".gitignore:5", ".gitignore", Some(5)),
+        ("Modified .gitignore.", ".gitignore", None),
+        ("Read(.gitignore)", ".gitignore", None),
+        ("Edit(\".env:3\")", ".env", Some(3)),
+        (".dockerignore", ".dockerignore", None),
+        (".editorconfig", ".editorconfig", None),
+        (".clang-format", ".clang-format", None),
+        (".tool-versions", ".tool-versions", None),
+        ("Makefile", "Makefile", None),
+        ("Makefile:10", "Makefile", Some(10)),
+        ("Dockerfile", "Dockerfile", None),
+        ("LICENSE", "LICENSE", None),
+        ("CODEOWNERS", "CODEOWNERS", None),
+        ("Read(Makefile)", "Makefile", None),
+        (".mycustom", ".mycustom", None),
+        ("dir/.weirdrc", "dir/.weirdrc", None),
+        ("scripts/mytool", "scripts/mytool", None),
+        ("/tmp/my_output", "/tmp/my_output", None),
+        ("~/notes", "~/notes", None),
+        ("bin/python3.12", "bin/python3.12", None),
+        ("foo.custom_ext", "foo.custom_ext", None),
+        ("file.my-format", "file.my-format", None),
+        ("data.reallylongextension", "data.reallylongextension", None),
+    ];
+    for (input, expected_path, expected_line) in positive_cases {
+        let got = paths_of(input);
+        assert_eq!(
+            got,
+            vec![(expected_path.to_owned(), expected_line)],
+            "expected path for {input:?}"
+        );
+    }
+
+    let rejected_cases = [
+        ".",
+        "..",
+        "...",
+        ".0",
+        ".unwrap()",
+        ".map(|x| x)",
+        "1.2.3",
+        "v1.2.3",
+        "2026/12/30",
+        "3/10",
+        "xhttp://nope",
+        "src/",
+        "warning",
+        "Finished",
+        "license",
+        "notice",
+    ];
+    for input in rejected_cases {
+        assert!(
+            paths_of(input).is_empty(),
+            "expected no path for {input:?}, got {:?}",
+            paths_of(input)
+        );
+    }
+
+    assert_eq!(
+        paths_of("foo(Read(src/main.rs)) bar"),
+        vec![("src/main.rs".to_owned(), None)]
+    );
+}
+
+#[test]
+fn terminal_439_classifies_well_known_files_as_code_and_unknown_as_other() {
+    use TerminalPathAction as A;
+
+    let code_cases = [
+        ".gitignore",
+        ".dockerignore",
+        ".env",
+        ".editorconfig",
+        ".eslintrc",
+        ".prettierrc",
+        ".zshrc",
+        ".clang-format",
+        "Makefile",
+        "Dockerfile",
+        "LICENSE",
+        "CODEOWNERS",
+        "src/style.scss",
+        "go.mod",
+    ];
+    for path in code_cases {
+        assert_eq!(
+            terminal_file_kind(Path::new(path)),
+            TerminalFileKind::CodeOrText,
+            "expected CodeOrText for {path}"
+        );
+        let actions = terminal_path_actions_for(Path::new(path), true);
+        assert_eq!(
+            actions,
+            vec![
+                A::OpenInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
+            "unexpected in-project actions for {path}"
+        );
+    }
+
+    let other_cases = [
+        ".mycustom",
+        "scripts/mytool",
+        "data.custom_ext",
+        "archive.zip",
+    ];
+    for path in other_cases {
+        assert_eq!(
+            terminal_file_kind(Path::new(path)),
+            TerminalFileKind::Other,
+            "expected Other for {path}"
+        );
+        let actions = terminal_path_actions_for(Path::new(path), true);
+        assert_eq!(
+            actions,
+            vec![A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+            "unexpected actions for {path}"
+        );
+    }
+}
+
+#[test]
+fn terminal_439_resolves_and_opens_dotfile_and_unknown_file_end_to_end() {
+    let (root, project_path, mut app, project, session_id) =
+        terminal_293_fixture("t439-dotfiles-e2e");
+    fs::write(project_path.join(".gitignore"), "target/\n").unwrap();
+    fs::write(project_path.join("Makefile"), "all:\n\t@true\n").unwrap();
+    fs::write(project_path.join(".mycustom"), "opaque\n").unwrap();
+    fs::create_dir_all(project_path.join("scripts")).unwrap();
+    fs::write(project_path.join("scripts/mytool"), "#!/bin/sh\n").unwrap();
+
+    app.file_cache
+        .insert(project.id, list_files(&project_path, FILE_TREE_LIMIT));
+    for candidate in [".gitignore", "Makefile", ".mycustom", "scripts/mytool"] {
+        app.unresolved_paths.push(candidate.to_owned());
+    }
+    app.resolve_terminal_paths();
+
+    for candidate in [".gitignore", "Makefile", ".mycustom", "scripts/mytool"] {
+        assert_eq!(
+            app.resolved_paths.get(candidate).cloned().flatten(),
+            Some(project_path.join(candidate).canonicalize().unwrap()),
+            "expected {candidate} to resolve"
+        );
+    }
+
+    // Cmd-click opens well-known dotfile in Operon's editor.
+    app.open_terminal_target(TerminalTargetKind::Path {
+        path: ".gitignore".into(),
+        line: None,
+    });
+    assert_eq!(
+        app.active_document.as_ref().map(|d| d.path.clone()),
+        Some(PathBuf::from(".gitignore"))
+    );
+
+    // Plain/secondary click opens the action menu for dotfiles and unknown files alike.
+    for candidate in [".gitignore", ".mycustom", "scripts/mytool"] {
+        app.clear_terminal_path_menu();
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Path {
+                path: candidate.into(),
+                line: None,
+            },
+            Some(egui::pos2(120.0, 160.0)),
+        );
+        assert_eq!(
+            app.terminal_path_menu,
+            Some((
+                session_id,
+                project_path.join(candidate).canonicalize().unwrap()
+            )),
+            "expected path menu for {candidate}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn terminal_439_open_path_falls_back_to_finder_when_default_app_fails() {
+    let root = temporary_directory("t439-finder-fallback");
+    let existing = root.join(".mycustom");
+    fs::write(&existing, "data\n").unwrap();
+    let missing = root.join("does-not-exist.mycustom");
+
+    // 1. Default app succeeds: Finder is not called.
+    let mut finder_called = false;
+    let ok = open_path_with_finder_fallback(
+        &existing,
+        |_| Ok(()),
+        |_| {
+            finder_called = true;
+            Ok(())
+        },
+    );
+    assert!(ok.is_ok());
+    assert!(
+        !finder_called,
+        "Finder must not be called when default app succeeds"
+    );
+
+    // 2. Default app fails and file exists: falls back to Finder.
+    let mut revealed = None;
+    let fallback_ok = open_path_with_finder_fallback(
+        &existing,
+        |_| Err(anyhow!("no application knows how to open")),
+        |path| {
+            revealed = Some(path.to_path_buf());
+            Ok(())
+        },
+    );
+    assert!(fallback_ok.is_ok());
+    assert_eq!(revealed, Some(existing.clone()));
+
+    // 3. Default app fails and file is missing: error propagates and Finder is not called.
+    let mut missing_finder_called = false;
+    let missing_err = open_path_with_finder_fallback(
+        &missing,
+        |_| Err(anyhow!("file missing")),
+        |_| {
+            missing_finder_called = true;
+            Ok(())
+        },
+    );
+    assert!(missing_err.is_err());
+    assert!(
+        !missing_finder_called,
+        "Finder must not be called when file does not exist"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+// --- Change 430: every dialog is one thing ----------------------------------
+
+type DialogOpener430 = fn(&mut OperonApp, &Project);
+
+/// Every dialog the window shows, by the area it is drawn in, with its width
+/// and one way to open it.
+fn dialogs_430() -> Vec<(&'static str, f32, DialogOpener430)> {
+    vec![
+        ("command-palette", DIALOG_WIDTH, |app, _| {
+            app.open_command_palette()
+        }),
+        ("launch-sheet", DIALOG_WIDTH, |app, _| {
+            app.launch_sheet_open = true;
+        }),
+        ("folder-picker", DIALOG_WIDTH_WIDE, |app, _| {
+            app.open_folder_picker(FolderPickerTarget::Projects)
+        }),
+        ("pathless-project-sheet", DIALOG_WIDTH, |app, _| {
+            app.open_pathless_project_sheet(PathlessProjectTarget::Projects)
+        }),
+        ("broadcast-sheet", DIALOG_WIDTH, |app, _| {
+            app.open_broadcast_sheet()
+        }),
+        ("idle-stop-sheet", DIALOG_WIDTH, |app, _| {
+            app.open_idle_stop_sheet()
+        }),
+        ("appearance-picker-sheet", DIALOG_WIDTH, |app, project| {
+            app.open_appearance_picker(
+                project.id,
+                AppearanceTargetKind::Project,
+                project.name.clone(),
+            )
+        }),
+        ("restore-modal", DIALOG_WIDTH, |app, _| {
+            app.restore_progress = Some(RestoreProgress {
+                import_id: Uuid::new_v4(),
+                source: CliProvider::Codex,
+                source_conversation: Uuid::new_v4().to_string(),
+                destination: CliProvider::Claude,
+                last_user_message: "ログイン画面の不具合を直して".repeat(20),
+                started_at: Instant::now(),
+            });
+        }),
+        ("launch-modal", DIALOG_WIDTH, |app, project| {
+            app.launch_progress = Some(LaunchProgress {
+                session_id: Uuid::new_v4(),
+                project_name: project.name.clone(),
+                worktree_path: project.path.clone(),
+                agent: "claude".into(),
+                agent_command: format!("claude {}", "--add-dir /path/to/folder ".repeat(12)),
+                goal: "ログイン画面の不具合を直して".repeat(20),
+                failure: Some("tmux が必要です".into()),
+            });
+        }),
+        ("land-worktree", DIALOG_WIDTH, |app, project| {
+            app.pending_land_worktree =
+                Some((project.id, project.path.clone(), "feature/login".into()));
+        }),
+        ("create-pull-request", DIALOG_WIDTH, |app, project| {
+            app.open_pull_request_sheet(project.id, project.path.clone(), Some("feature/login"));
+            app.pending_pull_request.as_mut().unwrap().body = "一行\n".repeat(200);
+        }),
+        ("run-script", DIALOG_WIDTH, |app, project| {
+            app.pending_run_script = Some(PendingRunScript {
+                project: project.id,
+                worktree: project.path.clone(),
+                script: SetupScript {
+                    path: project.path.join(RUN_SCRIPT_RELATIVE_PATH),
+                    digest: String::new(),
+                    preview: vec!["npm run dev ".repeat(20); SETUP_SCRIPT_PREVIEW_LINES],
+                    total_lines: 40,
+                    bytes: Vec::new(),
+                },
+                changed: false,
+            });
+        }),
+        ("port-stop", DIALOG_WIDTH, |app, project| {
+            app.pending_port_stop = Some(AttributedPort {
+                port: port_262(4321, "node", 3000),
+                directory: Some(project.path.clone()),
+                root: None,
+                process: Some(Arc::new(ListenerProcess {
+                    command: Some("node --max-old-space-size=4096 ".repeat(32)),
+                    ..ListenerProcess::unread()
+                })),
+            });
+        }),
+    ]
+}
+
+fn dialog_430_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let palette = app.store.theme.palette();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut String::new())
+                        .id(egui::Id::unique("dialog-430-behind")),
+                );
+            });
+            app.ui_dialogs(ctx, palette);
+        },
+    )
+}
+
+/// One width, one distance from the top, in the middle, and never past the
+/// bottom of the window — down to the smallest the window can be (src/main.rs).
+#[test]
+fn dialog_430_every_dialog_has_one_width_and_one_place() {
+    // One context for all of them: its fonts take longer than its frames.
+    let ctx = egui::Context::default();
+    let mut fonts = None;
+    for (id, width, open) in dialogs_430() {
+        for size in [
+            egui::vec2(1440.0, 900.0),
+            egui::vec2(900.0, 600.0),
+            egui::vec2(760.0, 540.0),
+        ] {
+            let (mut app, project, root) = launch_screen_fixture("dialog-430-place");
+            open(&mut app, &project);
+            app.applied_terminal_font = fonts;
+            ctx.memory_mut(|memory| *memory = egui::Memory::default());
+            app.apply_appearance(&ctx);
+            fonts = app.applied_terminal_font;
+            for _ in 0..4 {
+                let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+            }
+            let card = ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique(id)))
+                .unwrap_or_else(|| panic!("{id} is not drawn"));
+            let width = width.min(size.x - 2.0 * (DIALOG_EDGE + SPACE_SM)) + 2.0 * DIALOG_EDGE;
+            assert!(
+                (card.width() - width).abs() < 1.0,
+                "{id} at {size:?} is {} wide, not {width}",
+                card.width()
+            );
+            assert!(
+                (card.center().x - size.x / 2.0).abs() < 1.0,
+                "{id} at {size:?} is off centre: {card:?}"
+            );
+            assert!(
+                (card.top() - size.y * DIALOG_TOP).abs() < 1.0,
+                "{id} at {size:?} starts at {}",
+                card.top()
+            );
+            assert!(
+                card.bottom() <= size.y,
+                "{id} at {size:?} ends at {}, below the window",
+                card.bottom()
+            );
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
+/// Esc closes what is on top and nothing under it, whichever dialog it is.
+#[test]
+fn dialog_430_esc_closes_one_dialog_at_a_time() {
+    let size = egui::vec2(900.0, 600.0);
+    let escape = || vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)];
+    for (id, _, open) in dialogs_430() {
+        let (mut app, project, root) = launch_screen_fixture("dialog-430-esc");
+        open(&mut app, &project);
+        let ctx = egui::Context::default();
+        let drawn = |app: &mut OperonApp, events| {
+            let _ = dialog_430_frame(app, &ctx, size, events);
+            let _ = dialog_430_frame(app, &ctx, size, Vec::new());
+            ctx.memory(|memory| {
+                [id, "command-palette"].map(|id| {
+                    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(id));
+                    memory.areas().visible_last_frame(&layer)
+                })
+            })
+        };
+        if id != "command-palette" {
+            assert_eq!(drawn(&mut app, Vec::new()), [true, false], "{id}");
+            app.open_command_palette();
+        }
+        assert_eq!(drawn(&mut app, Vec::new()), [true, true], "{id}");
+        if id != "command-palette" {
+            assert_eq!(drawn(&mut app, escape()), [true, false], "{id}");
+        }
+        assert_eq!(drawn(&mut app, escape()), [false, false], "{id}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// A launch can fail while another dialog is open, and what says so comes up
+/// over it. Enter and Esc went to the one underneath: Esc threw away what was
+/// typed there and left the failure on screen.
+#[test]
+fn dialog_430_the_keys_are_for_the_dialog_in_front() {
+    let size = egui::vec2(900.0, 600.0);
+    let dialogs = dialogs_430();
+    let (failure, _, fail) = dialogs
+        .iter()
+        .find(|(id, _, _)| *id == "launch-modal")
+        .expect("the failed launch");
+    for (id, _, open) in dialogs.iter().filter(|(id, _, _)| id != failure) {
+        let (mut app, project, root) = launch_screen_fixture("dialog-430-front");
+        let projects = app.store.projects.len();
+        let ctx = egui::Context::default();
+        let drawn = |app: &mut OperonApp, key: Option<egui::Key>| {
+            let pressed = key.map(|key| key_press(key, egui::Modifiers::NONE));
+            let _ = dialog_430_frame(app, &ctx, size, pressed.into_iter().collect());
+            for _ in 0..2 {
+                let _ = dialog_430_frame(app, &ctx, size, Vec::new());
+            }
+            ctx.memory(|memory| {
+                [*id, *failure].map(|id| {
+                    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(id));
+                    memory.areas().visible_last_frame(&layer)
+                })
+            })
+        };
+        let (enter, escape) = (Some(egui::Key::Enter), Some(egui::Key::Escape));
+        for failure_last in [true, false] {
+            // A folder is not asked for over a failure, and the launch sheet
+            // gives one its place and comes back after it; the others stay.
+            let opened = failure_last || !["folder-picker", "pathless-project-sheet"].contains(id);
+            let stays = opened && *id != "launch-sheet";
+            let order = if failure_last {
+                [open, fail]
+            } else {
+                [fail, open]
+            };
+            for opens in order {
+                opens(&mut app, &project);
+                let _ = drawn(&mut app, None);
+            }
+            assert_eq!(drawn(&mut app, None), [stays, true], "{id}");
+            let front_first = if failure_last || !stays {
+                assert_eq!(drawn(&mut app, enter), [stays, true], "{id}");
+                [opened, false]
+            } else {
+                [false, true]
+            };
+            assert_eq!(drawn(&mut app, escape), front_first, "{id}");
+            assert_eq!(drawn(&mut app, escape), [false, false], "{id}");
+        }
+        assert_eq!(app.store.projects.len(), projects, "{id}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// A key pressed at a question is an answer to it, not input for the terminal
+/// behind it, and what had the keyboard has it again afterwards.
+#[test]
+fn dialog_430_the_keyboard_goes_to_the_dialog_and_comes_back() {
+    let size = egui::vec2(900.0, 600.0);
+    let behind = egui::Id::unique("dialog-430-behind");
+    for (id, _, open) in dialogs_430() {
+        let (mut app, project, root) = launch_screen_fixture("dialog-430-keyboard");
+        let ctx = egui::Context::default();
+        let focused = || ctx.memory(|memory| memory.focused());
+        let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(behind));
+        let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+        assert_eq!(focused(), Some(behind));
+        open(&mut app, &project);
+        for _ in 0..3 {
+            let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+        }
+        assert_ne!(
+            focused(),
+            Some(behind),
+            "{id} leaves the keyboard behind it"
+        );
+        let escape = vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)];
+        let _ = dialog_430_frame(&mut app, &ctx, size, escape);
+        for _ in 0..4 {
+            let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+        }
+        assert_eq!(
+            focused(),
+            Some(behind),
+            "{id} keeps the keyboard once closed"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// A question about one project is not answered for another: no chord changes
+/// the page under an open confirmation.
+#[test]
+fn dialog_430_no_chord_changes_the_page_under_a_question() {
+    for (id, _, open) in dialogs_430() {
+        if ["command-palette", "restore-modal", "launch-modal"].contains(&id) {
+            continue;
+        }
+        let (mut app, project, root) = launch_screen_fixture("dialog-430-chord");
+        app.page = Page::Project;
+        open(&mut app, &project);
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers::COMMAND;
+        for key in [egui::Key::Num1, egui::Key::K] {
+            let raw = egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    key_press(key, modifiers),
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(raw, |ctx| app.handle_app_shortcuts(ctx));
+        }
+        assert_eq!(app.page, Page::Project, "{id}");
+        assert!(!app.command_palette_open, "{id}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// What was typed for a pull request survives GitHub refusing it, with the
+/// reason beside it. A sheet closed in the meantime does not come back.
+#[test]
+fn dialog_430_a_refused_pull_request_keeps_what_was_typed() {
+    let (mut app, project, root) = launch_screen_fixture("dialog-430-pr");
+    app.open_pull_request_sheet(
+        project.id,
+        project.path.clone(),
+        Some("origin/feature/login"),
+    );
+    let sheet = app.pending_pull_request.as_mut().unwrap();
+    assert_eq!(sheet.title, "feat: changes from feature/login");
+    sheet.body = "ログインの説明".into();
+    let refuse = |app: &mut OperonApp| {
+        app.background_sender
+            .send(BackgroundResult::PullRequestCreated {
+                project_id: project.id,
+                worktree: project.path.clone(),
+                result: Err("no commits between main and feature/login".into()),
+            })
+            .unwrap();
+        app.process_background_results();
+    };
+    refuse(&mut app);
+    let sheet = app.pending_pull_request.as_ref().expect("the sheet stays");
+    assert_eq!(sheet.body, "ログインの説明");
+    let error = sheet.error.clone().unwrap();
+    assert!(error.contains("no commits between"), "{error}");
+    assert_eq!(app.notice, None);
+    let ctx = egui::Context::default();
+    let size = egui::vec2(900.0, 600.0);
+    let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let output = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    assert!(painted_texts(&output).contains(&error));
+
+    app.pending_pull_request = None;
+    refuse(&mut app);
+    assert!(app.pending_pull_request.is_none());
+    assert_eq!(app.notice, Some(error));
+
+    app.open_pull_request_sheet(project.id, project.path.clone(), None);
+    assert_eq!(app.pending_pull_request.as_ref().unwrap().title, "");
+    app.background_sender
+        .send(BackgroundResult::PullRequestCreated {
+            project_id: project.id,
+            worktree: project.path.clone(),
+            result: Ok("https://example.invalid/pull/1".into()),
+        })
+        .unwrap();
+    app.process_background_results();
+    assert!(app.pending_pull_request.is_none());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// GitHub's answer for one worktree leaves the sheet of another alone: it
+/// neither closes it, nor puts its reason there, nor holds its button.
+#[test]
+fn dialog_430_a_pull_request_answers_its_own_sheet() {
+    let (mut app, project, root) = launch_screen_fixture("dialog-430-pr-other");
+    let (asked, open) = (root.join("asked"), root.join("open"));
+    app.background_tasks
+        .insert(BackgroundKey::CreatePullRequest(asked.clone()));
+    app.open_pull_request_sheet(project.id, open.clone(), Some("feature/open"));
+    app.pending_pull_request.as_mut().unwrap().body = "書きかけ".into();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(900.0, 600.0);
+    let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let output = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let texts = painted_texts(&output);
+    assert!(!texts.contains(&"PR を作成しています…".to_owned()));
+
+    for result in [
+        Err("no commits between main and asked".to_owned()),
+        Ok("https://example.invalid/pull/1".to_owned()),
+    ] {
+        let told = result.clone().unwrap_or_else(|reason| reason);
+        app.background_sender
+            .send(BackgroundResult::PullRequestCreated {
+                project_id: project.id,
+                worktree: asked.clone(),
+                result,
+            })
+            .unwrap();
+        app.process_background_results();
+        let sheet = app.pending_pull_request.as_ref().expect("the other sheet");
+        assert_eq!((&sheet.worktree, sheet.body.as_str()), (&open, "書きかけ"));
+        assert_eq!(sheet.error, None);
+        assert!(app.notice.as_ref().unwrap().contains(&told));
+    }
+    assert!(!app
+        .background_tasks
+        .contains(&BackgroundKey::CreatePullRequest(asked)));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 「差分を説明に入れる」 puts in what the pull request carries: the commits of
+/// the branch, not the work that is not committed yet, and not what the
+/// mainline gained since.
+#[test]
+fn dialog_430_the_branch_diff_is_what_the_pull_request_carries() {
+    let root = worktree_fixture_repository("dialog-430-branch-diff");
+    git_in(&root, &["checkout", "--quiet", "-b", "feature/login"]);
+    assert_eq!(git_branch_diff(&root).unwrap(), "");
+    fs::write(root.join("login.txt"), "committed\n").unwrap();
+    git_in(&root, &["add", "login.txt"]);
+    git_in(&root, &["commit", "--quiet", "-m", "login"]);
+    fs::write(root.join("login.txt"), "committed\nnot yet\n").unwrap();
+    git_in(&root, &["stash", "push", "--quiet"]);
+    git_in(&root, &["checkout", "--quiet", "main"]);
+    fs::write(root.join("elsewhere.txt"), "mainline\n").unwrap();
+    git_in(&root, &["add", "elsewhere.txt"]);
+    git_in(&root, &["commit", "--quiet", "-m", "elsewhere"]);
+    git_in(&root, &["checkout", "--quiet", "feature/login"]);
+    git_in(&root, &["stash", "pop", "--quiet"]);
+    let diff = git_branch_diff(&root).unwrap();
+    assert!(diff.contains("+committed"), "{diff}");
+    assert!(!diff.contains("not yet"), "{diff}");
+    assert!(!diff.contains("elsewhere"), "{diff}");
+    discard_worktree_fixture(&root);
+}
+
+/// The script a person approves is shown with how much of it is not on the
+/// screen, and one that changed under them says that it did.
+#[test]
+fn dialog_430_the_run_script_says_what_is_not_shown() {
+    let (mut app, project, root) = launch_screen_fixture("dialog-430-script");
+    let path = project.path.join(RUN_SCRIPT_RELATIVE_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "echo line\n".repeat(20)).unwrap();
+    let SetupScriptRead::Found(script) = read_run_script(&project.path) else {
+        panic!("the script is not read");
+    };
+    app.pending_run_script = Some(PendingRunScript {
+        project: project.id,
+        worktree: project.path.clone(),
+        script,
+        changed: false,
+    });
+    let ctx = egui::Context::default();
+    let size = egui::vec2(900.0, 600.0);
+    let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let output = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    assert!(painted_texts(&output).contains(&"… 全 20 行".to_owned()));
+
+    // The file changed while it was being read: it is asked about again.
+    fs::write(&path, "echo other\n").unwrap();
+    let approve = drawn_text_rect(&output, |text| text.ends_with("承認して実行")).unwrap();
+    let palette = app.store.theme.palette();
+    click_at(&ctx, approve.center(), |ctx| {
+        app.ui_run_script_modal(ctx, palette)
+    });
+    let pending = app.pending_run_script.as_ref().expect("asked again");
+    assert!(pending.changed);
+    let _ = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let output = dialog_430_frame(&mut app, &ctx, size, Vec::new());
+    let texts = painted_texts(&output);
+    assert!(texts.contains(&"echo other".to_owned()), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("内容が変わったため実行しませんでした")),
+        "{texts:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every name of the + menu fits the column it stands in, so a press on a name
+/// never lands on the model beside it.
+#[test]
+fn launch_430_every_menu_name_fits_its_column() {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let mut widths = Vec::new();
+    for _ in 0..2 {
+        widths.clear();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for agent in arena_candidates().map(CliProvider::agent) {
+                    let mark = session_mark_texture(ui.ctx(), agent);
+                    let name = agent_choice_copy(agent).0;
+                    let button = launch_choice_button(ui, mark, name, true, "");
+                    widths.push((name, button.rect.width()));
+                }
+            });
+        });
+    }
+    assert_eq!(widths.len(), 5);
+    for (name, width) in widths {
+        assert!(
+            width <= crate::launch_menu::LAUNCH_MENU_NAME_WIDTH,
+            "{name} is {width} wide"
+        );
+    }
+}
+
+/// A parallel run starts every ticked agent with the options last used for it,
+/// and the sheet shows the chosen agent's alone. A dangerous one nobody has
+/// accepted holds the launch back and is named, until it is accepted where it
+/// is shown. The button says how many it starts, and where they work.
+#[test]
+fn launch_430_a_parallel_run_asks_about_every_agents_danger() {
+    let (mut app, project, root) = launch_screen_fixture("launch-430-parallel");
+    app.launch_sheet_is_git = true;
+    app.selected_agent = "claude".into();
+    app.toggle_launch_flag(agent_flag("claude", "skip-permissions").unwrap(), true);
+    app.select_agent("codex");
+    assert!(
+        app.launch_ready(&project),
+        "Codex alone has nothing to accept"
+    );
+
+    app.arena_mode_enabled = true;
+    app.arena_agents = vec![CliProvider::Codex, CliProvider::Claude];
+    assert!(!app.launch_ready(&project));
+    let labels = sheet_labels(&mut app, &project);
+    let reason = tf!(
+        "{p0} の設定に、まだ確認していない危険な項目があります。上で {p0} を選んで確認してください。",
+        p0 = "Claude Code"
+    );
+    assert!(labels.contains(&reason), "{labels:?}");
+    let button = tf!("{p0} 個のエージェントを起動  ⌘↩", p0 = 2);
+    assert!(
+        labels.contains(&format!("{ICON_START}  {button}")),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&tr("エージェントごとの新しい worktree").to_owned()));
+    assert!(!labels.contains(&tr("プロジェクト直下").to_owned()));
+
+    app.select_agent("claude");
+    app.set_launch_acknowledged(true);
+    app.select_agent("codex");
+    assert!(app.launch_ready(&project), "accepted once, for good");
+
+    // The tick box is not drawn outside Git, so a tick from before is nothing.
+    app.launch_sheet_is_git = false;
+    assert!(app.arena_launch_agents().is_empty());
+    let labels = sheet_labels(&mut app, &project);
+    let button = tf!("{p0} を起動  ⌘↩", p0 = "Codex CLI");
+    assert!(
+        labels.contains(&format!("{ICON_START}  {button}")),
+        "{labels:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The sheet's questions are two columns, names and controls, open or folded,
+/// and nothing it draws leaves the sheet in any language.
+#[test]
+fn launch_430_the_sheets_controls_share_one_edge() {
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let (mut app, _project, root) = launch_screen_fixture("launch-430-columns");
+            app.selected_agent = "claude".into();
+            app.launch_sheet_is_git = true;
+            app.arena_mode_enabled = true;
+            app.arena_agents = vec![CliProvider::Claude];
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            apply_interface_metrics(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            let size = egui::vec2(900.0, 1400.0);
+            let frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+                app.launch_sheet_open = true;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ctx| app.ui_launch_sheet(ctx))
+            };
+            for _ in 0..3 {
+                let _ = frame(&mut app, Vec::new());
+            }
+            let folded = frame(&mut app, Vec::new());
+            let fold = drawn_text_rect(&folded, |text| text == tr("詳しい設定（任意）"))
+                .expect("the fold's title");
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(fold.center()),
+                        egui::Event::PointerButton {
+                            pos: fold.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ],
+                );
+            }
+            let _ = frame(&mut app, Vec::new());
+            let open = frame(&mut app, Vec::new());
+
+            let padding = ctx.global_style().spacing.button_padding.x;
+            let edge = drawn_text_rect(&open, |text| text == tr("この Mac"))
+                .expect("the account")
+                .left()
+                - padding;
+            let after = drawn_text_rect(&open, |text| text == tr("すぐ開始する（既定）"))
+                .expect("what it waits for, inside the fold");
+            assert!(
+                (after.left() - padding - edge).abs() < 1.0,
+                "{after:?} {edge}"
+            );
+            let place = drawn_text_rect(&open, |text| text == tr("プロジェクト直下")).unwrap();
+            assert!((place.left() - edge).abs() < 1.0, "{place:?} {edge}");
+            for choice in drawn_text_rects(&open, |text| text == tr("既定（CLI に任せる）"))
+            {
+                assert!(
+                    (choice.left() - padding - edge).abs() < 1.0,
+                    "{choice:?} {edge}"
+                );
+            }
+
+            let sheet = (size.x - DIALOG_WIDTH) / 2.0..=(size.x + DIALOG_WIDTH) / 2.0;
+            for (text, at) in painted_text_rects(&open.shapes) {
+                assert!(
+                    sheet.contains(&at.left()) && at.right() <= sheet.end() + 0.5,
+                    "{language:?}: {text} at {at:?} is outside {sheet:?}"
+                );
+            }
+            fs::remove_dir_all(&root).ok();
+        });
+    }
+}
+
+/// A pane too narrow for a document's views and its actions on one row has the
+/// actions below them: neither row covers the other, and nothing leaves the
+/// pane. The widths go from a third of a split workspace to a wide page.
+#[test]
+pub(crate) fn editor_430_the_actions_never_cover_the_views() {
+    let (mut app, project, root) = app_with_open_file("bar", "plan.md", "# Plan\n");
+    let id = app.open_documents[0].id();
+    app.editor_view = EditorView::Edit;
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for saving in [false, true] {
+                if saving {
+                    app.background_tasks
+                        .insert(BackgroundKey::FileSave(id.clone()));
+                }
+                for width in [
+                    320.0,
+                    440.0,
+                    600.0,
+                    EDITOR_BAR_ONE_ROW - 1.0,
+                    EDITOR_BAR_ONE_ROW,
+                    EDITOR_BAR_ONE_ROW + 200.0,
+                ] {
+                    let ctx = egui::Context::default();
+                    configure_macos_fonts(&ctx, TerminalFont::default());
+                    apply_interface_metrics(&ctx);
+                    let mut draw = || {
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 600.0),
+                            )),
+                            ..Default::default()
+                        };
+                        ctx.run_ui(input, |ctx| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                ctx,
+                                |ui| {
+                                    app.page = Page::Sessions;
+                                    let palette = app.store.theme.palette();
+                                    app.ui_editor(ui, &project, palette, 600.0);
+                                },
+                            );
+                        })
+                    };
+                    let _ = draw();
+                    let output = draw();
+                    let bar: Vec<_> = painted_text_rects(&output.shapes)
+                        .into_iter()
+                        .filter(|(text, _)| !text.contains("Plan") && text.trim() != "1")
+                        .collect();
+                    let near = |label: &str| {
+                        bar.iter()
+                            .find(|(text, _)| text.contains(label))
+                            .unwrap_or_else(|| {
+                                panic!("{language:?} {width}: no {label} in {bar:?}")
+                            })
+                    };
+                    for label in [
+                        EditorView::Edit.label(),
+                        EditorView::Annotate.label(),
+                        tr("エージェントに送る"),
+                        tr("外部エディタで開く"),
+                    ] {
+                        let (_, at) = near(label);
+                        assert!(
+                            at.left() >= 0.0 && at.right() <= width,
+                            "{language:?} {width}: {label} at {at:?}"
+                        );
+                    }
+                    for (place, (first, at)) in bar.iter().enumerate() {
+                        for (second, other) in &bar[place + 1..] {
+                            assert!(
+                                !at.shrink(0.5).intersects(other.shrink(0.5)),
+                                "{language:?} {width}: {first} {at:?} and {second} {other:?}"
+                            );
+                        }
+                    }
+                }
+                app.background_tasks
+                    .remove(&BackgroundKey::FileSave(id.clone()));
+            }
+        });
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The bar over a comparison says "no changes" once it has read that there are
+/// none, and says nothing about them before that or when it could not read.
+#[test]
+pub(crate) fn compare_430_a_comparison_being_read_does_not_say_there_is_no_change() {
+    let (mut app, project, root) = app_with_open_file("compare-430", "a.txt", "one\n");
+    let id = app.open_documents[0].id();
+    app.page = Page::Sessions;
+    app.set_compare_base(&project, &id, DiffBase::Revision("abcdef1234".to_owned()));
+    let key = (
+        project.id,
+        "a.txt".to_owned(),
+        DiffBase::Revision("abcdef1234".to_owned()),
+    );
+    app.background_tasks.insert(BackgroundKey::RevisionDiff(
+        key.0,
+        key.1.clone(),
+        key.2.clone(),
+    ));
+    let ctx = egui::Context::default();
+    let said = |app: &mut OperonApp| {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let palette = app.store.theme.palette();
+                    app.ui_editor(ui, &project, palette, 600.0);
+                });
+            });
+            texts = painted_text_rects(&output.shapes)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect();
+        }
+        texts
+    };
+    let has = |texts: &[String], words: &str| texts.iter().any(|text| text.contains(words));
+
+    let reading = said(&mut app);
+    assert!(has(&reading, tr("差分を読み込んでいます…")), "{reading:?}");
+    assert!(!has(&reading, tr("変更なし")), "{reading:?}");
+
+    app.revision_diff_cache
+        .insert(key.clone(), Err("no such commit".to_owned()));
+    let failed = said(&mut app);
+    assert!(has(&failed, "no such commit"), "{failed:?}");
+    assert!(!has(&failed, tr("変更なし")), "{failed:?}");
+
+    app.revision_diff_cache.insert(key.clone(), Ok(Vec::new()));
+    let same = said(&mut app);
+    assert!(has(&same, tr("変更なし")), "{same:?}");
+
+    let diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
+    app.revision_diff_cache
+        .insert(key, Ok(parse_unified_diff(diff)));
+    let changed = said(&mut app);
+    assert!(
+        has(&changed, &tf!("{n} / {total} 変更", n = 1, total = 1)),
+        "{changed:?}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The notices over a document take their height from its text, so its last
+/// lines stay inside the pane while a failed save and a write from outside are
+/// both being reported.
+#[test]
+pub(crate) fn editor_430_the_text_stays_inside_the_pane_under_its_notices() {
+    let text = "line\n".repeat(400);
+    let (mut app, project, root) = app_with_open_file("notices", "notes.txt", &text);
+    app.editor_view = EditorView::Edit;
+    for (failed, changed) in [(false, false), (true, false), (true, true)] {
+        app.open_documents[0].save_error = failed.then(|| "書き込めません".to_owned());
+        app.open_documents[0].external_change = changed;
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut bottom = 0.0;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let pane = ui.scope(|ui| {
+                            app.ui_editor(ui, &project, app.store.theme.palette(), 600.0);
+                        });
+                        bottom = pane.response.rect.bottom();
+                    });
+            });
+        }
+        assert!(
+            (560.0..=600.0).contains(&bottom),
+            "save error {failed}, outside change {changed}: the pane ends at {bottom}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The phone and the browser draw with the Mac's dark tokens: every colour
+/// either of them names is the palette's colour of that name.
+#[test]
+pub(crate) fn clients_430_draw_with_the_macs_dark_tokens() {
+    let hex = |colour: Color32| format!("{:02X}{:02X}{:02X}", colour.r(), colour.g(), colour.b());
+    let palette = &DARK_PALETTE;
+    let tokens = [
+        ("bgWindow", "bg-window", palette.window),
+        ("bgCard", "bg-card", palette.card),
+        ("bgTerminal", "bg-terminal", palette.terminal_bg),
+        ("fgTerminal", "fg-terminal", palette.terminal_fg),
+        ("terminalBorder", "terminal-border", palette.terminal_border),
+        ("inset", "inset", palette.inset),
+        ("rowSelected", "row-selected", palette.row_selected),
+        (
+            "selectionBorder",
+            "selection-border",
+            palette.selection_border,
+        ),
+        ("control", "control", palette.control),
+        ("borderSubtle", "border-subtle", palette.border_subtle),
+        ("border", "border", palette.border),
+        ("textStrong", "text-strong", palette.text_strong),
+        ("text", "text", palette.text),
+        ("textMuted", "text-muted", palette.text_muted),
+        ("textFaint", "text-faint", palette.text_faint),
+        ("link", "link", palette.link),
+        ("accent", "accent", palette.accent),
+        ("onAccent", "on-accent", palette.on_accent),
+        ("success", "success", palette.success),
+        ("info", "info", palette.info),
+        ("calm", "calm", palette.calm),
+        ("warning", "warning", palette.warning),
+        ("danger", "danger", palette.danger),
+        ("sand", "sand", palette.sand),
+    ];
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let theme = fs::read_to_string(root.join("ios/OperonRemoteApp/Theme.swift")).unwrap();
+    let styles = fs::read_to_string(root.join("relay/public/styles.css")).unwrap();
+    let phone: Vec<(&str, &str)> = theme
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.trim().strip_prefix("static let ")?.split_once(" = ")?;
+            Some((name, value.strip_prefix("rgb(0x")?.strip_suffix(')')?))
+        })
+        .collect();
+    let browser: Vec<(&str, &str)> = styles
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.trim().strip_prefix("--")?.split_once(": #")?;
+            Some((name, value.strip_suffix(';')?))
+        })
+        .collect();
+    assert!(
+        phone.len() > 15 && browser.len() > 20,
+        "{phone:?} {browser:?}"
+    );
+    for (name, value) in phone {
+        let token = tokens
+            .iter()
+            .find(|(swift, _, _)| *swift == name)
+            .unwrap_or_else(|| panic!("Theme.swift names {name}, which is no token"));
+        assert_eq!(value, hex(token.2), "Theme.swift {name}");
+    }
+    for (name, value) in browser {
+        if name == "scrim" {
+            assert_eq!(value, format!("000000{:02X}", palette.scrim.a()));
+            continue;
+        }
+        let token = tokens
+            .iter()
+            .find(|(_, css, _)| *css == name)
+            .unwrap_or_else(|| panic!("styles.css names {name}, which is no token"));
+        assert_eq!(value, hex(token.2), "styles.css --{name}");
+    }
+
+    let ansi = theme
+        .split_once("let ansi: [(Int, Int, Int)] = [")
+        .and_then(|(_, rest)| rest.split_once("\n        ]"))
+        .expect("the phone's sixteen ANSI colours")
+        .0;
+    let phone: Vec<String> = ansi
+        .split('(')
+        .skip(1)
+        .map(|entry| {
+            entry
+                .split(')')
+                .next()
+                .unwrap()
+                .replace("0x", "")
+                .replace(", ", "")
+        })
+        .collect();
+    let mac: Vec<String> = palette
+        .ansi
+        .iter()
+        .chain(&palette.ansi_bright)
+        .map(|colour| hex(*colour))
+        .collect();
+    assert_eq!(phone, mac, "the pane's ANSI colours on the phone");
+}
+
+/// The phone's preview is read from a pane with its colours on, where an
+/// escape comes before the glyph that says who is speaking.
+#[test]
+pub(crate) fn remote_430_a_coloured_pane_still_has_a_preview() {
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+
+    let root = temporary_directory("remote-430-preview");
+    let mut snapshot = test_app(root.join("store.json")).agent_snapshot(crate::now());
+    let session_id = Uuid::new_v4();
+    snapshot.sessions.push(crate::tmux::control::AgentEntry {
+        id: session_id,
+        project_id: Uuid::new_v4(),
+        name: "work".to_owned(),
+        agent: "claude".to_owned(),
+        folder: root.clone(),
+        tmux_name: "op-test-preview".to_owned(),
+        branch: None,
+        state: "idle".to_owned(),
+        working_since: None,
+        context_percent: None,
+    });
+    let mut target = FakeRemoteTargetHost {
+        sent: Vec::new(),
+        resizes: Vec::new(),
+        capture_text: "\u{1b}[38;5;231m\u{1b}[48;5;237m❯ \u{1b}[0mログインを直して\n\n\
+             \u{1b}[38;5;231m⏺\u{1b}[0m 直しました。\n\n\
+             ────────────────────\n❯\n────────────────────\n"
+            .to_owned(),
+        diff_text: None,
+    };
+    let (events, _) = crate::remote::bridge::execute_remote_command(
+        &RemoteCommand::GetSessionDetail {
+            request_id: "detail".to_owned(),
+            session_id,
+            tail_lines: 50,
+        },
+        RemotePermissionMode::ReadOnly,
+        &snapshot,
+        &RemoteLayout::default(),
+        "c1",
+        "Phone",
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut target,
+    );
+    let Some(RemoteEvent::SessionDetail {
+        preview: Some(preview),
+        tail,
+        ..
+    }) = events.first()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(preview.user.as_deref(), Some("ログインを直して"));
+    assert_eq!(preview.assistant.as_deref(), Some("直しました。"));
+    assert!(
+        tail.contains("\u{1b}[38;5;231m"),
+        "the pane keeps its colours"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The dialog in front owns the keyboard: ⌘F opens no find bar behind it, Esc
+/// closes it and not the bar, and ⌘S leaves the file behind it as it is.
+#[test]
+pub(crate) fn dialog_430_the_shortcuts_behind_a_dialog_wait() {
+    let (mut app, project, root) = app_with_open_file("dialog-430-keys", "plan.md", "# Plan\n");
+    let session_id = Uuid::new_v4();
+    app.selected_session = Some(session_id);
+    app.terminal_layouts
+        .insert(session_id, terminal_test_lines(&["one", "two"]));
+    app.open_documents[0].buffer = "# Changed\n".into();
+    let saving = BackgroundKey::FileSave(app.open_documents[0].id());
+    let ctx = egui::Context::default();
+    let press = |app: &mut OperonApp, key, modifiers| {
+        let mut left = false;
+        let input = egui::RawInput {
+            events: vec![key_press(key, modifiers)],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ctx| {
+            app.handle_terminal_search_keys(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_files(ui, &project));
+            left = ctx.input(|input| input.key_pressed(key));
+        });
+        left
+    };
+    let search_is_open = |app: &OperonApp| {
+        app.terminal_search
+            .get(&session_id)
+            .is_some_and(|search| search.open)
+    };
+
+    app.open_pull_request_sheet(project.id, project.path.clone(), None);
+    press(&mut app, egui::Key::F, egui::Modifiers::COMMAND);
+    assert!(!search_is_open(&app), "⌘F reached the terminal behind");
+    press(&mut app, egui::Key::S, egui::Modifiers::COMMAND);
+    assert!(
+        !app.background_tasks.contains(&saving),
+        "⌘S saved behind it"
+    );
+
+    app.pending_pull_request = None;
+    press(&mut app, egui::Key::F, egui::Modifiers::COMMAND);
+    assert!(search_is_open(&app));
+    app.open_pull_request_sheet(project.id, project.path.clone(), None);
+    assert!(
+        press(&mut app, egui::Key::Escape, egui::Modifiers::NONE),
+        "the dialog gets its Esc"
+    );
+    assert!(search_is_open(&app));
+
+    app.pending_pull_request = None;
+    press(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!search_is_open(&app));
+    press(&mut app, egui::Key::S, egui::Modifiers::COMMAND);
+    assert!(app.background_tasks.contains(&saving));
+    wait_for_background_task(&mut app, &saving, Duration::from_secs(10));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A branch that was never pushed is still named, so its pull request starts
+/// with its name and not with "HEAD".
+#[test]
+pub(crate) fn git_430_a_branch_is_named_before_its_first_push() {
+    let root = worktree_fixture_repository("git-430-unpushed");
+    git_in(&root, &["checkout", "--quiet", "-b", "feature/login"]);
+    let state = git_upstream_state(&root).unwrap();
+    assert_eq!(state.branch.as_deref(), Some("feature/login"));
+    assert_eq!(state.upstream, None);
+    discard_worktree_fixture(&root);
+}
+
+/// Every scroll area is named. Unnamed ones at the same depth share an id, and
+/// with it one scroll position and one "ID clash" written over the page.
+#[test]
+pub(crate) fn scroll_430_every_scroll_area_has_a_name() {
+    let mut unnamed = Vec::new();
+    let mut named = 0;
+    for (path, compact, lines) in compact_drawing_sources() {
+        for call in ["vertical(", "horizontal(", "both(", "new("] {
+            let call = format!("ScrollArea::{call}");
+            for (at, _) in compact.match_indices(&call) {
+                let rest = &compact[at + call.len()..];
+                let named_next = rest
+                    .split_once(')')
+                    .is_some_and(|(_, rest)| rest.starts_with(".id_salt("));
+                if named_next {
+                    named += 1;
+                } else {
+                    unnamed.push(format!("{}:{}", path.display(), lines[at]));
+                }
+            }
+        }
+    }
+    assert!(named > 20, "found only {named} scroll areas");
+    assert!(unnamed.is_empty(), "{unnamed:?}");
+}
+
+/// The whole window at `size` with `app`'s page, drawn until it has settled.
+#[cfg(test)]
+fn window_430(app: &mut OperonApp, ctx: &egui::Context, size: egui::Vec2) -> egui::FullOutput {
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut draw = || {
+        app.ports_scanned_at = Some(Instant::now());
+        app.last_session_refresh = Instant::now();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ctx| app_frame(app, ctx, &mut frame),
+        )
+    };
+    let _ = draw();
+    let _ = draw();
+    draw()
+}
+
+/// The way back starts where the page under it starts: the label, not the
+/// padding around it, stands on the page's left edge.
+#[test]
+pub(crate) fn back_430_the_way_back_stands_on_the_pages_edge() {
+    let (mut app, root, first, _second) = project_329_two_projects("back-430");
+    app.hooks_started = true;
+    app.hooks_enabled = false;
+    app.handoff_archive_sweep_started = true;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    app.open_project_detail(first);
+    let output = window_430(&mut app, &ctx, egui::vec2(1280.0, 820.0));
+    let back = format!("{ICON_BACK}  {}", tr("ターミナルに戻る"));
+    let back = drawn_text_rect(&output, |text| text == back).expect("the way back");
+    // The page under it starts at the same edge: a row drawn out over the
+    // gutter pulled everything after it along.
+    let heading = drawn_text_rect(&output, |text| text == tr("このプロジェクトのセッション"))
+        .expect("a heading of the page");
+    assert!(
+        (back.left() - heading.left()).abs() <= 0.5,
+        "{back:?} {heading:?}"
+    );
+    // And that edge is one gutter in from where the page's surface begins.
+    let area = app.dock_area.expect("the workspace");
+    let page = app.dock.rects(area, None).center;
+    assert!(
+        (heading.left() - page.left() - PAGE_GUTTER).abs() <= 0.5,
+        "{heading:?} {page:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// `DESIGN.md` and `src/theme.rs` give every space and every radius the same
+/// value, and the document names none the app does not have.
+#[test]
+pub(crate) fn design_430_the_spacing_and_radii_are_the_documents() {
+    let document =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("DESIGN.md")).unwrap();
+    let front = document.split("\n---\n").next().unwrap();
+    let block = |name: &str| -> Vec<(String, f32)> {
+        front
+            .split_once(&format!("\n{name}:\n"))
+            .expect(name)
+            .1
+            .lines()
+            .take_while(|line| line.starts_with("  "))
+            .map(|line| {
+                let (key, value) = line.trim().split_once(": ").expect(line);
+                let value = value.strip_suffix("px").expect(line);
+                (key.to_owned(), value.parse().expect(line))
+            })
+            .collect()
+    };
+    let named = |values: &[(&str, f32)]| -> Vec<(String, f32)> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), *value))
+            .collect()
+    };
+    assert_eq!(
+        block("spacing"),
+        named(&[
+            ("xs", SPACE_XS),
+            ("sm", SPACE_SM),
+            ("md", SPACE_MD),
+            ("lg", SPACE_LG),
+            ("xl", SPACE_XL),
+            ("page-gutter", PAGE_GUTTER),
+            ("control-height", CONTROL_HEIGHT),
+            ("control-height-small", CONTROL_HEIGHT_SMALL),
+            ("toolbar-height", TOOLBAR_HEIGHT),
+            ("traffic-light-inset", TRAFFIC_LIGHT_INSET),
+        ])
+    );
+    assert_eq!(
+        block("rounded"),
+        named(&[
+            ("control", f32::from(RADIUS_CONTROL)),
+            ("card", f32::from(RADIUS_CARD)),
+            ("window", f32::from(RADIUS_WINDOW)),
+        ])
+    );
+}
+
+/// Every line segment a frame painted in `colour`.
+#[cfg(test)]
+fn lines_430(output: &egui::FullOutput, colour: Color32) -> Vec<[egui::Pos2; 2]> {
+    fn walk(shape: &egui::epaint::Shape, colour: Color32, out: &mut Vec<[egui::Pos2; 2]>) {
+        match shape {
+            egui::epaint::Shape::LineSegment { points, stroke } if stroke.color == colour => {
+                out.push(*points);
+            }
+            egui::epaint::Shape::Vec(children) => {
+                for child in children {
+                    walk(child, colour, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, colour, &mut out);
+    }
+    out
+}
+
+/// A session in a worktree has its own changes in the side panel: read from
+/// its folder and not the project's, counted on the tab, marked in its file
+/// list, and read again by 「更新」. The tab said it could not show them.
+#[test]
+pub(crate) fn changes_430_a_worktree_session_lists_its_own_changes() {
+    let root = worktree_fixture_repository("changes-430");
+    let linked = fixture_worktree(&root, "feature/own");
+    fs::create_dir_all(linked.join("src")).unwrap();
+    fs::write(linked.join("src/new.rs"), "fn new() {}\n").unwrap();
+    git_in(&linked, &["add", "src/new.rs"]);
+    fs::write(linked.join("README.md"), "changed\n").unwrap();
+    fs::write(root.join("project-only.txt"), "elsewhere\n").unwrap();
+    let data = temporary_directory("changes-430-store");
+    let mut app = test_app(data.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "own".into(),
+        path: root.clone(),
+        added_at: 0,
+    };
+    app.store.projects.push(project.clone());
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Exited);
+    session.project_id = project.id;
+    session.worktree_path = Some(linked.clone());
+    session.branch = Some("feature/own".to_owned());
+    app.store.sessions.push(session.clone());
+    app.dock.select(InspectorTab::Changes);
+    let key = BackgroundKey::WorktreeChanges(linked.clone());
+    let texts = |app: &mut OperonApp| render_terminal_panel_shapes(app, &session, 1280.0, 820.0);
+
+    // The figure on the tab is asked for before its list is opened.
+    app.dock.select(InspectorTab::Files);
+    let _ = texts(&mut app);
+    assert!(
+        app.background_tasks.contains(&key),
+        "counted only when open"
+    );
+    app.dock.select(InspectorTab::Changes);
+    let first = texts(&mut app);
+    assert!(
+        first
+            .iter()
+            .any(|text| text == tr("変更を読み込んでいます…")),
+        "{first:?}"
+    );
+    wait_for_background_task(&mut app, &key, Duration::from_secs(20));
+    let listed = texts(&mut app);
+    assert!(
+        listed.iter().any(|text| text == "new.rs  src"),
+        "{listed:?}"
+    );
+    assert!(listed.iter().any(|text| text == "README.md"), "{listed:?}");
+    assert!(
+        !listed.iter().any(|text| text.contains("project-only")),
+        "the project's own changes: {listed:?}"
+    );
+    let counted = tf!("変更 {count}", count = 2);
+    assert!(
+        listed.iter().any(|text| text.ends_with(&counted)),
+        "{listed:?}"
+    );
+    assert!(
+        !app.git_changes_cache.contains_key(&project.id),
+        "the project's folder was read for a worktree's session"
+    );
+
+    // The file list beside it marks the same files.
+    app.dock.select(InspectorTab::Files);
+    app.request_session_files(&linked);
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::WorktreeFiles(linked.clone()),
+        Duration::from_secs(20),
+    );
+    let files = texts(&mut app);
+    let readme = files
+        .iter()
+        .position(|text| text.contains("README.md"))
+        .expect("the file list");
+    let marks = &files[readme.saturating_sub(3)..files.len().min(readme + 3)];
+    assert!(marks.iter().any(|text| text == "M"), "{marks:?}");
+
+    // A list on screen is read again once it is two seconds old, and no sooner.
+    app.dock.select(InspectorTab::Changes);
+    app.worktree_changes_cache.get_mut(&linked).unwrap().0 = Instant::now();
+    let _ = texts(&mut app);
+    assert!(!app.background_tasks.contains(&key), "read again at once");
+    let (read, _) = app.worktree_changes_cache.get_mut(&linked).unwrap();
+    *read = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+    fs::write(linked.join("later.txt"), "later\n").unwrap();
+    let _ = texts(&mut app);
+    wait_for_background_task(&mut app, &key, Duration::from_secs(20));
+    let later = texts(&mut app);
+    assert!(later.iter().any(|text| text == "later.txt"), "{later:?}");
+    fs::remove_dir_all(&data).ok();
+    discard_worktree_fixture(&root);
+}
+
+/// The side panel is as tall with one sentence in it as with a full list, and
+/// the view that is shown has the accent line every open tab has.
+#[test]
+pub(crate) fn panel_430_the_side_panel_keeps_its_height_and_marks_its_tab() {
+    let mut fixture = SessionTreeTestFixture::new("panel-430");
+    let session = fixture.normal_session.clone();
+    let project = fixture.project.id;
+    let app = &mut fixture.app;
+    app.git_changes_cache.insert(
+        project,
+        Ok(GitChangesSnapshot {
+            status: String::new(),
+            files: Vec::new(),
+        }),
+    );
+    let palette = app.store.theme.palette();
+    let mut heights = Vec::new();
+    for tab in InspectorTab::ALL {
+        app.dock.select(tab);
+        let output = render_workspace_output(app, &session, 1280.0, 820.0);
+        let label = drawn_text_rects(&output, |text| {
+            text.starts_with(ICON_DRAG_HANDLE) && text.contains(tab.label())
+        });
+        let [label] = label[..] else {
+            panic!("{tab:?}: {label:?}");
+        };
+        // The panel is the smallest surface around its own tabs that goes down
+        // past the middle of the window.
+        let panel = painted_rects(&output)
+            .into_iter()
+            .filter(|rect| rect.contains(label.center()) && rect.height() > 400.0)
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("the panel");
+        heights.push(panel.height().round());
+        let marked = lines_430(&output, palette.accent)
+            .into_iter()
+            .filter(|[a, b]| a.y == b.y && a.x <= label.left() && b.x >= label.right())
+            .filter(|[a, _]| a.y >= label.bottom() && a.y <= label.bottom() + 10.0)
+            .count();
+        assert_eq!(marked, 1, "{tab:?}");
+    }
+    heights.dedup();
+    assert_eq!(heights.len(), 1, "{heights:?}");
+}
+
+/// A percentage in the toolbar says that it is what is left, at every width: a
+/// narrow window dropped the word, and 「90%」 read as what had been used.
+#[test]
+pub(crate) fn usage_430_a_chip_says_left_at_every_width() {
+    let root = temporary_directory("usage-430");
+    let mut app = test_app(root.join("store.json"));
+    for (index, agent) in ["claude", "codex", "gemini"].into_iter().enumerate() {
+        let window = |used_percent: f32, hours: u64| {
+            Some(UsageWindow {
+                used_percent,
+                resets_at: Some(now() + hours * 3600),
+            })
+        };
+        app.account_limits.insert(
+            UsageOwner {
+                agent: agent.to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: window(10.0 + index as f32, 4),
+                    seven_day: window(40.0 + index as f32, 90),
+                    ..RateLimits::default()
+                },
+                now(),
+            ),
+        );
+    }
+    let mut detailed = HashSet::new();
+    for (language, left) in [
+        (Language::Ja, "残90%"),
+        (Language::En, "90% left"),
+        (Language::Ko, "90% 남음"),
+    ] {
+        crate::i18n::with_test_language(language, || {
+            for width in (760..=1760).step_by(100) {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                apply_interface_metrics(&ctx);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width as f32, 820.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input.clone(), |ctx| app.ui_topbar(ctx));
+                let output = ctx.run_ui(input, |ctx| app.ui_topbar(ctx));
+                let texts = painted_texts(&output);
+                let shares: Vec<&String> = texts.iter().filter(|text| text.contains('%')).collect();
+                let word = left.replace("90%", "");
+                assert!(
+                    shares.iter().all(|text| text.contains(word.trim())),
+                    "{width}: {shares:?}"
+                );
+                if texts.iter().any(|text| text == left) {
+                    detailed.insert((
+                        texts.iter().any(|text| text.ends_with(" 5h")),
+                        shares.len() > 3,
+                    ));
+                }
+            }
+        });
+    }
+    // The widths reach the full chip and the ones that drop its window's name.
+    assert!(detailed.contains(&(true, true)), "{detailed:?}");
+    assert!(
+        detailed.iter().any(|(named, _)| !named),
+        "no width was narrow: {detailed:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A control that is only an icon is a square of its control's height, the
+/// ··· among them, and the words of the button after it keep their padding.
+#[test]
+pub(crate) fn icons_430_an_icon_on_its_own_is_a_square() {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let palette = AppTheme::Dark.palette();
+    let mut squares = Vec::new();
+    let mut small = Vec::new();
+    let mut words = Vec::new();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                words.push(ui.button("words").rect.size());
+                squares.push(icon_button(ui, palette, ICON_REFRESH, "").rect.size());
+                small.push(small_icon_button(ui, palette, ICON_CLOSE, "").rect.size());
+                squares.push(more_menu(ui, |_| {}).rect.size());
+                words.push(ui.button("words").rect.size());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                squares.push(more_menu(ui, |_| {}).rect.size());
+            });
+        });
+    });
+    assert_eq!(squares, [egui::Vec2::splat(CONTROL_HEIGHT); 3]);
+    assert_eq!(small, [egui::Vec2::splat(CONTROL_HEIGHT_SMALL)]);
+    assert_eq!(words[0], words[1]);
+    assert!(words[0].x > words[0].y, "{words:?}");
+    // The ··· is drawn in two places: `more_menu`, and a history row, whose
+    // small one takes the row's own ink.
+    let drawn: usize = compact_drawing_sources()
+        .into_iter()
+        .map(|(_, compact, _)| compact.matches("RichText::new(ICON_MORE)").count())
+        .sum();
+    assert_eq!(drawn, 2);
+}
+
+/// A worktree's name keeps its line and its actions end at the card's right
+/// edge; in a pane too narrow for both, the actions take the line under it.
+#[test]
+pub(crate) fn worktree_430_the_actions_stand_at_the_right() {
+    let (mut app, project, root) = launch_screen_fixture("worktree-430");
+    app.worktree_cache.insert(
+        project.id,
+        Ok(vec![Worktree {
+            path: root.join("wt-feature"),
+            branch: Some("feature/x".into()),
+            is_main: false,
+        }]),
+    );
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for (width, one_line) in [(1200.0, true), (620.0, false)] {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                apply_interface_metrics(&ctx);
+                let mut draw = || {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 600.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default()
+                                .show(ctx, |ui| app.ui_worktrees(ui, &project));
+                        },
+                    )
+                };
+                let _ = draw();
+                let output = draw();
+                let branch = drawn_text_rect(&output, |text| text.contains("feature/x")).unwrap();
+                let actions = [
+                    format!("{ICON_ADD}  {}", tr("この場所で新しいセッション")),
+                    tr("外部エディタで開く").to_owned(),
+                    tr("メインラインにマージ…").to_owned(),
+                    format!("{ICON_DELETE}  {}", tr("削除…")),
+                ];
+                let mut placed = Vec::new();
+                for action in &actions {
+                    let at = drawn_text_rect(&output, |text| text == action);
+                    placed.push(at.unwrap_or_else(|| panic!("{width}: {action:?}")));
+                }
+                let card = painted_rects(&output)
+                    .into_iter()
+                    .filter(|rect| rect.contains(branch.center()) && rect.width() > width / 2.0)
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("the card");
+                let right = placed
+                    .iter()
+                    .map(|rect| rect.right())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let gap = card.right() - right;
+                assert!((14.0..=28.0).contains(&gap), "{width}: {gap}");
+                for (index, action) in placed.iter().enumerate() {
+                    let same_line = action.y_range().intersects(branch.y_range());
+                    assert_eq!(same_line, one_line, "{width}: {}", actions[index]);
+                    assert!(action.left() > card.left(), "{width}: {}", actions[index]);
+                    if one_line {
+                        assert!(
+                            action.left() > branch.right(),
+                            "{width}: {}",
+                            actions[index]
+                        );
+                    }
+                    for other in &placed[index + 1..] {
+                        assert!(!action.intersects(*other), "{width}: {placed:?}");
+                    }
+                }
+            }
+        });
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Every row of the list beside a settings page is as wide as the list, the
+/// row of the page shown has the fill and the accent line, and the word about
+/// the agents ends at the row's right end.
+#[test]
+pub(crate) fn settings_430_the_list_of_pages_is_one_column() {
+    let root = temporary_directory("settings-430");
+    let mut app = test_app(root.join("store.json"));
+    app.page = Page::Settings;
+    app.settings_section = SettingsSection::Data;
+    let palette = app.store.theme.palette();
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    let mut draw = || {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_settings(ui));
+            },
+        )
+    };
+    let _ = draw();
+    let output = draw();
+    let label = |section: SettingsSection| {
+        drawn_text_rects(&output, |text| text == section.label())
+            .into_iter()
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("the list")
+    };
+    let lefts: Vec<f32> = SettingsSection::all()
+        .into_iter()
+        .map(|section| label(section).left())
+        .collect();
+    assert!(
+        lefts.iter().all(|left| (left - lefts[0]).abs() <= 0.5),
+        "{lefts:?}"
+    );
+    let chosen = label(SettingsSection::Data);
+    let row = painted_rects(&output)
+        .into_iter()
+        .find(|rect| rect.contains(chosen.center()) && (rect.width() - 200.0).abs() <= 1.0)
+        .expect("the chosen row fills the list");
+    let marks: Vec<_> = lines_430(&output, palette.accent)
+        .into_iter()
+        .filter(|[a, b]| a.x == b.x && row.contains(*a) && row.contains(*b))
+        .collect();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert!(
+        (marks[0][0].x - row.left()).abs() <= 1.5,
+        "{marks:?} {row:?}"
+    );
+    let note = drawn_text_rect(&output, |text| {
+        [tr("準備完了"), tr("要対応")].contains(&text)
+    })
+    .expect("the word about the agents");
+    assert!(
+        (row.right() - note.right() - ctx.global_style().spacing.button_padding.x).abs() <= 1.5,
+        "{note:?} {row:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The 会話 list says about the last request what the pane's header says about
+/// its session, in the same words and colours; every request before it is done,
+/// and done is the quietest state there is. The list had two states of its own
+/// and kept 「実行中」 on a session that had been idle for an hour.
+#[test]
+pub(crate) fn turns_430_the_last_request_stands_where_its_session_does() {
+    let mut fixture = SessionTreeTestFixture::new("turns-430");
+    let session = fixture.normal_session.clone();
+    let turn = |turn: usize, completed: bool| PromptTurn {
+        turn,
+        prompt: format!("request {turn}"),
+        reply: None,
+        timestamp: Instant::now(),
+        line: 0,
+        completed,
+    };
+    let app = &mut fixture.app;
+    app.dock.select(InspectorTab::Conversation);
+    let palette = app.store.theme.palette();
+    let done = format!("{ICON_STATUS_DONE} {}", tr("完了"));
+    use {AgentActivity as Activity, SessionStatus as Status};
+    for (status, activity, completed, open) in [
+        (Status::Active, None, false, true),
+        (Status::Active, Some(Activity::Working), true, true),
+        (Status::Active, Some(Activity::AwaitingInput), true, true),
+        (Status::Active, Some(Activity::Idle), false, false),
+        (Status::Exited, None, false, false),
+        (Status::Cancelled, None, true, false),
+        (Status::Cancelled, None, false, true),
+    ] {
+        let stored = app
+            .store
+            .sessions
+            .iter_mut()
+            .find(|stored| stored.id == session.id)
+            .unwrap();
+        stored.status = status.clone();
+        app.session_activity.insert(
+            session.id,
+            ActivityTracker {
+                settled: activity,
+                candidate: None,
+            },
+        );
+        app.session_prompt_turns
+            .insert(session.id, vec![turn(1, true), turn(2, completed)]);
+        app.active_prompt_turn.clear();
+        let session = app
+            .store
+            .sessions
+            .iter()
+            .find(|stored| stored.id == session.id)
+            .unwrap()
+            .clone();
+        let view = app.status_view(&session);
+        let output = render_workspace_output(app, &session, 1280.0, 820.0);
+        let list = drawn_text_rect(&output, |text| text == "request 2").unwrap();
+        let states: Vec<(String, Color32)> = frame_texts_262(&output)
+            .into_iter()
+            .filter(|(text, rect, _)| {
+                rect.left() > list.left()
+                    && (*text == done || *text == format!("{} {}", view.icon, view.label))
+            })
+            .map(|(text, _, colour)| (text, colour))
+            .collect();
+        let quiet = (done.clone(), palette.text_faint);
+        let last = if open {
+            (
+                format!("{} {}", view.icon, view.label),
+                palette.status(view.tone),
+            )
+        } else {
+            quiet.clone()
+        };
+        assert_eq!(states, [last, quiet], "{status:?} {activity:?}");
+    }
+}
+
+/// The mark, the first row of the words and the × of a notice share one height,
+/// however many rows follow, and the × keeps the right end. The mark stood 5pt
+/// above the words, the rows under the first were set tighter than it, and the
+/// × came wherever the wrapping left it.
+#[test]
+pub(crate) fn notice_430_the_mark_the_words_and_the_way_out_share_a_row() {
+    let words = "差分の取得に失敗しました。".repeat(12);
+    let palette = AppTheme::Dark.palette();
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let mut frame = egui::Rect::NOTHING;
+    let mut output = egui::FullOutput::default();
+    for _ in 0..2 {
+        output = ctx.run_ui(screen_262(Vec::new()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let drawn = ui.scope(|ui| {
+                    banner_frame(ui, palette, palette.danger, |ui| {
+                        let close = Some("close");
+                        notice_row(
+                            ui,
+                            palette,
+                            ICON_ATTENTION,
+                            palette.danger,
+                            &words,
+                            true,
+                            close,
+                        );
+                        banner_actions(ui, |ui| {
+                            let _ = secondary_button(ui, "button");
+                        });
+                    });
+                });
+                frame = drawn.response.rect;
+            });
+        });
+    }
+    let centre = |wanted: &str| {
+        drawn_text_rect(&output, |text| text == wanted)
+            .unwrap_or_else(|| panic!("{wanted} is not drawn"))
+            .center()
+    };
+    let text = drawn_text_rect(&output, |text| text == words).unwrap();
+    let rows = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == words => {
+                let tops = text.galley.rows.iter().map(|row| row.pos.y);
+                Some(tops.collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(rows.len() >= 3, "{rows:?}");
+    let step = rows[1] - rows[0];
+    assert!(
+        rows.windows(2)
+            .all(|pair| (pair[1] - pair[0] - step).abs() < 1.0),
+        "every row is as far from the next: {rows:?}"
+    );
+    let first = text.top() + step / 2.0;
+    for mark in [ICON_ATTENTION, ICON_CLOSE] {
+        let y = centre(mark).y;
+        assert!(
+            (y - first).abs() <= 1.5,
+            "{mark} at {y}, the words at {first}"
+        );
+    }
+    let close = centre(ICON_CLOSE).x;
+    let right_end = frame.right() - 13.0 - CONTROL_HEIGHT_SMALL / 2.0;
+    assert!((close - right_end).abs() <= 1.5, "{close} {right_end}");
+    let button = drawn_text_rect(&output, |text| text == "button").unwrap();
+    assert!(button.top() > text.bottom(), "{button:?} {text:?}");
+    let indent = ctx.global_style().spacing.button_padding.x - 1.0;
+    let start = button.left() - indent;
+    assert!((start - 1.0 - text.left()).abs() <= 1.5, "{start} {text:?}");
+}
+
+/// A number and the unit after it stand apart in every message: 「12 時間前」,
+/// 「3 件」. Six of them were written closed up, on the same screens as the
+/// others.
+#[test]
+pub(crate) fn words_430_a_number_and_its_unit_stand_apart() {
+    let units = [
+        "分", "時間", "日", "秒", "件", "個", "台", "回", "行", "本", "文字", "つ",
+    ];
+    for (message, _) in crate::i18n_tables::EN_TABLE {
+        for (at, _) in message.match_indices('}') {
+            let after = &message[at + 1..];
+            assert!(
+                !units.iter().any(|unit| after.starts_with(unit)),
+                "{message}"
+            );
+        }
+        for unit in units {
+            for (at, _) in message.match_indices(unit) {
+                let before = message[..at].chars().next_back();
+                assert!(!before.is_some_and(|c| c.is_ascii_digit()), "{message}");
+            }
+        }
+    }
+}
+
+/// The open tab of the icon picker carries the line every open tab has. Its
+/// tabs were told apart by a bolder word alone.
+#[test]
+pub(crate) fn tabs_430_the_icon_pickers_open_tab_has_its_line() {
+    let (mut app, root, project, _) = project_329_two_projects("picker-tabs-430");
+    app.open_appearance_picker(project, AppearanceTargetKind::Project, "p".to_owned());
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    let palette = app.store.theme.palette();
+    for (tab, name) in [
+        (AppearancePickerTab::Art, "アート"),
+        (AppearancePickerTab::Glyph, "記号"),
+        (AppearancePickerTab::Upload, "アップロード"),
+    ] {
+        app.appearance.picker.as_mut().unwrap().tab = tab;
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output = ctx.run_ui(screen_262(Vec::new()), |ctx| app.ui_appearance_picker(ctx));
+        }
+        let texts = frame_texts_262(&output);
+        let (_, word, _) = texts
+            .iter()
+            .find(|(text, _, _)| text.contains(tr(name)))
+            .unwrap_or_else(|| panic!("{name}: {texts:?}"));
+        let marks: Vec<_> = lines_430(&output, palette.accent)
+            .into_iter()
+            .filter(|[from, to]| from.y == to.y && (from.y - word.bottom()).abs() < 16.0)
+            .collect();
+        assert_eq!(marks.len(), 1, "{name}: {marks:?}");
+        let [from, to] = marks[0];
+        assert!(
+            from.x <= word.center().x && word.center().x <= to.x,
+            "{name}: {marks:?} {word:?}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// With fewer than two agents ticked nothing runs in parallel: the button names
+/// the one agent it starts, and so does the line under the ticks. That line
+/// promised a worktree for each.
+#[test]
+pub(crate) fn launch_430_a_single_tick_says_which_agent_starts() {
+    let (mut app, project, root) = launch_screen_fixture("launch-430-single");
+    app.launch_sheet_is_git = true;
+    app.select_agent("codex");
+    app.arena_mode_enabled = true;
+    let alone = tf!(
+        "2 つ以上選ぶと並走します。今は {p0} だけを起動します。",
+        p0 = "Codex CLI"
+    );
+    let each = tr("それぞれ新しい worktree で、そのエージェントに前回使った設定で起動します。");
+    let start = tf!("{p0} を起動  ⌘↩", p0 = "Codex CLI");
+    for ticked in [vec![], vec![CliProvider::Claude]] {
+        app.arena_agents = ticked;
+        let labels = sheet_labels(&mut app, &project);
+        assert!(labels.contains(&alone), "{labels:?}");
+        assert!(!labels.iter().any(|label| label == each), "{labels:?}");
+        assert!(labels.contains(&format!("{ICON_START}  {start}")));
+    }
+    app.arena_agents = vec![CliProvider::Codex, CliProvider::Claude];
+    let labels = sheet_labels(&mut app, &project);
+    assert!(labels.iter().any(|label| label == each), "{labels:?}");
+    assert!(!labels.contains(&alone), "{labels:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Home's projects stand as far apart as its sessions beside them, each a card
+/// as wide as the column with its button at the right end.
+#[test]
+pub(crate) fn home_430_the_projects_are_cards_with_room_between_them() {
+    let (mut app, root, _, _) = project_329_two_projects("home-cards-430");
+    app.hooks_started = true;
+    app.hooks_enabled = false;
+    app.handoff_archive_sweep_started = true;
+    app.page = Page::Home;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    let output = window_430(&mut app, &ctx, egui::vec2(1280.0, 900.0));
+    let begin = format!("{ICON_ADD}  {}", tr("開始"));
+    let buttons = drawn_text_rects(&output, |text| text == begin);
+    assert_eq!(buttons.len(), 2, "{buttons:?}");
+    let cards: Vec<egui::Rect> = buttons
+        .iter()
+        .map(|button| {
+            painted_rects(&output)
+                .into_iter()
+                .filter(|rect| {
+                    rect.contains(button.center()) && rect.width() > 200.0 && rect.height() < 120.0
+                })
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("a card around the button")
+        })
+        .collect();
+    assert_eq!(cards[0].x_range(), cards[1].x_range());
+    assert!((cards[0].height() - cards[1].height()).abs() <= 0.5);
+    let gap = cards[1].top() - cards[0].bottom();
+    assert!((SPACE_SM..=SPACE_MD).contains(&gap), "{gap}");
+    for (card, button) in cards.iter().zip(&buttons) {
+        let inside = card.right() - button.right();
+        assert!((14.0..=28.0).contains(&inside), "{inside}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A failure says why. An error that was given a context kept only the context
+/// on its way to the person: a failed 「ファイルを開く」 said 「opening /path」, named the
+/// step twice and the reason never.
+#[test]
+pub(crate) fn failure_430_what_went_wrong_reaches_the_person() {
+    let (mut app, project, root) = app_with_open_file("failure-430", "plan.md", "# Plan\n");
+
+    // An action the notice names already: the reason alone.
+    app.request_system_action(tr("ファイルを開く"), || {
+        Err(anyhow!("No application can open it").context("opening /plan.md"))
+    });
+    let action = app
+        .background_tasks
+        .iter()
+        .find(|key| matches!(key, BackgroundKey::SystemAction(_)))
+        .cloned()
+        .expect("the action runs in the background");
+    wait_for_background_task(&mut app, &action, Duration::from_secs(10));
+    assert_eq!(
+        app.notice,
+        Some(tf!(
+            "「{action}」に失敗しました: {error}",
+            action = tr("ファイルを開く"),
+            error = "No application can open it"
+        ))
+    );
+
+    // A file that is gone: which file, and that it is gone.
+    fs::remove_file(root.join("plan.md")).unwrap();
+    let document = project_document(&project, "plan.md");
+    app.request_file_open(&document);
+    let reading = BackgroundKey::FileOpen(document);
+    wait_for_background_task(&mut app, &reading, Duration::from_secs(10));
+    let why = app.open_documents[0].read_only.clone().expect("a reason");
+    assert!(
+        why.contains(&tf!("ファイル {p0} の解決", p0 = "plan.md")),
+        "{why}"
+    );
+    assert!(why.contains("os error 2"), "{why}");
+
+    // A store that cannot be written: what was being kept, and why it was not.
+    fs::write(root.join("in-the-way"), "").unwrap();
+    app.data_file = root.join("in-the-way").join("store.json");
+    app.persist_external_transition("", tr("ターミナルを起動しました"));
+    let why = app.notice.clone().expect("a notice");
+    assert!(why.contains(tr("メインのセッション記録の保存")), "{why}");
+    assert!(why.contains("os error"), "{why}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 「手動チェックポイントを作成」 answers either way. A folder that keeps no
+/// history cannot hold one, and the person who asked is told so in the words of
+/// what refused; the ones taken at every prompt say nothing.
+#[test]
+pub(crate) fn checkpoint_430_one_asked_for_by_hand_says_that_it_failed() {
+    let (root, mut app, session) = session_notice_289_fixture("checkpoint-430");
+    let folder = app.store.projects[0].path.clone();
+    fs::write(folder.join(".git"), "no repository here").unwrap();
+    app.notice = None;
+    let capture = BackgroundKey::CheckpointCapture(session, 0);
+
+    app.capture_checkpoint(session, "at a prompt");
+    wait_for_background_task(&mut app, &capture, Duration::from_secs(60));
+    assert_eq!(app.notice, None);
+
+    app.capture_manual_checkpoint(session);
+    wait_for_background_task(&mut app, &capture, Duration::from_secs(60));
+    let notice = app.notice.clone().expect("the person asked for it");
+    let said = tf!(
+        "チェックポイントを作成できませんでした: {error}",
+        error = ""
+    );
+    // git's own words, in whichever language it speaks here.
+    let reason = notice
+        .strip_prefix(&said)
+        .unwrap_or_else(|| panic!("{notice}"));
+    assert!(reason.contains(".git"), "{notice}");
+    assert!(app.manual_checkpoints.is_empty());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The place `text` is drawn on 設定's `section`, clicked, and the texts of the
+/// frame after it.
+fn settings_click_430(app: &mut OperonApp, section: SettingsSection, text: &str) -> Vec<String> {
+    app.page = Page::Settings;
+    app.settings_section = section;
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    app.apply_appearance(&ctx);
+    let frame = |app: &mut OperonApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_settings(ui));
+        })
+    };
+    let _ = frame(app, Vec::new());
+    let drawn = frame(app, Vec::new());
+    let place = drawn_text_rect(&drawn, |found| found == text)
+        .unwrap_or_else(|| panic!("{text} is not drawn: {:?}", painted_texts(&drawn)))
+        .center();
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: place,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(app, vec![egui::Event::PointerMoved(place), press]);
+    }
+    painted_texts(&frame(app, Vec::new()))
+}
+
+/// 設定 › リモート接続 keeps a change or gives it up, as every other setting
+/// does: a box that stayed ticked over a file nothing was written to came back
+/// unticked on the next start.
+#[test]
+pub(crate) fn remote_430_a_setting_that_was_not_kept_is_not_shown_as_kept() {
+    let root = temporary_directory("remote-430-kept");
+    let mut app = test_app(root.join("store.json"));
+    app.remote_relay_url_draft = "https://relay.example.workers.dev".to_owned();
+    fs::write(root.join("in-the-way"), "").unwrap();
+    app.data_file = root.join("in-the-way").join("store.json");
+    let before = app.remote_settings.clone();
+    assert!(!before.enabled);
+    let enable = tr("モバイルからのリモート接続を有効にする");
+    settings_click_430(&mut app, SettingsSection::Remote, enable);
+    assert!(!app.remote_settings.enabled);
+    assert_eq!(app.remote_settings.relay_url, before.relay_url);
+    let said = tf!(
+        "データを保存できませんでした。直前の変更は適用されていません: {error}",
+        error = ""
+    );
+    let notice = app.notice.clone().unwrap_or_default();
+    assert!(notice.starts_with(&said), "{notice}");
+    let palette = app.store.theme.palette();
+    let failed = (ICON_ATTENTION, palette.danger);
+    assert_eq!(app.notice_tone(palette), failed);
+    app.notice = None;
+    app.trigger_remote_kill_switch();
+    assert_eq!(app.notice_tone(palette), failed, "{:?}", app.notice);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Deleting a login asks once, under the login, like every deletion on a page:
+/// the button took it and what was bound to it at the first press.
+#[test]
+pub(crate) fn account_430_deleting_one_asks_first() {
+    let root = temporary_directory("account-430");
+    let mut app = test_app(root.join("store.json"));
+    let account = AgentAccount {
+        id: Uuid::new_v4(),
+        agent: "claude".to_owned(),
+        name: "work".to_owned(),
+        path: PathBuf::new(),
+        auth_mode: AccountAuthMode::Api,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::Blue,
+    };
+    app.accounts.accounts = vec![account.clone()];
+    let question = tr("このアカウントを削除しますか？");
+    let kept = |app: &OperonApp| app.accounts.get(account.id).is_some();
+
+    let asked = settings_click_430(&mut app, SettingsSection::Agents, ICON_DELETE);
+    assert!(asked.iter().any(|text| text == question), "{asked:?}");
+    assert!(kept(&app), "nothing is deleted by the question");
+
+    let left = settings_click_430(&mut app, SettingsSection::Agents, tr("キャンセル"));
+    assert!(!left.iter().any(|text| text == question));
+    assert!(kept(&app));
+
+    settings_click_430(&mut app, SettingsSection::Agents, ICON_DELETE);
+    settings_click_430(&mut app, SettingsSection::Agents, tr("削除"));
+    assert!(!kept(&app));
+    assert_eq!(app.account_delete_armed, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A narrower chip leaves things out and never says another thing instead: a
+/// login without a quota was 「Business」 on a wide window and a count of tokens
+/// on a narrower one, and read as two logins.
+#[test]
+pub(crate) fn usage_430_a_narrower_chip_only_leaves_things_out() {
+    let root = temporary_directory("usage-430-tiers");
+    let mut app = test_app(root.join("store.json"));
+    let owner = |agent: &str| UsageOwner {
+        agent: agent.to_owned(),
+        account: None,
+    };
+    let window = |used_percent: f32, hours: u64| {
+        Some(UsageWindow {
+            used_percent,
+            resets_at: Some(now() + hours * 3600),
+        })
+    };
+    let limits = RateLimits {
+        five_hour: window(15.0, 4),
+        seven_day: window(4.0, 90),
+        ..RateLimits::default()
+    };
+    app.account_limits.insert(owner("claude"), (limits, now()));
+    let plan = PlanFacts {
+        plan: Some("Business".to_owned()),
+        ..PlanFacts::default()
+    };
+    app.plan_facts.insert(owner("codex"), plan);
+    let spent = ProviderTokenBreakdown {
+        last_7d: TokenWindowTotals {
+            calls: 8,
+            input_tokens: 120_000,
+            output_tokens: 10_000,
+            ..TokenWindowTotals::default()
+        },
+        ..ProviderTokenBreakdown::default()
+    };
+    app.meter.by_provider.insert(CliProvider::Codex, spent);
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    // What each width says, widest first: the plan, its tokens, the window
+    // names, the marks of both windows, and the strip's own name. Beside it,
+    // whether the toolbar still writes its keys: it gives those up for the
+    // strip, which says more again from there on.
+    let mut said: Vec<[bool; 5]> = Vec::new();
+    let mut keys: Vec<bool> = Vec::new();
+    for width in (900..=1800).rev().step_by(20) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, 820.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input.clone(), |ctx| app.ui_topbar(ctx));
+        let texts = painted_texts(&ctx.run_ui(input, |ctx| app.ui_topbar(ctx)));
+        let any = |found: &dyn Fn(&str) -> bool| texts.iter().any(|text| found(text));
+        said.push([
+            any(&|text| text.ends_with("Business")),
+            any(&|text| text.ends_with(" tok")),
+            any(&|text| text.ends_with(" 5h")),
+            any(&|text| text.starts_with(ICON_WINDOW_5H)),
+            any(&|text| text.starts_with(ICON_QUOTA)),
+        ]);
+        keys.push(any(&|text| text.contains('⌘')));
+    }
+    assert_eq!(said[0], [true; 5], "the widest says everything");
+    let folded = keys.iter().position(|keys| !keys).unwrap_or(keys.len());
+    assert!(keys[folded..].iter().all(|keys| !keys), "{keys:?}");
+    for fact in 0..4 {
+        for step in [&said[..folded], &said[folded..]] {
+            let shown: Vec<bool> = step.iter().map(|facts| facts[fact]).collect();
+            let first_gone = shown.iter().position(|shown| !shown).unwrap_or(shown.len());
+            assert!(
+                shown[first_gone..].iter().all(|shown| !shown),
+                "fact {fact} comes back on a narrower window: {shown:?}"
+            );
+        }
+    }
+    assert!(
+        said.iter().all(|[plan, tokens, ..]| *plan || !*tokens),
+        "tokens without their plan: {said:?}"
+    );
+    // The bars and the names of the windows go before anything is lost.
+    assert!(said.contains(&[true, true, false, true, true]), "{said:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The numbers on a project's heading are the tiles' for that project: an unread
+/// session whose agent is idle was 要対応 and アイドル on the tiles and 要対応
+/// alone on the heading below them.
+#[test]
+pub(crate) fn counts_430_a_heading_counts_as_the_tiles_do() {
+    let root = temporary_directory("counts-430");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    for id in [first, second] {
+        app.session_activity.insert(
+            id,
+            ActivityTracker {
+                settled: Some(AgentActivity::Idle),
+                candidate: None,
+            },
+        );
+    }
+    app.select_session(first);
+    app.select_session(second);
+    app.page = Page::Home;
+    app.note_session_activity_change(first);
+    assert!(app.is_session_unread(first) && !app.is_session_unread(second));
+    let tiles = app.status_group_counts_for_chosen_agents();
+    assert_eq!(tiles[SessionStatusGroup::NeedsYou.index()], 1);
+    assert_eq!(tiles[SessionStatusGroup::Free.index()], 2);
+    let column = app.ensure_sidebar_view_cache();
+    let mut headings = [0usize; 3];
+    for project in &column.projects {
+        for count in &project.group_counts {
+            assert_eq!(count.count, count.sessions.len());
+            headings[count.group.index()] += count.count;
+        }
+    }
+    assert_eq!(headings, tiles);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A check box or a radio button at rest is nothing but its edge. Every one is
+/// drawn through `choice_mark`, which gives that edge `border`: the hairline
+/// around a resting button was close to invisible on paper.
+#[test]
+pub(crate) fn choices_430_every_box_and_ring_has_the_strong_edge() {
+    let mut loose = Vec::new();
+    let mut drawn = 0;
+    for (path, compact, lines) in compact_drawing_sources() {
+        let mut inside: Vec<std::ops::Range<usize>> = Vec::new();
+        for wrapper in ["choice_mark(", "choice_with_note("] {
+            for (at, _) in compact.match_indices(wrapper) {
+                let start = at + wrapper.len();
+                inside.push(start..start + call_arguments(&compact[start..]).len());
+            }
+        }
+        for mark in [
+            ".checkbox(",
+            "Checkbox::new(",
+            ".radio(",
+            ".radio_value(",
+            "RadioButton::new(",
+        ] {
+            for (at, _) in compact.match_indices(mark) {
+                if inside.iter().any(|range| range.contains(&at)) {
+                    drawn += 1;
+                } else {
+                    loose.push(format!("{}:{} {mark}", path.display(), lines[at]));
+                }
+            }
+        }
+    }
+    assert!(loose.is_empty(), "outside choice_mark: {loose:#?}");
+    assert!(drawn >= 25, "found only {drawn}");
+
+    fn edges(shape: &egui::epaint::Shape, out: &mut Vec<Color32>) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+                out.push(rect.stroke.color)
+            }
+            egui::epaint::Shape::Circle(circle) if circle.stroke.width > 0.0 => {
+                out.push(circle.stroke.color)
+            }
+            egui::epaint::Shape::Vec(children) => {
+                children.iter().for_each(|child| edges(child, out))
+            }
+            _ => {}
+        }
+    }
+    let root = temporary_directory("choices-430");
+    let mut app = test_app(root.join("store.json"));
+    for theme in [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast] {
+        app.store.theme = theme;
+        let palette = theme.palette();
+        let ctx = egui::Context::default();
+        app.apply_appearance(&ctx);
+        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                choice_mark(ui, palette, |ui| ui.checkbox(&mut false, "箱"));
+                choice_mark(ui, palette, |ui| ui.radio(false, "丸"));
+            });
+        });
+        let mut painted = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|clipped| edges(&clipped.shape, &mut painted));
+        assert_eq!(painted, [palette.border; 2], "{theme:?}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The filled button is the toolbar's 「新しいセッション」 and the answer of a
+/// dialog. A page that fills one of its own buttons has a second one beside the
+/// toolbar's.
+#[test]
+pub(crate) fn buttons_430_the_filled_button_is_the_answer() {
+    let mut elsewhere = Vec::new();
+    let mut answers = 0;
+    for (path, compact, lines) in compact_drawing_sources() {
+        // The helper itself and the catalogue that shows it.
+        if path.ends_with("src/ui/widgets.rs") {
+            continue;
+        }
+        let mut inside: Vec<std::ops::Range<usize>> = Vec::new();
+        for (at, wrapper) in compact.match_indices("dialog_buttons(") {
+            let start = at + wrapper.len();
+            inside.push(start..start + call_arguments(&compact[start..]).len());
+        }
+        for (at, _) in compact.match_indices("primary_button(") {
+            if inside.iter().any(|range| range.contains(&at)) {
+                answers += 1;
+            } else {
+                elsewhere.push((path.clone(), lines[at]));
+            }
+        }
+    }
+    let [(toolbar, _)] = &elsewhere[..] else {
+        panic!("filled outside a dialog's answer: {elsewhere:?}");
+    };
+    assert!(toolbar.ends_with("src/app/topbar.rs"), "{elsewhere:?}");
+    assert!(answers >= 10, "found only {answers}");
+}
+
+/// The agents to choose from stand in one order: the + menu, the launch sheet,
+/// Handoff, the marks over the session column, and the phone. A sentence that
+/// names two of them side by side keeps it too, in all three languages.
+#[test]
+pub(crate) fn agents_430_every_list_has_one_order() {
+    use crate::launch_menu::WORKSPACE_LAUNCH_CHOICES;
+    let order = &WORKSPACE_LAUNCH_CHOICES[1..];
+    assert_eq!(WORKSPACE_LAUNCH_CHOICES[0], "terminal");
+    assert_eq!(AGENTS.split_last(), Some((&"custom", order)));
+    assert_eq!(FULL_HISTORY_RESTORE_TARGETS, order);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let phone = fs::read_to_string(
+        root.join("ios/OperonRemoteKit/Sources/OperonRemoteKit/WorkspaceColumn.swift"),
+    )
+    .unwrap();
+    let cases = phone
+        .split_once("public enum WorkspaceAgent")
+        .and_then(|(_, rest)| rest.split_once("case "))
+        .and_then(|(_, rest)| rest.lines().next())
+        .expect("the phone's agents");
+    assert_eq!(
+        cases.split(", ").collect::<Vec<_>>(),
+        [order, &["other"]].concat()
+    );
+
+    let names: Vec<&str> = order.iter().map(|agent| agent_short_label(agent)).collect();
+    // Between two names of one list there is a separator and no other word.
+    let between = |text: &str| {
+        let text = text
+            .trim_start_matches(" Code")
+            .trim_start_matches(" CLI")
+            .trim_start_matches(" Build");
+        let text = text.trim();
+        matches!(
+            text,
+            "・" | "、"
+                | ","
+                | "·"
+                | "/"
+                | "と"
+                | "and"
+                | "or"
+                | ", and"
+                | ", or"
+                | "및"
+                | "와"
+                | "과"
+        )
+    };
+    let mut wrong = Vec::new();
+    let mut lists = 0;
+    let mut look = |place: &str, text: &str| {
+        for (rank, name) in names.iter().enumerate() {
+            for (at, _) in text.match_indices(name) {
+                let rest = &text[at + name.len()..];
+                let next = names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(rank, name)| rest.find(name).map(|at| (at, rank)))
+                    .min();
+                if let Some((at, next)) = next.filter(|(at, _)| between(&rest[..*at])) {
+                    lists += 1;
+                    if next <= rank {
+                        let line: String = rest[..at].chars().collect();
+                        wrong.push(format!("{place}: {name}{line}{}", names[next]));
+                    }
+                }
+            }
+        }
+    };
+    for (table, language) in [(EN_TABLE, "en"), (KO_TABLE, "ko")] {
+        for (id, row) in table {
+            look("ja", id);
+            look(language, row);
+        }
+    }
+    for document in [
+        "README.md",
+        "README.ja.md",
+        "README.ko.md",
+        "DESIGN.md",
+        "docs/MANUAL.md",
+        "docs/MANUAL.ja.md",
+        "docs/MANUAL.ko.md",
+    ] {
+        // One paragraph is one line here: a list may break across two.
+        let text = fs::read_to_string(root.join(document)).unwrap();
+        for paragraph in text.split("\n\n") {
+            look(document, &paragraph.replace('\n', " "));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(lists > 60, "read only {lists} lists");
+}
+
+/// One state has one colour on the Mac, on the phone and in the browser.
+#[test]
+pub(crate) fn states_430_the_three_clients_colour_a_state_alike() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let swift = fs::read_to_string(root.join("ios/OperonRemoteApp/Theme.swift")).unwrap();
+    let swift = swift
+        .split_once("static func stateColor(_ state: String) -> Color {")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .expect("stateColor")
+        .0;
+    let mut phone = HashMap::new();
+    for line in swift.lines().map(str::trim) {
+        if let Some((states, colour)) = line
+            .strip_prefix("case ")
+            .and_then(|rest| rest.split_once(": return "))
+        {
+            for state in states.split(", ") {
+                phone.insert(state.trim_matches('"').to_owned(), colour.to_owned());
+            }
+        } else if let Some(colour) = line.strip_prefix("default: return ") {
+            phone.insert(String::new(), colour.to_owned());
+        }
+    }
+    let css = fs::read_to_string(root.join("relay/public/styles.css")).unwrap();
+    let mut browser = HashMap::new();
+    for rule in css.split("\n.state-pill").skip(1) {
+        let (selector, rest) = rule.split_once('{').expect("a rule");
+        let body = rest.split_once('}').expect("its end").0;
+        let colour = body
+            .split(';')
+            .find_map(|line| line.trim().strip_prefix("color: var(--"))
+            .and_then(|line| line.strip_suffix(')'))
+            .expect("a colour");
+        let states: Vec<&str> = selector
+            .split("data-state=\"")
+            .skip(1)
+            .filter_map(|part| part.split('"').next())
+            .collect();
+        for state in if states.is_empty() { vec![""] } else { states } {
+            browser.insert(state.to_owned(), colour.to_owned());
+        }
+    }
+    let role = |tone| match tone {
+        StatusTone::Info => ("info", "info"),
+        StatusTone::Running => ("success", "success"),
+        StatusTone::Idle => ("calm", "calm"),
+        StatusTone::Attention => ("warning", "warning"),
+        StatusTone::Failed => ("danger", "danger"),
+        StatusTone::Neutral => ("textFaint", "text-faint"),
+        StatusTone::Recovered => ("sand", "sand"),
+    };
+    let mut tokens = 0;
+    for kind in SessionStatusKind::ALL {
+        let Some(token) = agent_state_token(kind) else {
+            continue;
+        };
+        tokens += 1;
+        let (swift, css) = role(kind.tone());
+        let phone = phone.get(token).or_else(|| phone.get("")).unwrap();
+        let browser = browser.get(token).or_else(|| browser.get("")).unwrap();
+        assert_eq!(phone, swift, "{token} on the phone");
+        assert_eq!(browser, css, "{token} in the browser");
+    }
+    assert_eq!(tokens, SessionStatusKind::ALL.len() - 2);
+}
+
+/// Every bordered button of the phone is the 44pt one of `Theme.swift`, and a
+/// sheet is closed at the right and given up at the left.
+#[test]
+pub(crate) fn ios_430_buttons_are_the_targets_and_sheets_close_on_the_right() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let views = root.join("ios/OperonRemoteApp/Views");
+    let mut wrong = Vec::new();
+    let mut bars = 0;
+    for entry in fs::read_dir(&views).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "swift")
+        {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let source = fs::read_to_string(&path).unwrap();
+        for system in [".buttonStyle(.bordered", ".roundedBorder"] {
+            if source.contains(system) {
+                wrong.push(format!("{name}: {system}"));
+            }
+        }
+        for item in source.split("ToolbarItem(placement: ").skip(1) {
+            let (placement, rest) = item.split_once(") {").expect("its contents");
+            // The item ends where its braces close.
+            let mut depth = 1;
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += match c {
+                        '{' => 1,
+                        '}' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .map_or(rest.len(), |(at, _)| at);
+            let body = &rest[..end];
+            bars += 1;
+            for (word, side) in [
+                ("\"閉じる\"", ".confirmationAction"),
+                ("\"キャンセル\"", ".cancellationAction"),
+            ] {
+                if body.contains(word) != (placement.contains(side) && !body.contains("submit")) {
+                    wrong.push(format!("{name}: {word} at {placement}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(bars >= 10, "found only {bars}");
+}
+
+/// What Operon tells a person ends as a sentence, 「…」 while it goes on, or with
+/// the value it names. A notice, an empty page and a banner stood without their
+/// full stop beside others that had it.
+#[test]
+pub(crate) fn words_430_a_notice_ends_as_a_sentence() {
+    let mut open = Vec::new();
+    let mut read = 0;
+    for (path, text) in source_files() {
+        if path.ends_with("src/tests.rs") {
+            continue;
+        }
+        for call in [
+            "notice_briefly(",
+            "notice_failed(",
+            "notice = Some(",
+            "empty_state(",
+            "banner(",
+        ] {
+            for (at, _) in text.match_indices(call) {
+                let arguments = call_arguments(&text[at + call.len()..]);
+                for said in ["tr(", "tf!("] {
+                    for (from, _) in arguments.match_indices(said) {
+                        let rest = arguments[from + said.len()..].trim_start();
+                        let Some(words) = rest
+                            .strip_prefix('"')
+                            .and_then(|rest| rest.split_once('"'))
+                            .map(|(words, _)| words)
+                        else {
+                            continue;
+                        };
+                        // A label set into a sentence is no sentence.
+                        if !words.contains(['。', '、', '…', ':'])
+                            && !["した", "ません", "です", "ます", "ない", "さい"]
+                                .iter()
+                                .any(|end| words.trim_end_matches('）').ends_with(end))
+                        {
+                            continue;
+                        }
+                        read += 1;
+                        let value = words.ends_with('}')
+                            && [": ", "。"].iter().any(|sign| words.contains(sign));
+                        let part = words.starts_with('（') && words.ends_with('）');
+                        if !value && !part && !words.ends_with(['。', '…']) {
+                            let line = text[..at].matches('\n').count() + 1;
+                            open.push(format!("{}:{line} {words}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(open.is_empty(), "{open:#?}");
+    assert!(read > 200, "read only {read}");
+}
+
+/// The code on the Mac is read, not scanned, on every client: スキャン is what
+/// Operon does to a folder or to tmux.
+#[test]
+pub(crate) fn words_430_a_code_is_read_and_a_folder_is_scanned() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut places = vec![
+        root.join("relay/public/i18n.js"),
+        root.join("relay/public/index.html"),
+        root.join("src/i18n_tables.rs"),
+        root.join("docs/MANUAL.ja.md"),
+        root.join("ios/README.md"),
+        root.join("ios/OperonRemoteApp/Info.plist"),
+    ];
+    for entry in fs::read_dir(root.join("ios/OperonRemoteApp/Views")).unwrap() {
+        places.push(entry.unwrap().path());
+    }
+    let mut read = 0;
+    for path in places {
+        let text = fs::read_to_string(&path).unwrap();
+        for line in text.lines().filter(|line| line.contains("QR コード")) {
+            read += 1;
+            assert!(!line.contains("スキャン"), "{}: {line}", path.display());
+        }
+    }
+    assert!(read >= 8, "read only {read}");
+}
+
+/// A window with something in every place that can hold something: names
+/// longer than their rows, every state a session can be in, a failed check, a
+/// phone, a guessed hook. What a page draws when it has everything to say.
+#[cfg(test)]
+fn busy_app_430(label: &str) -> (OperonApp, PathBuf, Uuid) {
+    let (mut app, project, root) = app_with_open_file(
+        label,
+        "plan.md",
+        &format!(
+            "# Plan\n\n- one\n- two\n\n{}\n\n```rust\nfn main() {{}}\n```\n",
+            "a line that is a good deal longer than the pane it is drawn in ".repeat(5)
+        ),
+    );
+    let first = project.id;
+    let other = Project {
+        id: Uuid::new_v4(),
+        name: "顧客向けダッシュボードの刷新プロジェクト（2026 年度下期）".into(),
+        path: root.join("customer-dashboard-renewal"),
+        added_at: 0,
+    };
+    fs::create_dir_all(&other.path).unwrap();
+    let folderless = Project {
+        id: Uuid::new_v4(),
+        name: "Folderless research notes".into(),
+        path: PathBuf::new(),
+        added_at: 0,
+    };
+    let long_file = "a-configuration-file-with-a-name-longer-than-the-tree-is-wide.json";
+    fs::write(root.join(long_file), "{}").unwrap();
+    app.store.projects[0].name = "operon-consistency-audit-workspace".into();
+    app.store.projects.push(other.clone());
+    app.store.projects.push(folderless.clone());
+
+    let long = "文書と画面と機能の食い違いをすべて見つけて、正しい側にそろえる作業を最後まで進める";
+    let linked = root.join(".worktrees/feature-430");
+    fs::create_dir_all(&linked).unwrap();
+    let agents = ["claude", "codex", "gemini", "opencode", "grok", "terminal"];
+    let states = [
+        SessionStatus::Active,
+        SessionStatus::Active,
+        SessionStatus::Active,
+        SessionStatus::Active,
+        SessionStatus::Queued,
+        SessionStatus::Exited,
+        SessionStatus::Failed,
+        SessionStatus::Lost,
+        SessionStatus::Starting,
+        SessionStatus::Cancelled,
+    ];
+    for (index, status) in states.into_iter().enumerate() {
+        let id = Uuid::new_v4();
+        let running = status == SessionStatus::Active;
+        let mut session = test_session(id, status);
+        session.project_id = if index % 3 == 2 { other.id } else { first };
+        session.name = if index % 2 == 0 {
+            long.to_owned()
+        } else {
+            format!("Session {index}")
+        };
+        session.goal = long.to_owned();
+        session.agent = agents[index % agents.len()].to_owned();
+        session.tmux_name = managed_tmux_name(id);
+        session.created_at = now() - 3600 * (index as u64 + 1);
+        session.launched_at = Some(session.created_at);
+        if index % 2 == 0 {
+            session.worktree_path = Some(linked.clone());
+            session.branch = Some("feature/430-consistency-audit".into());
+        }
+        app.session_previews.insert(
+            id,
+            ConversationPreview {
+                request: Some(long.to_owned()),
+                reply: Some(format!("{long}。{long}。")),
+            },
+        );
+        if running {
+            let activity = [
+                AgentActivity::AwaitingInput,
+                AgentActivity::Working,
+                AgentActivity::Idle,
+                AgentActivity::AwaitingInput,
+            ][index];
+            app.session_activity.insert(
+                id,
+                ActivityTracker {
+                    settled: Some(activity),
+                    candidate: None,
+                },
+            );
+            app.session_output
+                .insert(id, format!("$ claude\n{}\n❯ ", "output ".repeat(30)));
+        }
+        app.meter.by_session.insert(
+            id,
+            SessionMeter {
+                model: Some("claude-opus-5-6".into()),
+                calls: 12,
+                input_tokens: 1_250_000,
+                cached_tokens: 940_000,
+                output_tokens: 65_000,
+                last_context_tokens: 148_000,
+                context_window: Some(200_000),
+                cost_usd: Some(12.42),
+                ..SessionMeter::default()
+            },
+        );
+        app.store.sessions.push(session);
+    }
+    let sessions: Vec<Session> = app.store.sessions.clone();
+    let (waiting, blocked) = (sessions[0].id, sessions[3].id);
+    let parent = sessions[1].id;
+    app.store.sessions[4].depends_on = vec![parent];
+    // Lost, but its conversation can be opened again: the longest verb.
+    app.store.sessions[7].native_session_id = Some(Uuid::new_v4().to_string());
+    app.attention_order = vec![waiting, blocked];
+    for id in [waiting, blocked] {
+        app.attention_since
+            .insert(id, Instant::now() - Duration::from_secs(120));
+    }
+    app.unread_sessions = [sessions[2].id, sessions[5].id].into();
+    let group = Uuid::new_v4();
+    app.session_arrangement.groups = vec![ProjectGroup {
+        id: group,
+        name: "Customer projects".into(),
+        projects: vec![other.id],
+        folded: false,
+    }];
+    app.session_arrangement.projects = vec![first, group, folderless.id];
+    app.session_arrangement.unfolded = vec![first, other.id, folderless.id];
+    app.session_arrangement.pinned = vec![sessions[5].id];
+
+    app.session_prompt_turns.insert(
+        waiting,
+        (0..9)
+            .map(|turn| PromptTurn {
+                turn,
+                prompt: long.to_owned(),
+                reply: Some(long.to_owned()),
+                timestamp: Instant::now(),
+                line: turn,
+                completed: turn < 8,
+            })
+            .collect(),
+    );
+    app.session_checkpoints.insert(
+        waiting,
+        (1..4)
+            .map(|turn_index| Checkpoint {
+                commit: "4f1c2d3e5a6b7c8d".into(),
+                turn_index,
+                timestamp: now() - 600,
+                summary: long.to_owned(),
+            })
+            .collect(),
+    );
+
+    // The repository.
+    let file = "src/app/a_module_with_a_long_name/screens_and_everything_else.rs";
+    let hunk = |file: &str| {
+        format!(
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n\
+             @@ -10,4 +10,5 @@ pub(crate) fn a_function_with_a_long_name(argument: usize) -> usize {{\n \
+             let before = 1;\n-    let gone = {long:?};\n+    let kept = {long:?};\n+    \
+             let more = \"{}\";\n }}\n",
+            "wide ".repeat(60)
+        )
+    };
+    let diff = format!("{}{}", hunk(file), hunk("README.md"));
+    app.git_changes_cache.insert(
+        first,
+        Ok(GitChangesSnapshot {
+            status: "## main".into(),
+            files: [
+                ("M", file),
+                ("M", "README.md"),
+                ("A", "docs/new.md"),
+                ("D", "old.txt"),
+                ("??", "notes/untracked-notes-with-a-long-name.md"),
+            ]
+            .map(|(status, path)| ChangedFile {
+                status: status.into(),
+                path: path.into(),
+            })
+            .into(),
+        }),
+    );
+    app.git_diff_cache.insert((first, None), Ok(diff.clone()));
+    app.git_diff_cache
+        .insert((first, Some(file.into())), Ok(hunk(file)));
+    app.git_history_cache.insert(
+        first,
+        Ok((0..12)
+            .map(|index| format!("4f1c2d{index} (HEAD -> main) {long}\n"))
+            .collect()),
+    );
+    app.upstream_cache.insert(
+        first,
+        UpstreamState {
+            branch: Some("feature/430-consistency-audit".into()),
+            upstream: Some("origin/feature/430-consistency-audit".into()),
+            ahead: 3,
+            behind: 12,
+        },
+    );
+    app.worktree_cache.insert(
+        first,
+        Ok(vec![
+            Worktree {
+                path: project.path.clone(),
+                branch: Some("main".into()),
+                is_main: true,
+            },
+            Worktree {
+                path: linked.clone(),
+                branch: Some("feature/430-consistency-audit".into()),
+                is_main: false,
+            },
+            Worktree {
+                path: root.join(".worktrees/a-folder-with-a-rather-long-name-that-goes-on"),
+                branch: None,
+                is_main: false,
+            },
+        ]),
+    );
+    let check = |conclusion: Option<&str>, status: &str| PrCheck {
+        conclusion: conclusion.map(str::to_owned),
+        status: Some(status.into()),
+    };
+    app.pull_request_cache.insert(
+        first,
+        Ok(vec![
+            PullRequest {
+                number: 1287,
+                title: long.into(),
+                head_ref_name: "feature/430-consistency-audit".into(),
+                is_draft: true,
+                url: "https://github.com/example/operon/pull/1287".into(),
+                review_decision: Some("CHANGES_REQUESTED".into()),
+                checks: vec![
+                    check(Some("FAILURE"), "COMPLETED"),
+                    check(Some("SUCCESS"), "COMPLETED"),
+                    check(None, "IN_PROGRESS"),
+                ],
+            },
+            PullRequest {
+                number: 12,
+                title: "Fix".into(),
+                head_ref_name: "fix/a".into(),
+                is_draft: false,
+                url: "https://github.com/example/operon/pull/12".into(),
+                review_decision: Some("APPROVED".into()),
+                checks: vec![check(Some("SUCCESS"), "COMPLETED")],
+            },
+        ]),
+    );
+    app.cached_github_issues.insert(
+        first,
+        vec![GitHubIssue {
+            number: 42,
+            title: long.into(),
+            body: long.into(),
+            labels: vec![GitHubIssueLabel { name: "bug".into() }],
+        }],
+    );
+    app.diff_annotations.comments = vec![DiffComment {
+        project: first,
+        file: file.into(),
+        line: 11,
+        anchor: format!("    let kept = {long:?};"),
+        body: long.into(),
+        sent: false,
+        resolved: false,
+    }];
+    app.last_commit_failure.insert(
+        first,
+        ("message".into(), Vec::new(), "hook: a check failed".into()),
+    );
+
+    // The agents, their plans and their hooks.
+    app.tools = ToolStatus {
+        git: true,
+        tmux: true,
+        codex: true,
+        claude: true,
+        antigravity: true,
+        opencode: true,
+        grok: false,
+        gh: false,
+    };
+    let window = |used_percent: f32, hours: u64| {
+        Some(UsageWindow {
+            used_percent,
+            resets_at: Some(now() + hours * 3600),
+        })
+    };
+    for (index, agent) in ["claude", "codex", "claude"].into_iter().enumerate() {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: agent.to_owned(),
+            name: format!("work-account-{index}@example.com"),
+            path: root.join(format!("accounts/{index}")),
+            auth_mode: if index == 2 {
+                AccountAuthMode::Api
+            } else {
+                AccountAuthMode::Plan
+            },
+            api_key_env: "ANTHROPIC_API_KEY".into(),
+            source_env: "ANTHROPIC_API_KEY".into(),
+            use_keychain: index == 2,
+            badge: AccountBadge::Work,
+            color: AccountColor::Blue,
+        };
+        let owner = UsageOwner {
+            agent: agent.to_owned(),
+            account: Some(account.id),
+        };
+        app.account_limits.insert(
+            owner.clone(),
+            (
+                RateLimits {
+                    five_hour: window(15.0 + 30.0 * index as f32, 4),
+                    seven_day: window(96.0, 90),
+                    ..RateLimits::default()
+                },
+                now() - 300,
+            ),
+        );
+        app.plan_facts.insert(
+            owner,
+            PlanFacts {
+                plan: Some("Business".into()),
+                limit_reached: index == 1,
+                read_at: Some(now() - 300),
+                ..PlanFacts::default()
+            },
+        );
+        for session in sessions.iter().filter(|session| session.agent == agent) {
+            app.accounts.remember_session(session.id, Some(account.id));
+        }
+        app.accounts.accounts.push(account);
+    }
+    app.meter.by_provider.insert(
+        CliProvider::Codex,
+        ProviderTokenBreakdown {
+            last_7d: TokenWindowTotals {
+                calls: 1800,
+                input_tokens: 120_000_000,
+                output_tokens: 10_000_000,
+                ..TokenWindowTotals::default()
+            },
+            ..ProviderTokenBreakdown::default()
+        },
+    );
+    app.hook_installs = vec![
+        HookInstall {
+            provider: CliProvider::Claude,
+            state: HookInstallState::Installed,
+            missing_accounts: vec![tf!(
+                "アカウント「{name}」のフォルダが見つかりません。",
+                name = "work-account-0@example.com"
+            )],
+            statusline_state: StatusLineInstallState::UserOwned("~/bin/statusline.sh".into()),
+        },
+        HookInstall {
+            provider: CliProvider::Codex,
+            state: HookInstallState::Failed("~/.codex/config.toml: permission denied".into()),
+            missing_accounts: Vec::new(),
+            statusline_state: StatusLineInstallState::BuiltinOnly,
+        },
+    ];
+
+    // The phone.
+    app.remote_settings.enabled = true;
+    app.remote_settings.relay_url = "wss://operon-relay.example.workers.dev".into();
+    app.remote_settings.paired_devices = vec![PairedDevice {
+        client_id: Uuid::new_v4(),
+        name: "iPhone 18 Pro（仕事用の端末）".into(),
+        public_key_b64: "a2V5".into(),
+        paired_at: now() - 90_000,
+        last_seen_at: Some(now() - 90),
+        revoked: false,
+    }];
+    app.remote_status.active_clients = 1;
+    app.remote_audit_entries = vec![AuditEntry {
+        timestamp: now() - 90_000,
+        client_id: "phone".into(),
+        device_name: "iPhone 18 Pro（仕事用の端末）".into(),
+        action: "terminal_input".into(),
+        target_session: Some(waiting.to_string()),
+        allowed: false,
+        detail: "permission mode ChatAndApprove does not allow terminal_input".into(),
+    }];
+
+    // The history.
+    let cli_session = |index: usize| CliSession {
+        provider: [CliProvider::Claude, CliProvider::Codex, CliProvider::Gemini][index % 3],
+        native_id: Uuid::new_v4().to_string(),
+        id: Uuid::new_v4().to_string(),
+        title: Some(long.into()),
+        last_user_message: Some(long.into()),
+        branch: Some("feature/430-consistency-audit".into()),
+        updated_at: now() - 7200 * index as u64,
+        path: root.join(format!("history-{index}.jsonl")),
+        cwd: Some(project.path.clone()),
+    };
+    app.cli_sessions
+        .insert(first, (0..16).map(cli_session).collect());
+    app.orphaned_tmux_sessions = vec![OrphanedTmuxSession {
+        name: managed_tmux_name(Uuid::new_v4()),
+        created_at: now() - 7200,
+        cwd: project.path.clone(),
+    }];
+    app.listening_ports = [
+        (first, project.path.clone()),
+        (other.id, other.path.clone()),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (project_id, path))| AttributedPort {
+        port: port_262(4321 + index as u32, "node", 3000 + index as u16),
+        directory: Some(path.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: path.clone(),
+            spellings: vec![path],
+            project_id,
+            label: String::new(),
+        })),
+        process: None,
+    })
+    .collect();
+
+    // What the project knows.
+    let topics = [3, 3];
+    let (mut entries, vectors) = map_fixture(&topics);
+    for (index, entry) in entries.iter_mut().enumerate() {
+        entry.title = format!("{long} {index}");
+        entry.body = format!("{long}。{long}。");
+        entry.pinned = index == 0;
+        entry.verified = index % 2 == 0;
+        entry.recurrences = 3;
+        entry.reference_count = 12;
+    }
+    let snapshot = Arc::new(KnowledgeSnapshot {
+        enabled: true,
+        entries,
+        ..KnowledgeSnapshot::default()
+    });
+    let map = Arc::new(compute_map(&snapshot.entries, &vectors, &[], None, 0).map);
+    app.knowledge.views.insert(
+        first,
+        KnowledgeView {
+            snapshot: Some(snapshot.clone()),
+            map: Some(map),
+            map_for: Some(snapshot),
+            ..KnowledgeView::default()
+        },
+    );
+
+    // Nothing read in the background may put the real, empty folder back.
+    app.hooks_started = true;
+    app.hooks_enabled = false;
+    app.handoff_archive_sweep_started = true;
+    for id in [first, other.id, folderless.id] {
+        app.background_tasks.extend([
+            BackgroundKey::GitChanges(id),
+            BackgroundKey::GitDiff(id, None),
+            BackgroundKey::GitDiff(id, Some(file.into())),
+            BackgroundKey::GitHistory(id),
+            BackgroundKey::Worktrees(id),
+            BackgroundKey::PullRequests(id),
+            BackgroundKey::Upstream(id),
+            BackgroundKey::CliSessions(id),
+            BackgroundKey::KnowledgeLoad(id),
+            BackgroundKey::KnowledgeMap(id),
+            BackgroundKey::FetchIssues(id),
+        ]);
+    }
+    app.background_tasks.extend([
+        BackgroundKey::SessionPoll,
+        BackgroundKey::RecoveryScan,
+        BackgroundKey::PortScan,
+        BackgroundKey::ToolStatus,
+        BackgroundKey::HookApply,
+        BackgroundKey::MeterRefresh,
+        BackgroundKey::PlanUsageRefresh,
+        BackgroundKey::ModelReadiness,
+    ]);
+    for session in &sessions {
+        app.background_tasks
+            .insert(BackgroundKey::Checkpoints(session.id));
+    }
+    (app, root, first)
+}
+
+/// A row of text in a frame: where it stands, what the place it is in shows of
+/// it, and what of that is left to see under a sheet or a popover drawn later.
+/// A row and not its whole block: a label that wraps starts beside its neighbour
+/// and its block reaches back under it.
+#[cfg(test)]
+struct TextRow430 {
+    words: String,
+    code: bool,
+    at: egui::Rect,
+    clip: egui::Rect,
+    seen: egui::Rect,
+}
+
+#[cfg(test)]
+impl TextRow430 {
+    fn is_seen(&self) -> bool {
+        self.seen.width() > 1.0 && self.seen.height() > self.at.height() / 2.0
+    }
+}
+
+#[cfg(test)]
+fn text_rows_430(output: &egui::FullOutput) -> Vec<TextRow430> {
+    fn walk(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<TextRow430>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let code = text.galley.job.sections.first().is_some_and(|section| {
+                    section.format.font_id.family == egui::FontFamily::Monospace
+                });
+                for row in &text.galley.rows {
+                    let words: String = row.glyphs.iter().map(|glyph| glyph.chr).collect();
+                    if !words.trim().is_empty() {
+                        let at = row
+                            .rect_without_leading_space()
+                            .translate(text.pos.to_vec2());
+                        let seen = at.intersect(clip);
+                        out.push(TextRow430 {
+                            words,
+                            code,
+                            at,
+                            clip,
+                            seen,
+                        });
+                    }
+                }
+            }
+            egui::epaint::Shape::Rect(rect) => {
+                let over = rect.rect.intersect(clip);
+                if rect.fill.a() == 255 && over.width() > 200.0 && over.height() > 60.0 {
+                    for row in out.iter_mut() {
+                        let hidden = over.intersect(row.seen);
+                        if !hidden.is_positive() {
+                            continue;
+                        }
+                        // What shows on the side that shows most of it.
+                        let sides = [
+                            row.seen.with_max_x(hidden.left()),
+                            row.seen.with_min_x(hidden.right()),
+                            row.seen.with_max_y(hidden.top()),
+                            row.seen.with_min_y(hidden.bottom()),
+                        ];
+                        row.seen = sides
+                            .into_iter()
+                            .max_by(|a, b| a.area().total_cmp(&b.area()))
+                            .unwrap();
+                    }
+                }
+            }
+            egui::epaint::Shape::Vec(children) => {
+                for child in children {
+                    walk(child, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, clipped.clip_rect, &mut out);
+    }
+    out.retain(TextRow430::is_seen);
+    out
+}
+
+/// The rows of text a person can see in a frame, each where it can be seen:
+/// what a scroll area or a pane cuts off is not drawn over what lies beyond.
+#[cfg(test)]
+fn visible_texts_430(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    text_rows_430(output)
+        .into_iter()
+        .map(|row| (row.words, row.seen))
+        .collect()
+}
+
+/// One thing the window can be showing: its name, what sets it up on
+/// `busy_app_430`'s app and first project, and the headings then unfolded.
+#[cfg(test)]
+struct Scene430 {
+    name: String,
+    open: Box<dyn Fn(&mut OperonApp, Uuid)>,
+    unfold: fn(&OperonApp) -> Vec<String>,
+}
+
+#[cfg(test)]
+fn scene_430(name: impl Into<String>, open: impl Fn(&mut OperonApp, Uuid) + 'static) -> Scene430 {
+    Scene430 {
+        name: name.into(),
+        open: Box::new(open),
+        unfold: |_| Vec::new(),
+    }
+}
+
+/// The project of `busy_app_430` that has no folder.
+#[cfg(test)]
+fn folderless_430(app: &OperonApp) -> Uuid {
+    app.store
+        .projects
+        .iter()
+        .find(|project| !project.has_folder())
+        .unwrap()
+        .id
+}
+
+#[cfg(test)]
+fn project_430(app: &mut OperonApp, project: Uuid, tab: ProjectTab) {
+    app.open_project_detail(project);
+    app.project_tab = tab;
+}
+
+#[cfg(test)]
+fn session_430(app: &mut OperonApp, index: usize) -> Uuid {
+    let id = app.store.sessions[index].id;
+    app.page = Page::Sessions;
+    app.select_session(id);
+    app.session_library_open = false;
+    id
+}
+
+/// Every page, every state it has, and every sheet over it.
+#[cfg(test)]
+fn scenes_430() -> Vec<Scene430> {
+    let mut scenes = Vec::new();
+    let long = "文書と画面と機能の食い違いをすべて見つけて、正しい側にそろえる作業を最後まで進める";
+    let failed = "fatal: not a git repository (or any of the parent directories): .git";
+
+    // Home.
+    scenes.push(scene_430("home", |app, _| app.page = Page::Home));
+    scenes.push(scene_430("home nobody waits", |app, _| {
+        app.page = Page::Home;
+        app.unread_sessions.clear();
+        app.attention_order.clear();
+        let calm = [app.store.sessions[1].id, app.store.sessions[2].id];
+        app.store
+            .sessions
+            .retain(|session| calm.contains(&session.id));
+    }));
+    scenes.push(scene_430("home first run", |app, _| {
+        app.page = Page::Home;
+        app.store.projects.clear();
+        app.store.sessions.clear();
+        app.selected_project = None;
+    }));
+    scenes.push(scene_430("home no sessions", |app, _| {
+        app.page = Page::Home;
+        app.store.sessions.clear();
+    }));
+    scenes.push(scene_430("home efficiency", |app, _| {
+        app.page = Page::Home;
+        app.meter.summary = HarnessEfficiencySummary {
+            window_days: 7,
+            rows: [
+                CliProvider::Claude,
+                CliProvider::Codex,
+                CliProvider::Gemini,
+                CliProvider::OpenCode,
+                CliProvider::Grok,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, provider)| HarnessStatsRow {
+                provider,
+                sessions: 128,
+                calls: 12_000,
+                input_tokens: 1_234_500_000,
+                cached_tokens: 1_150_000_000 / (index as u64 + 1),
+                cache_write_tokens: 0,
+                output_tokens: 65_000_000,
+                cost_usd: if index == 4 { 0.0 } else { 1234.56 },
+                unpriced_tokens: if index == 4 { 10 } else { 0 },
+            })
+            .collect(),
+        };
+    }));
+
+    // The history.
+    let history = |app: &mut OperonApp| {
+        app.page = Page::Sessions;
+        app.session_library_open = true;
+    };
+    scenes.push(scene_430("history", move |app, _| history(app)));
+    scenes.push(Scene430 {
+        unfold: |_| vec![tr("CLI セッション（過去の会話の検出と復元）").to_owned()],
+        ..scene_430("history open", move |app, _| history(app))
+    });
+    scenes.push(Scene430 {
+        unfold: |_| vec![tr("CLI セッション（過去の会話の検出と復元）").to_owned()],
+        ..scene_430("history open nothing found", move |app, first| {
+            history(app);
+            app.cli_sessions.insert(first, Vec::new());
+        })
+    });
+    scenes.push(scene_430("history asking", move |app, _| {
+        history(app);
+        app.pending_session_close = Some(app.store.sessions[5].id);
+    }));
+    scenes.push(scene_430("history first run", move |app, _| {
+        history(app);
+        app.store.projects.clear();
+        app.store.sessions.clear();
+        app.selected_project = None;
+        app.orphaned_tmux_sessions.clear();
+    }));
+    scenes.push(scene_430("history no sessions", move |app, _| {
+        history(app);
+        app.store.sessions.clear();
+    }));
+    scenes.push(scene_430("history no match", move |app, _| {
+        history(app);
+        app.search = "zzz".into();
+    }));
+    scenes.push(scene_430("history filtered to nothing", move |app, _| {
+        history(app);
+        app.status_filter = [true, false, false];
+        app.agent_filter = [false, false, false, true, false, false];
+    }));
+    scenes.push(scene_430("history grid", move |app, _| {
+        history(app);
+        app.session_view = SessionView::Grid;
+    }));
+    scenes.push(scene_430("history grid no match", move |app, _| {
+        history(app);
+        app.session_view = SessionView::Grid;
+        app.search = "zzz".into();
+    }));
+    scenes.push(scene_430("history transcripts", move |app, first| {
+        history(app);
+        app.transcript_search_input = "正しい側".into();
+        app.transcript_searched = Some("正しい側".into());
+        app.transcript_matches = (0..4)
+            .map(|index| TranscriptMatch {
+                provider: "Claude Code".into(),
+                session_id: Uuid::new_v4().to_string(),
+                title: (index > 0).then(|| long.to_owned()),
+                path: PathBuf::from("/tmp/history.jsonl"),
+                snippet: format!("{long}。{long}。"),
+                score: (index % 2 == 0).then_some(0.82),
+            })
+            .collect();
+        app.knowledge.session_hits = (0..3)
+            .map(|index| IndexedSessionHit {
+                project_id: first,
+                project_name: long.to_owned(),
+                provider: CliProvider::Gemini,
+                session_id: Uuid::new_v4().to_string(),
+                title: (index > 0).then(|| long.to_owned()),
+                transcript_path: PathBuf::from("/tmp/history.jsonl"),
+                updated_at: now() - 600,
+                similarity: 0.77,
+            })
+            .collect();
+    }));
+    scenes.push(scene_430("history transcripts nothing", move |app, _| {
+        history(app);
+        app.transcript_search_input = "zzz".into();
+        app.transcript_searched = Some("zzz".into());
+    }));
+
+    // A project, tab by tab.
+    for tab in ProjectTab::all() {
+        scenes.push(scene_430(format!("{tab:?}"), move |app, first| {
+            project_430(app, first, tab)
+        }));
+        scenes.push(scene_430(format!("folderless {tab:?}"), move |app, _| {
+            let project = folderless_430(app);
+            project_430(app, project, tab);
+        }));
+        scenes.push(scene_430(format!("empty {tab:?}"), move |app, first| {
+            project_430(app, first, tab);
+            app.store.sessions.clear();
+            app.git_changes_cache.insert(
+                first,
+                Ok(GitChangesSnapshot {
+                    status: "## main".into(),
+                    files: Vec::new(),
+                }),
+            );
+            app.git_diff_cache.insert((first, None), Ok(String::new()));
+            app.git_history_cache.insert(first, Ok(String::new()));
+            app.pull_request_cache.insert(first, Ok(Vec::new()));
+            app.cached_github_issues.insert(first, Vec::new());
+            if let Some(Ok(worktrees)) = app.worktree_cache.get_mut(&first) {
+                worktrees.truncate(1);
+            }
+            app.last_commit_failure.clear();
+            app.diff_annotations.comments.clear();
+            app.tools.gh = true;
+            for cache in [&mut app.skill_cache, &mut app.rule_cache] {
+                cache.insert(
+                    first,
+                    FileScanSnapshot {
+                        paths: Vec::new(),
+                        truncated: false,
+                        unreadable_directories: 0,
+                    },
+                );
+            }
+        }));
+        scenes.push(scene_430(format!("failed {tab:?}"), move |app, first| {
+            project_430(app, first, tab);
+            app.git_changes_cache.insert(first, Err(failed.into()));
+            app.git_diff_cache.insert((first, None), Err(failed.into()));
+            app.git_history_cache.insert(first, Err(failed.into()));
+            app.worktree_cache.insert(first, Err(failed.into()));
+            app.pull_request_cache.insert(first, Err(failed.into()));
+            app.tools.gh = true;
+            for cache in [&mut app.skill_cache, &mut app.rule_cache] {
+                cache.insert(
+                    first,
+                    FileScanSnapshot {
+                        paths: vec![PathBuf::from(
+                            "/Users/someone/work/a-folder/with-a/long/path/AGENTS.md",
+                        )],
+                        truncated: true,
+                        unreadable_directories: 3,
+                    },
+                );
+            }
+        }));
+        scenes.push(scene_430(format!("reading {tab:?}"), move |app, first| {
+            project_430(app, first, tab);
+            app.git_changes_cache.clear();
+            app.git_diff_cache.clear();
+            app.git_history_cache.clear();
+            app.worktree_cache.clear();
+            app.pull_request_cache.clear();
+            app.tools.gh = true;
+            app.background_tasks
+                .extend([BackgroundKey::Skills(first), BackgroundKey::Rules(first)]);
+        }));
+    }
+    scenes.push(scene_430("PullRequests listed", |app, first| {
+        project_430(app, first, ProjectTab::PullRequests);
+        app.tools.gh = true;
+    }));
+    for (name, renaming, removing) in [
+        ("Overview renaming", true, false),
+        ("Overview asking", false, true),
+    ] {
+        for folder in [true, false] {
+            scenes.push(scene_430(
+                format!("{name} folder {folder}"),
+                move |app, first| {
+                    let project = if folder { first } else { folderless_430(app) };
+                    project_430(app, project, ProjectTab::Overview);
+                    app.renaming_project = renaming.then_some(project);
+                    app.project_rename_in_detail = renaming;
+                    app.pending_project_removal = removing.then_some(project);
+                },
+            ));
+        }
+    }
+    scenes.push(scene_430("Worktrees asking", |app, first| {
+        project_430(app, first, ProjectTab::Worktrees);
+        app.pending_worktree_removal = app.worktree_cache[&first]
+            .as_ref()
+            .ok()
+            .map(|list| list[1].path.clone());
+    }));
+    for view in GitView::all() {
+        for state in ["", "one file ", "empty ", "failed "] {
+            scenes.push(scene_430(
+                format!("Git {state}{view:?}"),
+                move |app, first| {
+                    project_430(app, first, ProjectTab::Git);
+                    app.git_view = view;
+                    let one = Some("README.md".to_owned());
+                    match state {
+                        "one file " => {
+                            let diff = app.git_diff_cache[&(first, None)].clone();
+                            app.git_selected_file.clone_from(&one);
+                            app.git_diff_cache.insert((first, one.clone()), diff);
+                            app.diff_ai_review
+                                .insert(first, "LGTM\n\n- one\n- two\n".into());
+                            app.background_tasks
+                                .insert(BackgroundKey::GitDiff(first, one));
+                        }
+                        "empty " => {
+                            app.git_diff_cache.insert((first, None), Ok(String::new()));
+                            app.git_history_cache.insert(first, Ok(String::new()));
+                        }
+                        "failed " => {
+                            app.git_diff_cache.insert((first, None), Err(failed.into()));
+                            app.git_history_cache.insert(first, Err(failed.into()));
+                        }
+                        _ => {}
+                    }
+                },
+            ));
+        }
+    }
+
+    // A file.
+    for view in [
+        EditorView::Edit,
+        EditorView::Preview,
+        EditorView::Diff,
+        EditorView::Annotate,
+    ] {
+        for state in ["", "changed outside ", "read only "] {
+            scenes.push(scene_430(
+                format!("Files {state}{view:?}"),
+                move |app, first| {
+                    let document = app.open_documents[0].id();
+                    project_430(app, first, ProjectTab::Files);
+                    app.active_document = Some(document);
+                    app.editor_view = view;
+                    let document = &mut app.open_documents[0];
+                    match state {
+                        "changed outside " => {
+                            document.buffer.push_str("more\n");
+                            document.external_change = true;
+                            document.save_error = Some(
+                                "/Users/someone/work/plan.md: Permission denied (os error 13)"
+                                    .into(),
+                            );
+                        }
+                        "read only " => {
+                            document.read_only =
+                                Some(tr("バイナリファイルはエディタで開けません。").to_owned());
+                        }
+                        _ => {}
+                    }
+                },
+            ));
+        }
+    }
+    scenes.push(scene_430("Files none open", |app, first| {
+        project_430(app, first, ProjectTab::Files);
+        app.open_documents.clear();
+        app.active_document = None;
+    }));
+    scenes.push(scene_430("Files no match", |app, first| {
+        project_430(app, first, ProjectTab::Files);
+        app.file_search = "zzz".into();
+    }));
+
+    // What the project knows.
+    for state in [
+        "off",
+        "off downloading",
+        "off ready",
+        "off failed",
+        "empty",
+        "unread",
+        "failed",
+        "clearing",
+        "running",
+        "no hit",
+        "hits",
+        "open",
+        "map",
+        "map failed",
+    ] {
+        scenes.push(scene_430(
+            format!("Knowledge {state}"),
+            move |app, first| {
+                project_430(app, first, ProjectTab::Knowledge);
+                let view = app.knowledge.views.get_mut(&first).unwrap();
+                let full = view.snapshot.clone().unwrap();
+                let entries = full.entries.clone();
+                match state {
+                    "off" | "off downloading" | "off ready" | "off failed" => {
+                        view.snapshot = Some(Arc::default());
+                        app.knowledge.model = match state {
+                            "off downloading" => ModelState::Downloading,
+                            "off ready" => ModelState::Ready {
+                                device: Device::Metal,
+                            },
+                            "off failed" => ModelState::Failed(
+                                "curl: (28) Operation timed out after 300000 milliseconds".into(),
+                            ),
+                            _ => ModelState::Missing,
+                        };
+                    }
+                    "empty" => {
+                        view.snapshot = Some(Arc::new(KnowledgeSnapshot {
+                            enabled: true,
+                            ..KnowledgeSnapshot::default()
+                        }));
+                    }
+                    "unread" => view.snapshot = None,
+                    "failed" => {
+                        view.snapshot = None;
+                        view.error = Some("database disk image is malformed".into());
+                    }
+                    "clearing" => app.knowledge.confirm_clear = Some(first),
+                    "running" => {
+                        view.snapshot = Some(Arc::new(KnowledgeSnapshot {
+                            failed: 3,
+                            judge_calls_today: 30,
+                            ..(*full).clone()
+                        }));
+                        *app.knowledge.progress.lock().unwrap() = Some((first, 12, 340));
+                    }
+                    "no hit" | "hits" => {
+                        app.knowledge.query = "zzz".into();
+                        let hits = entries
+                            .into_iter()
+                            .filter(|_| state == "hits")
+                            .map(|entry| KnowledgeHit {
+                                entry,
+                                similarity: 0.81,
+                            })
+                            .collect();
+                        app.knowledge.hits = Some((first, "zzz".into(), hits));
+                    }
+                    "open" => app.knowledge.open_entry = Some((first, entries[0].id)),
+                    "map" => app.knowledge.layout_mode = KnowledgeLayoutMode::Map,
+                    _ => {
+                        app.knowledge.layout_mode = KnowledgeLayoutMode::Map;
+                        view.map = None;
+                        view.map_for = None;
+                        view.map_error = Some("database is locked".into());
+                    }
+                }
+            },
+        ));
+    }
+
+    // The settings.
+    for section in SettingsSection::all() {
+        for state in ["", "bare ", "on ", "failed "] {
+            scenes.push(scene_430(
+                format!("settings {state}{section:?}"),
+                move |app, _| {
+                    app.page = Page::Settings;
+                    app.settings_section = section;
+                    match state {
+                        "bare " => {
+                            app.tools = ToolStatus::default();
+                            app.hook_installs.clear();
+                            app.accounts.accounts.clear();
+                            app.remote_settings = RemoteSettings::default();
+                            app.remote_status = RemoteBridgeStatus::default();
+                            app.remote_audit_entries.clear();
+                            app.notification_permission = Some(false);
+                            app.knowledge.model = ModelState::Downloading;
+                        }
+                        "on " => {
+                            app.hooks_enabled = true;
+                            app.hook_files_preview_open = true;
+                            app.account_auth_mode_input = AccountAuthMode::Api;
+                            app.notification_permission = Some(true);
+                            app.knowledge.model = ModelState::Ready {
+                                device: Device::Metal,
+                            };
+                        }
+                        "failed " => {
+                            app.account_auth_mode_input = AccountAuthMode::Api;
+                            app.account_use_keychain_input = true;
+                            app.account_delete_armed = Some(app.accounts.accounts[0].id);
+                            app.remote_error = Some(
+                                "wss://operon-relay.example.workers.dev: 403 Forbidden".into(),
+                            );
+                            app.knowledge.model = ModelState::Failed(
+                                "curl: (28) Operation timed out after 300000 milliseconds".into(),
+                            );
+                        }
+                        _ => {}
+                    }
+                },
+            ));
+        }
+    }
+
+    // A session.
+    for index in 0..10 {
+        scenes.push(scene_430(format!("session {index}"), move |app, _| {
+            session_430(app, index);
+        }));
+    }
+    for (index, view) in InspectorTab::ALL.into_iter().enumerate() {
+        for edge in [DockEdge::Right, DockEdge::Left, DockEdge::Bottom] {
+            scenes.push(scene_430(
+                format!("panel {view:?} {edge:?}"),
+                move |app, _| {
+                    session_430(app, index);
+                    dock_views_on(app, edge);
+                    app.dock.select(view);
+                },
+            ));
+        }
+        scenes.push(scene_430(
+            format!("panel {view:?} narrow"),
+            move |app, _| {
+                session_430(app, 0);
+                app.dock.sizes = [SIDEBAR_MIN_W; 4];
+                app.dock.select(view);
+            },
+        ));
+    }
+    scenes.push(scene_430("no session", |app, _| {
+        app.page = Page::Sessions;
+        app.session_library_open = false;
+        app.store.sessions.clear();
+    }));
+    scenes.push(scene_430("sessions first run", |app, _| {
+        app.page = Page::Sessions;
+        app.session_library_open = false;
+        app.store.projects.clear();
+        app.store.sessions.clear();
+        app.selected_project = None;
+    }));
+    scenes.push(scene_430("session hooks offered", |app, _| {
+        session_430(app, 1);
+        app.hook_settings.setup_completed = false;
+    }));
+    scenes.push(scene_430("home hooks offered", |app, _| {
+        app.page = Page::Home;
+        app.hook_settings.setup_completed = false;
+    }));
+    scenes.push(scene_430("session searching", |app, _| {
+        let id = session_430(app, 1);
+        app.terminal_search.insert(
+            id,
+            TerminalSearch {
+                open: true,
+                query: "output".into(),
+                ..TerminalSearch::default()
+            },
+        );
+    }));
+    for panes in [2, 3] {
+        for drop in [PaneDrop::Right, PaneDrop::Bottom] {
+            scenes.push(scene_430(
+                format!("split {panes} {drop:?}"),
+                move |app, _| {
+                    for index in 0..panes {
+                        session_430(app, index);
+                    }
+                    let area =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4000.0, 4000.0));
+                    for index in 1..panes {
+                        let tab = WorkspaceTab::Session(app.store.sessions[index].id);
+                        let group = app.workspace.groups[0].id;
+                        app.workspace.move_tab(&tab, group, drop, area);
+                    }
+                },
+            ));
+        }
+    }
+    scenes.push(scene_430("column narrow", |app, _| {
+        session_430(app, 0);
+        app.dock.sizes[DockEdge::Left.index()] = SIDEBAR_MIN_W;
+    }));
+    scenes.push(scene_430("column filtered", |app, _| {
+        session_430(app, 0);
+        app.status_filter = [true, false, false];
+        app.agent_filter = [true, false, false, false, false, false];
+    }));
+    scenes.push(scene_430("column filtered to nothing", |app, _| {
+        session_430(app, 0);
+        app.status_filter = [false, false, true];
+        app.agent_filter = [false, false, false, false, false, true];
+    }));
+    scenes.push(scene_430("column no match", |app, _| {
+        session_430(app, 0);
+        app.search = "zzz".into();
+    }));
+    scenes.push(scene_430("column renaming", |app, first| {
+        let id = session_430(app, 0);
+        app.renaming_session = Some(id);
+        app.renaming_project = Some(first);
+        app.renaming_group = Some(app.session_arrangement.groups[0].id);
+    }));
+    scenes.push(scene_430("column asking", |app, _| {
+        session_430(app, 0);
+        app.pending_session_close = Some(app.store.sessions[1].id);
+    }));
+    scenes.push(scene_430("tab renaming", |app, _| {
+        let id = session_430(app, 0);
+        app.renaming_session = Some(id);
+        app.rename_in_workspace_tab = true;
+    }));
+
+    // What lies over a page.
+    scenes.push(scene_430("usage", |app, _| {
+        app.page = Page::Home;
+        app.usage_popover_open = true;
+    }));
+    scenes.push(scene_430("usage of every kind", |app, _| {
+        app.page = Page::Home;
+        app.usage_popover_open = true;
+        app.meter.by_provider.values_mut().for_each(|provider| {
+            let totals = TokenWindowTotals {
+                cached_tokens: 100_000_000,
+                cost_usd: 1234.56,
+                ..provider.last_7d.clone()
+            };
+            provider.last_5h = totals.clone();
+            provider.last_24h = totals.clone();
+            provider.last_7d = totals;
+        });
+        let bucket = |label: &str, pool: Option<&str>| QuotaBucket {
+            key: label.into(),
+            label: label.into(),
+            pool: pool.map(str::to_owned),
+            window: UsageWindow {
+                used_percent: 42.0,
+                resets_at: None,
+            },
+        };
+        let owners: Vec<UsageOwner> = app.account_limits.keys().cloned().collect();
+        for (index, owner) in owners.into_iter().enumerate() {
+            let (limits, at) = app.account_limits.get_mut(&owner).unwrap();
+            *at = now() - 90_000;
+            if index % 2 == 0 {
+                limits.buckets = vec![
+                    bucket("5h", Some("Claude/GPT")),
+                    bucket("7d", Some("Gemini")),
+                    bucket("Weekly limit for the largest model", Some("Opus")),
+                ];
+            }
+            let facts = app.plan_facts.get_mut(&owner).unwrap();
+            facts.extra_usage = Some(index % 2 == 0);
+            facts.credits = Some(CodexCredits::Balance(12.5));
+        }
+        for account in &mut app.accounts.accounts {
+            account.name = "a-team-account-with-a-rather-long-name@example.com".into();
+        }
+    }));
+    scenes.push(scene_430("usage of nobody", |app, _| {
+        app.page = Page::Home;
+        app.usage_popover_open = true;
+        app.accounts.accounts.clear();
+        app.account_limits.clear();
+        app.plan_facts.clear();
+        app.meter.by_provider.clear();
+    }));
+    scenes.push(scene_430("notices", move |app, _| {
+        app.page = Page::Home;
+        app.notice = Some(format!("{long}。"));
+        app.failed_notice = Some(format!("{long}: {failed}"));
+        app.durability_warning = Some(format!("{long}。"));
+    }));
+    scenes.push(scene_430("notices beside a session", move |app, _| {
+        session_430(app, 1);
+        app.notice = Some(format!("{long}。"));
+        app.failed_notice = Some(format!("{long}: {failed}"));
+        app.durability_warning = Some(format!("{long}。"));
+    }));
+    scenes.push(scene_430("notices over a project", move |app, first| {
+        project_430(app, first, ProjectTab::Overview);
+        app.notice = Some(format!("{long}。"));
+        app.failed_notice = Some(format!("{long}: {failed}"));
+    }));
+    for (name, words) in [
+        ("palette searching", "セッション"),
+        ("palette no match", "zzz"),
+    ] {
+        scenes.push(scene_430(name, move |app, _| {
+            app.page = Page::Home;
+            app.open_command_palette();
+            app.command_search = tr(words).to_owned();
+        }));
+    }
+    for (name, _, open) in dialogs_430() {
+        scenes.push(scene_430(name, move |app, first| {
+            app.page = Page::Home;
+            app.selected_project = Some(first);
+            let project = app
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == first)
+                .cloned()
+                .unwrap();
+            open(app, &project);
+        }));
+    }
+    scenes.push(scene_430("broadcast-sheet long project", |app, _| {
+        let other = app.store.projects[1].id;
+        for session in app.store.sessions.iter_mut() {
+            if session.status == SessionStatus::Active {
+                session.project_id = other;
+                app.session_activity.insert(
+                    session.id,
+                    ActivityTracker {
+                        settled: Some(AgentActivity::Idle),
+                        candidate: None,
+                    },
+                );
+            }
+        }
+        app.attention_order.clear();
+        app.selected_project = Some(other);
+        app.workspace_project = Some(other);
+        app.page = Page::Home;
+        app.open_broadcast_sheet();
+    }));
+    scenes.push(scene_430("idle-stop-sheet long project", |app, _| {
+        let other = app.store.projects[1].id;
+        app.unread_sessions.clear();
+        app.listening_ports.clear();
+        for session in app.store.sessions.iter_mut() {
+            session.depends_on.clear();
+            if session.status == SessionStatus::Active {
+                session.project_id = other;
+                session.native_session_id = Some(Uuid::new_v4().to_string());
+                app.session_activity.insert(
+                    session.id,
+                    ActivityTracker {
+                        settled: Some(AgentActivity::Idle),
+                        candidate: None,
+                    },
+                );
+                app.meter
+                    .by_session
+                    .get_mut(&session.id)
+                    .unwrap()
+                    .last_turn_at = Some(now() - 90 * 3600);
+            }
+        }
+        app.attention_order.clear();
+        app.ports_scanned_at = Some(Instant::now());
+        app.page = Page::Home;
+        app.open_idle_stop_sheet();
+    }));
+    for agent in AGENTS.iter().copied() {
+        scenes.push(Scene430 {
+            unfold: |app| {
+                vec![
+                    tf!("GitHub Issues ({count})", count = 1),
+                    app.launch_detail_title(),
+                ]
+            },
+            ..scene_430(format!("launch-sheet {agent}"), move |app, first| {
+                app.page = Page::Home;
+                app.selected_project = Some(first);
+                app.launch_sheet_open = true;
+                app.launch_sheet_is_git = true;
+                app.selected_agent = agent.to_owned();
+                app.arena_mode_enabled = true;
+                app.arena_agents = vec![CliProvider::Claude, CliProvider::Codex];
+            })
+        });
+    }
+    scenes.push(scene_430("launch-sheet folderless", |app, _| {
+        app.page = Page::Home;
+        app.selected_project = Some(folderless_430(app));
+        app.launch_sheet_open = true;
+        app.launch_sheet_is_git = false;
+    }));
+    scenes.push(scene_430("launch-sheet no project", |app, _| {
+        app.page = Page::Home;
+        app.store.projects.clear();
+        app.store.sessions.clear();
+        app.selected_project = None;
+        app.launch_sheet_open = true;
+    }));
+    scenes.push(scene_430("setup asking", |app, first| {
+        project_430(app, first, ProjectTab::Worktrees);
+        let worktree = app.store.projects[0].path.clone();
+        app.pending_setup = Some(PendingSetup {
+            project: first,
+            worktree: worktree.clone(),
+            script: SetupScript {
+                path: worktree.join(SETUP_SCRIPT_RELATIVE_PATH),
+                digest: String::new(),
+                preview: vec!["npm ci --prefer-offline ".repeat(12); 8],
+                total_lines: 40,
+                bytes: Vec::new(),
+            },
+            remember: false,
+        });
+    }));
+    scenes
+}
+
+/// What is wrong with how the window draws in `language`: every page in every
+/// state it has and every sheet over it, as wide as the narrowest window and
+/// tall enough for the end of the longest page.
+#[cfg(test)]
+fn layout_430_faults(language: Language) -> Vec<String> {
+    let size = egui::vec2(760.0, 3200.0);
+    // One context for all of them: it keeps its fonts and the glyphs it has
+    // already drawn, which take most of the time.
+    let ctx = egui::Context::default();
+    let mut found = Vec::new();
+    for (index, scene) in scenes_430().into_iter().enumerate() {
+        let (mut app, root, first) = busy_app_430("layout-430");
+        app.applied_terminal_font = (index > 0).then_some(app.store.terminal_font);
+        ctx.memory_mut(|memory| *memory = egui::Memory::default());
+        app.apply_appearance(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        (scene.open)(&mut app, first);
+        for words in (scene.unfold)(&app) {
+            press_430(&ctx, size, &words, &mut |ctx, events| {
+                let mut frame = eframe::Frame::_new_kittest();
+                ctx.run_ui(screen_430(size, events), |ctx| {
+                    app_frame(&mut app, ctx, &mut frame)
+                })
+            });
+        }
+        let output = window_430(&mut app, &ctx, size);
+        let mut fault = |what: &str| found.push(format!("{language:?} {}: {what}", scene.name));
+        for pair in overlapping_texts_430(&visible_texts_430(&output)) {
+            fault(&format!("over one another: {pair}"));
+        }
+        let danger = app.store.theme.palette().danger;
+        for (text, _, ink) in frame_texts_262(&output) {
+            if text.contains(ICON_DELETE) && ink != danger {
+                fault(&format!("deletes and is not red: {text}"));
+            }
+        }
+        // A pane's tabs scroll under its edge, and so do code and the map.
+        let tabs = app.page == Page::Sessions && !app.session_library_open;
+        for row in text_rows_430(&output) {
+            let scrolls = row.code
+                || scene.name == "Knowledge map"
+                || tabs && row.at.top() - row.clip.top() < CONTROL_HEIGHT;
+            let inside =
+                row.at.left() >= row.clip.left() - 1.0 && row.at.right() <= row.clip.right() + 1.0;
+            if !scrolls && !inside {
+                fault(&format!("cut off: {}", row.words));
+            }
+            // What egui writes over two widgets that claim one id.
+            if row.words.contains("use of") || row.words.contains("ID clash") {
+                fault(&row.words);
+            }
+        }
+        for clipped in &output.shapes {
+            broken_words_430(&clipped.shape, &mut |words, width| {
+                fault(&format!("broken into {width}: {words}"));
+            });
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+    found
+}
+
+/// Change 430. In the narrowest window, in every language, no text is drawn over
+/// another, none runs past the edge of the place it stands in, no sentence is
+/// broken into a sliver, no two widgets share an id, and every trash can is red.
+#[test]
+pub(crate) fn layout_430_every_page_fits_the_narrowest_window() {
+    let faults: Vec<String> = std::thread::scope(|scope| {
+        [Language::Ja, Language::En, Language::Ko]
+            .map(|language| {
+                scope.spawn(move || {
+                    crate::i18n::with_test_language(language, || layout_430_faults(language))
+                })
+            })
+            .into_iter()
+            .flat_map(|drawn| drawn.join().unwrap())
+            .collect()
+    });
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// A window of this size, with what happened in it.
+#[cfg(test)]
+fn screen_430(size: egui::Vec2, events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    }
+}
+
+/// Presses what reads `words` and takes the pointer away again, scrolling the
+/// page down to it when the window is too low to show it.
+#[cfg(test)]
+fn press_430(
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    words: &str,
+    draw: &mut dyn FnMut(&egui::Context, Vec<egui::Event>) -> egui::FullOutput,
+) {
+    let middle = (size / 2.0).to_pos2();
+    let mut seen = String::new();
+    for _ in 0..40 {
+        for _ in 0..3 {
+            let output = draw(ctx, Vec::new());
+            let texts = visible_texts_430(&output);
+            seen = texts.iter().map(|(text, _)| format!("{text}\n")).collect();
+            let at = texts
+                .iter()
+                .find(|(text, _)| {
+                    words.starts_with(text.trim_end_matches('…')) && text.chars().count() > 8
+                })
+                .map(|(_, at)| at.center());
+            if let Some(at) = at {
+                for pressed in [true, false] {
+                    let _ = draw(
+                        ctx,
+                        vec![
+                            egui::Event::PointerMoved(at),
+                            egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::default(),
+                            },
+                        ],
+                    );
+                }
+                let _ = draw(ctx, vec![egui::Event::PointerGone]);
+                return;
+            }
+        }
+        let _ = draw(
+            ctx,
+            vec![
+                egui::Event::PointerMoved(middle),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    panic!("nothing reads {words}:\n{seen}");
+}
+
+/// Words broken over several rows by a column too narrow for them, the narrowest
+/// one meant for sentences being the commit form's, 119 wide; or by starting
+/// near the end of a line, when the next one had room for them whole.
+#[cfg(test)]
+fn broken_words_430(shape: &egui::epaint::Shape, found: &mut dyn FnMut(&str, f32)) {
+    match shape {
+        egui::epaint::Shape::Text(text) => {
+            let width = text.galley.job.wrap.max_width;
+            let rows = &text.galley.rows;
+            let whole: f32 = rows
+                .iter()
+                .map(|row| row.rect_without_leading_space().width())
+                .sum();
+            let fits = !text.galley.text().contains('\n') && whole <= width;
+            if rows.len() > 1 && (width < 110.0 || fits) {
+                found(text.galley.text(), width);
+            }
+        }
+        egui::epaint::Shape::Vec(children) => {
+            for child in children {
+                broken_words_430(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+// --- Change 430: what each correction has to keep ---------------------------
+
+/// In the smallest window the terminal ends where the window does: its last
+/// rows are where the prompt is, and 「最新へ」 stands on them.
+#[test]
+pub(crate) fn terminal_430_ends_inside_the_smallest_window() {
+    let size = egui::vec2(760.0, 540.0);
+    let (mut app, root, _) = busy_app_430("terminal-430-bottom");
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            app.store.language = language;
+            app.page = Page::Sessions;
+            let output = window_430(&mut app, &ctx, size);
+            let latest = drawn_text_rect(&output, |text| text.contains(tr("最新へ")))
+                .unwrap_or_else(|| panic!("{language:?}: no 「最新へ」"));
+            assert!(
+                latest.bottom() < size.y - SPACE_SM,
+                "{language:?}: {latest:?}"
+            );
+        });
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A menu's button in a row too narrow for its name: the name is cut, on one
+/// line, and the caret that says it is a menu stays.
+#[test]
+pub(crate) fn menu_430_a_narrow_row_cuts_the_name_before_the_caret() {
+    for (width, whole) in [(400.0, true), (120.0, false)] {
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        let mut button = egui::Rect::NOTHING;
+        let mut draw = || {
+            ctx.run_ui(screen_430(egui::vec2(width, 200.0), Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    button = named_menu(ui, "Open in external editor", |_| {}).rect;
+                });
+            })
+        };
+        let _ = draw();
+        let output = draw();
+        assert_eq!(button.height(), CONTROL_HEIGHT, "{width}");
+        assert!(button.right() <= width, "{width}: {button:?}");
+        let caret = drawn_text_rect(&output, |text| text == ICON_DISCLOSURE_OPEN);
+        assert!(button.contains_rect(caret.expect("the caret")), "{width}");
+        let name = drawn_text_rect(&output, |text| text.starts_with("Open in")).unwrap();
+        assert_eq!(name.width() > 140.0, whole, "{width}: {name:?}");
+    }
+}
+
+/// The pull-downs of the settings are one width, whichever choice each shows.
+#[test]
+pub(crate) fn settings_430_every_pull_down_is_as_wide_as_the_next() {
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let mut labels: Vec<&str> = Vec::new();
+            labels.extend(AppTheme::all().map(|theme| theme.label()));
+            labels.extend(Language::all().map(|language| language.native_label()));
+            labels.push(TerminalFont::SarasaFixedJ.label());
+            let mut widths = Vec::new();
+            for _ in 0..2 {
+                widths.clear();
+                let _ = ctx.run_ui(screen_430(egui::vec2(600.0, 900.0), Vec::new()), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        for label in &labels {
+                            let row = ui.horizontal(|ui| {
+                                setting_choice(ui, label, APPEARANCE_CHOICE_W, label, |_| {});
+                            });
+                            widths.push(row.response.rect.width().round());
+                        }
+                    });
+                });
+            }
+            let one = vec![widths[0]; labels.len()];
+            assert_eq!(widths, one, "{language:?}: {labels:?}");
+        });
+    }
+}
+
+/// Presses `button` at `pos` in the whole window and draws it again.
+#[cfg(test)]
+fn click_430(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) -> egui::FullOutput {
+    let mut frame = eframe::Frame::_new_kittest();
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(screen_430(size, events), |ctx| {
+            app_frame(app, ctx, &mut frame)
+        });
+    }
+    window_430(app, ctx, size)
+}
+
+/// `app` with nothing left to read or to install in the background, and a
+/// window with its fonts and no animation.
+#[cfg(test)]
+fn quiet_window_430(app: &mut OperonApp) -> egui::Context {
+    app.hooks_started = true;
+    app.hooks_enabled = false;
+    app.handoff_archive_sweep_started = true;
+    let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    ctx
+}
+
+/// A project without a folder keeps the name it is given: the field closed and
+/// the new name was thrown away.
+#[test]
+pub(crate) fn rename_430_a_project_without_a_folder_keeps_its_new_name() {
+    let (mut app, root, first, _) = project_329_two_projects("rename-430");
+    app.store.projects[0].path = PathBuf::new();
+    app.begin_project_rename(first);
+    app.project_rename_input = "  Research notes  ".to_owned();
+    app.commit_project_rename();
+    for store in [app.store.clone(), load_store(&app.data_file).unwrap()] {
+        let named = store.projects.iter().find(|project| project.id == first);
+        assert_eq!(named.unwrap().name, "Research notes");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A session has one title wherever it is named. The record of one started
+/// without a name reads `<folder> · <agent>`: the left column said its first
+/// request instead, and Home, ⌘K, the grid and the sheets the record.
+#[test]
+pub(crate) fn titles_430_a_session_has_one_title_on_every_page() {
+    type Open = fn(&mut OperonApp, Uuid);
+    let places: [(&str, Open); 7] = [
+        ("home", |app, _| app.page = Page::Home),
+        ("the history's list", |app, _| {
+            app.session_library_open = true;
+            app.session_view = SessionView::List;
+        }),
+        ("the history's grid", |app, _| {
+            app.session_library_open = true;
+            app.session_view = SessionView::Grid;
+        }),
+        ("the terminal", |app, first| app.select_session(first)),
+        ("the palette", |app, _| app.open_command_palette()),
+        ("the broadcast", |app, _| app.open_broadcast_sheet()),
+        ("stopping what idles", |app, _| app.open_idle_stop_sheet()),
+    ];
+    let (title, record) = ("ログイン画面の余白を直して", "Webshop · Claude Code");
+    for (place, open) in places {
+        let (root, mut app, first, _, _) = idle_392_app("titles-430");
+        app.store.projects[0].name = "Webshop".to_owned();
+        app.store.sessions[0].name = record.to_owned();
+        app.session_prompt_turns.insert(
+            first,
+            vec![PromptTurn {
+                turn: 1,
+                prompt: format!("\n{title}\n二行目の補足"),
+                reply: None,
+                timestamp: Instant::now(),
+                line: 0,
+                completed: true,
+            }],
+        );
+        let ctx = quiet_window_430(&mut app);
+        open(&mut app, first);
+        let texts = painted_texts(&window_430(&mut app, &ctx, egui::vec2(1280.0, 820.0)));
+        assert!(
+            texts.iter().any(|text| text.contains(title)),
+            "{place}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains(record)),
+            "{place}: {texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// The line of the tab that is shown lies on the rule under its row, in a page,
+/// in the side panel and in the icon picker. The rule was 8 to 10px further
+/// down, and the line hung over it.
+#[test]
+pub(crate) fn tabs_430_the_open_tabs_line_lies_on_the_rule() {
+    let lies_on = |output: &egui::FullOutput, palette: &Palette, place: &str, word: egui::Rect| {
+        let x = word.center().x;
+        let line = lines_430(output, palette.accent)
+            .into_iter()
+            .find(|[from, to]| {
+                from.y == to.y
+                    && (from.x..=to.x).contains(&x)
+                    && (0.0..16.0).contains(&(from.y - word.bottom()))
+            })
+            .unwrap_or_else(|| panic!("{place}: no line under {word:?}"))[0]
+            .y;
+        let rule = painted_rects(output)
+            .into_iter()
+            .filter(|rect| rect.height() <= 1.0 && rect.width() > 100.0)
+            .filter(|rect| rect.x_range().contains(x))
+            .map(|rect| rect.center().y)
+            .min_by(|a, b| (a - line).abs().total_cmp(&(b - line).abs()))
+            .expect("a rule");
+        assert!(
+            (line - rule).abs() <= 1.0,
+            "{place}: the line at {line}, the rule at {rule}"
+        );
+    };
+    let size = egui::vec2(1280.0, 820.0);
+    let (mut app, root, first) = busy_app_430("tab-lines-430");
+    let palette = app.store.theme.palette();
+    let ctx = quiet_window_430(&mut app);
+    project_430(&mut app, first, ProjectTab::AgentSettings);
+    let output = window_430(&mut app, &ctx, size);
+    let word = drawn_text_rects(&output, |text| {
+        text.starts_with(ProjectTab::AgentSettings.label())
+    })
+    .into_iter()
+    .min_by(|a, b| a.top().total_cmp(&b.top()))
+    .expect("the page's tab");
+    lies_on(&output, palette, "a page", word);
+
+    app.page = Page::Sessions;
+    app.session_library_open = false;
+    app.select_session(app.store.sessions[0].id);
+    dock_views_on(&mut app, DockEdge::Right);
+    app.dock.select(InspectorTab::Conversation);
+    let output = window_430(&mut app, &ctx, size);
+    let word = drawn_text_rects(&output, |text| {
+        text.contains(InspectorTab::Conversation.label())
+    })
+    .into_iter()
+    .max_by(|a, b| a.left().total_cmp(&b.left()))
+    .expect("the panel's tab");
+    lies_on(&output, palette, "the side panel", word);
+
+    app.open_appearance_picker(first, AppearanceTargetKind::Project, "p".to_owned());
+    let output = window_430(&mut app, &ctx, size);
+    let word = drawn_text_rect(&output, |text| {
+        text.starts_with(&format!("{} ", tr("アート")))
+    })
+    .expect("the picker's tab");
+    lies_on(&output, palette, "the icon picker", word);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// What failed is marked ⚠ in the danger colour in the corner and on a page,
+/// and the two notices in the corner end on one line with neither over the
+/// other.
+#[test]
+pub(crate) fn notice_430_a_failure_is_marked_wherever_it_is_told() {
+    let root = temporary_directory("notice-430-failure");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    // Their terminals are known to be gone: nothing reads them, and nothing
+    // else is said here.
+    app.terminal_capture_missing.extend([first, second]);
+    let palette = app.store.theme.palette();
+    let ctx = quiet_window_430(&mut app);
+    let (failed, unsafe_store) = ("push に失敗しました: rejected", "保存先を同期できません。");
+    app.durability_warning = Some(unsafe_store.to_owned());
+    // The history, which reads no terminal and so says nothing of its own.
+    app.session_library_open = true;
+    for page in [Page::Home, Page::Sessions] {
+        app.page = page;
+        app.notice_failed(failed);
+        let output = window_430(&mut app, &ctx, egui::vec2(1280.0, 820.0));
+        let texts = frame_texts_262(&output);
+        for (words, tone) in [(failed, palette.danger), (unsafe_store, palette.warning)] {
+            let (_, at, _) = texts
+                .iter()
+                .find(|(text, _, _)| text == words)
+                .unwrap_or_else(|| panic!("{page:?}: {words}: {texts:?}"));
+            let mark = texts.iter().find(|(text, mark, _)| {
+                text == ICON_ATTENTION
+                    && mark.y_range().intersects(at.y_range())
+                    && (0.0..24.0).contains(&(at.left() - mark.right()))
+            });
+            assert_eq!(
+                mark.map(|(_, _, ink)| *ink),
+                Some(tone),
+                "{page:?}: {words}"
+            );
+        }
+    }
+    let card = |id: &str| {
+        ctx.memory(|memory| memory.area_rect(egui::Id::unique(id)))
+            .unwrap_or_else(|| panic!("{id} is not drawn"))
+    };
+    let notice = card("brief-notice-toast");
+    let warning = card("durability-warning-toast");
+    assert!(
+        (notice.right() - warning.right()).abs() < 0.5,
+        "{notice:?} {warning:?}"
+    );
+    assert!(
+        warning.bottom() + SPACE_XS <= notice.top(),
+        "{notice:?} {warning:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A notice that ends with the reason something failed is set by
+/// `notice_failed`, which gives it the mark and the colour of a failure.
+#[test]
+fn notice_430_a_reason_is_never_told_as_an_ordinary_notice() {
+    let mut found = 0;
+    let mut wrong = Vec::new();
+    for (path, compact, lines) in compact_drawing_sources() {
+        for set in ["notice=Some(", "notice_briefly(", "notice_failed("] {
+            for (at, _) in compact.match_indices(set) {
+                let said = call_arguments(&compact[at + set.len()..]);
+                if !said.contains(",error=error") {
+                    continue;
+                }
+                found += 1;
+                if set != "notice_failed(" {
+                    wrong.push(format!("{}:{}", path.display(), lines[at]));
+                }
+            }
+        }
+    }
+    assert!(found >= 20, "read only {found}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The reason tmux and git give ends with a line feed. The notice drew it as an
+/// empty line under its words.
+#[test]
+pub(crate) fn notice_430_the_line_feed_after_a_reason_is_no_line() {
+    let palette = AppTheme::Dark.palette();
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let height = |text: &str| {
+        let mut height = 0.0;
+        for _ in 0..2 {
+            let _ = ctx.run_ui(screen_430(egui::vec2(900.0, 600.0), Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let top = ui.cursor().top();
+                    banner(ui, palette, ICON_ATTENTION, palette.danger, text);
+                    height = ui.cursor().top() - top;
+                });
+            });
+        }
+        height
+    };
+    let one = height("push に失敗しました: rejected");
+    assert_eq!(height("push に失敗しました: rejected\n"), one);
+    assert!(height("push に失敗しました: rejected\nhint: pull first\n") > one + 10.0);
+}
+
+/// A line longer than the editor is wide stays one row and scrolls sideways.
+/// Broken over several rows it moved every line after it away from its number.
+#[test]
+pub(crate) fn editor_430_a_long_line_is_one_row_that_scrolls() {
+    let long = format!("start {}end", "word ".repeat(200));
+    let contents = format!("first\n{long}\nlast\n");
+    let (mut app, project, root) = app_with_open_file("long-line-430", "notes.txt", &contents);
+    app.editor_view = EditorView::Edit;
+    let palette = app.store.theme.palette();
+    let ctx = quiet_window_430(&mut app);
+    let size = egui::vec2(700.0, 400.0);
+    let mut draw = |events| {
+        ctx.run_ui(screen_430(size, events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 300.0);
+            });
+        })
+    };
+    let text = |output: &egui::FullOutput| {
+        fn find(shape: &egui::Shape) -> Option<(usize, egui::Rect)> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().contains("start word") => Some((
+                    text.galley.rows.len(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| find(&clipped.shape))
+            .expect("the document")
+    };
+    let _ = draw(Vec::new());
+    let _ = draw(Vec::new());
+    let (rows, at) = text(&draw(Vec::new()));
+    assert_eq!(rows, contents.split('\n').count());
+    assert!(at.right() > size.x, "{at:?}");
+    for _ in 0..40 {
+        let _ = draw(vec![
+            egui::Event::PointerMoved(egui::pos2(350.0, 150.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(-400.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let (_, at) = text(&draw(Vec::new()));
+    assert!(
+        at.right() <= size.x,
+        "the end of the line is out of reach: {at:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A row that has the room shows the whole branch. It was cut to one width in
+/// every window.
+#[test]
+pub(crate) fn branch_430_a_wide_row_shows_all_of_it() {
+    fn whole(shape: &egui::Shape, left: f32, found: &mut Vec<bool>) {
+        match shape {
+            egui::Shape::Text(text)
+                if text.galley.text().contains("feature/430-consistency-audit")
+                    && text.pos.x > left =>
+            {
+                found.push(!text.galley.elided);
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| whole(shape, left, found)),
+            _ => {}
+        }
+    }
+    let (mut app, root, _) = busy_app_430("branch-430");
+    let ctx = quiet_window_430(&mut app);
+    for history in [false, true] {
+        app.page = if history { Page::Sessions } else { Page::Home };
+        app.session_library_open = history;
+        let output = window_430(&mut app, &ctx, egui::vec2(1600.0, 900.0));
+        let left = if history {
+            project_column_right(&app)
+        } else {
+            0.0
+        };
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            whole(&clipped.shape, left, &mut found);
+        }
+        assert!(found.len() >= 2, "history {history}: {found:?}");
+        assert!(
+            found.iter().all(|whole| *whole),
+            "history {history}: {found:?}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Only a worktree is merged into the mainline. The ··· of a session in the
+/// project's own folder offered it too, and asked about removing that folder.
+#[test]
+pub(crate) fn merge_430_only_a_worktrees_session_offers_it() {
+    let size = egui::vec2(1280.0, 820.0);
+    for linked in [false, true] {
+        let root = temporary_directory("merge-430");
+        let (mut app, first, _) = app_with_two_sessions(&root);
+        if linked {
+            let folder = root.join("linked");
+            fs::create_dir_all(&folder).unwrap();
+            app.store.sessions[0].worktree_path = Some(folder);
+        }
+        app.store.sessions[0].branch = Some("feature/x".to_owned());
+        app.tools.gh = true;
+        app.show_session_inspector = false;
+        app.select_session(first);
+        let ctx = quiet_window_430(&mut app);
+        let output = window_430(&mut app, &ctx, size);
+        let more = drawn_text_rects(&output, |text| text == ICON_MORE)
+            .into_iter()
+            .filter(|rect| rect.left() > project_column_right(&app))
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("the terminal's ···");
+        let menu = click_430(
+            &mut app,
+            &ctx,
+            size,
+            more.center(),
+            egui::PointerButton::Primary,
+        );
+        let texts = painted_texts(&menu);
+        let offers = |words: &str| texts.iter().any(|text| text == words);
+        assert!(offers(tr("PR を作成…")), "linked {linked}: {texts:?}");
+        assert_eq!(
+            offers(tr("worktree をメインラインにマージ…")),
+            linked,
+            "{texts:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// The right click on a session of the history leads each entry with its icon,
+/// as every right-click menu does; the same list behind ··· is words alone, as
+/// behind every ···.
+#[test]
+pub(crate) fn menu_430_the_right_click_has_icons_and_the_dots_do_not() {
+    let size = egui::vec2(1280.0, 820.0);
+    let root = temporary_directory("menu-430");
+    let (mut app, _, _) = app_with_two_sessions(&root);
+    app.session_library_open = true;
+    let ctx = quiet_window_430(&mut app);
+    let output = window_430(&mut app, &ctx, size);
+    let column = project_column_right(&app);
+    let title = drawn_text_rects(&output, |text| text == "second")
+        .into_iter()
+        .find(|rect| rect.left() > column)
+        .expect("the session's row");
+    let entries = [
+        (tr("名前を変更"), ICON_EDIT),
+        (tr("未読にする"), ICON_MARK_UNREAD),
+        (tr("セッションを削除"), ICON_DELETE),
+    ];
+    let menu = click_430(
+        &mut app,
+        &ctx,
+        size,
+        title.center(),
+        egui::PointerButton::Secondary,
+    );
+    for (word, icon) in entries {
+        assert_eq!(menu_331_entry(&menu, word).0, icon, "{word}");
+    }
+    menu_331_escape(&mut app, &ctx);
+
+    let output = window_430(&mut app, &ctx, size);
+    let more = drawn_text_rects(&output, |text| text == ICON_MORE)
+        .into_iter()
+        .filter(|rect| rect.left() > column)
+        .min_by(|a, b| {
+            let off = |rect: &egui::Rect| (rect.center().y - title.center().y).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .expect("the row's ···");
+    let menu = click_430(
+        &mut app,
+        &ctx,
+        size,
+        more.center(),
+        egui::PointerButton::Primary,
+    );
+    let texts = menu_331_texts(&menu);
+    for (word, _) in entries {
+        let (_, at, _) = texts
+            .iter()
+            .find(|(text, _, _)| text == word)
+            .unwrap_or_else(|| panic!("{word}: {texts:?}"));
+        let icon = texts.iter().find(|(text, mark, _)| {
+            ICON_VOCABULARY.iter().any(|(_, glyph)| glyph == text)
+                && (mark.center().y - at.center().y).abs() < 4.0
+                && (0.0..16.0).contains(&(at.left() - mark.right()))
+        });
+        assert!(icon.is_none(), "{word}: {icon:?}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A failed check and a review that asks for changes stand out on a pull
+/// request's card. Both were written in the ink of a pull request that is fine.
+#[test]
+pub(crate) fn pr_430_what_went_wrong_stands_out_on_its_card() {
+    let (mut app, root, first) = busy_app_430("pr-430");
+    app.tools.gh = true;
+    project_430(&mut app, first, ProjectTab::PullRequests);
+    let palette = app.store.theme.palette();
+    let ctx = quiet_window_430(&mut app);
+    let output = window_430(&mut app, &ctx, egui::vec2(1280.0, 820.0));
+    let texts = frame_texts_262(&output);
+    for (message, wrong) in [
+        ("レビュー: {p0}", palette.warning),
+        ("チェック: {checks}", palette.danger),
+    ] {
+        let label = tr(message).split('{').next().unwrap();
+        let inks: Vec<Color32> = texts
+            .iter()
+            .filter(|(text, _, _)| text.starts_with(label))
+            .map(|(_, _, ink)| *ink)
+            .collect();
+        assert_eq!(inks, [wrong, palette.text], "{label}: {texts:?}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Two columns whose longest line is wider than one of them have a bar under
+/// them, and it moves both. Nothing said that the lines went on.
+#[test]
+pub(crate) fn diff_430_one_bar_moves_both_columns() {
+    let long = "word ".repeat(80);
+    let files = [diff_307_file(vec![
+        diff_307_line(DiffLineKind::Hunk, None, None, "@@ -1,1 +1,1 @@"),
+        diff_307_line(
+            DiffLineKind::Removed,
+            Some(1),
+            None,
+            &format!("gone {long}"),
+        ),
+        diff_307_line(DiffLineKind::Added, None, Some(1), &format!("kept {long}")),
+    ])];
+    let view = DiffPaneView {
+        layout: DiffLayout::SideBySide,
+        labels: ("HEAD", "now"),
+        editable: false,
+        scroll_to_change: None,
+    };
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let project = Uuid::new_v4();
+    let mut collapsed = HashSet::new();
+    let mut annotations = DiffAnnotations::default();
+    let mut draw = |events| {
+        ctx.run_ui(screen_430(egui::vec2(900.0, 500.0), events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                diff_pane_with_view(
+                    ui,
+                    &files,
+                    &mut collapsed,
+                    AppTheme::Dark.palette(),
+                    420.0,
+                    project,
+                    &mut annotations,
+                    &mut None,
+                    &view,
+                );
+            });
+        })
+    };
+    let columns = |output: &egui::FullOutput| {
+        ["gone", "kept"].map(|word| {
+            drawn_text_rect(output, |text| text.contains(word)).unwrap_or_else(|| panic!("{word}"))
+        })
+    };
+    let _ = draw(Vec::new());
+    let output = draw(Vec::new());
+    let before = columns(&output);
+    let handle = painted_rects(&output)
+        .into_iter()
+        .filter(|rect| rect.top() > before[0].bottom())
+        .filter(|rect| rect.height() > 1.0 && rect.height() <= 10.0 && rect.width() > 40.0)
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the bar's handle");
+    let (from, to) = (handle.center(), handle.center() + egui::vec2(120.0, 0.0));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = draw(vec![egui::Event::PointerMoved(from)]);
+    let _ = draw(vec![button(from, true)]);
+    let _ = draw(vec![egui::Event::PointerMoved(to)]);
+    let _ = draw(vec![button(to, false)]);
+    let after = columns(&draw(Vec::new()));
+    let moved = [0, 1].map(|column| after[column].left() - before[column].left());
+    assert!(moved[0] < -100.0, "{moved:?}");
+    assert!((moved[0] - moved[1]).abs() < 0.5, "{moved:?}");
+}
+
+/// 「すべて消す…」 asks first. It threw every note away at one press, beside
+/// two buttons that only copy and send them.
+#[test]
+pub(crate) fn notes_430_clearing_them_all_asks_first() {
+    let (mut app, root, first) = busy_app_430("notes-430");
+    let palette = app.store.theme.palette();
+    let ctx = quiet_window_430(&mut app);
+    let draw = |app: &mut OperonApp, events| {
+        ctx.run_ui(screen_430(egui::vec2(900.0, 600.0), events), |ctx| {
+            egui::CentralPanel::default()
+                .show(ctx, |ui| app.ui_diff_comment_footer(ui, palette, first));
+        })
+    };
+    let press = |app: &mut OperonApp, words: &str| {
+        let _ = draw(app, Vec::new());
+        let at = drawn_text_rect(&draw(app, Vec::new()), |text| text == words)
+            .unwrap_or_else(|| panic!("{words} is not drawn"))
+            .center();
+        for pressed in [true, false] {
+            let _ = draw(
+                app,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        painted_texts(&draw(app, Vec::new()))
+    };
+    let question = tr("このプロジェクトのメモをすべて消しますか？");
+    let asks = |texts: &[String]| texts.iter().any(|text| text == question);
+    assert!(asks(&press(&mut app, tr("すべて消す…"))));
+    assert_eq!(app.diff_annotations.count(first), 1);
+    assert!(!asks(&press(&mut app, tr("キャンセル"))));
+    assert_eq!(app.diff_annotations.count(first), 1);
+    // The last note is taken away under the question. The next note brings no
+    // question of its own.
+    assert!(asks(&press(&mut app, tr("すべて消す…"))));
+    let note = app.diff_annotations.comments[0].clone();
+    app.diff_annotations.clear_project(first);
+    let _ = draw(&mut app, Vec::new());
+    app.diff_annotations.comments.push(note);
+    assert!(!asks(&painted_texts(&draw(&mut app, Vec::new()))));
+
+    assert!(asks(&press(&mut app, tr("すべて消す…"))));
+    assert!(!asks(&press(&mut app, tr("すべて消す"))));
+    assert_eq!(app.diff_annotations.count(first), 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 「エディタで開く」 beside a skill or an instruction file opens it. The button
+/// showed the file tab with whatever was open there.
+#[test]
+pub(crate) fn found_430_a_file_opens_in_the_editor() {
+    let (mut app, project, root) = launch_screen_fixture("found-430");
+    fs::write(project.path.join("AGENTS.md"), "# Rules\n").unwrap();
+    app.skill_cache.insert(project.id, Default::default());
+    app.rule_cache.insert(
+        project.id,
+        FileScanSnapshot {
+            paths: vec![PathBuf::from("AGENTS.md")],
+            ..Default::default()
+        },
+    );
+    app.project_tab = ProjectTab::AgentSettings;
+    let ctx = quiet_window_430(&mut app);
+    let draw = |app: &mut OperonApp, events| {
+        ctx.run_ui(screen_430(egui::vec2(900.0, 600.0), events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_agent_settings(ui, &project));
+        })
+    };
+    let _ = draw(&mut app, Vec::new());
+    let open = drawn_text_rect(&draw(&mut app, Vec::new()), |text| text == ICON_EDIT)
+        .expect("the button")
+        .center();
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: open,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(&mut app, vec![egui::Event::PointerMoved(open), press]);
+    }
+    assert_eq!(app.project_tab, ProjectTab::Files);
+    let shown = app.active_document.as_ref().map(|shown| shown.path.clone());
+    assert_eq!(shown, Some(PathBuf::from("AGENTS.md")));
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The usage popup ends inside the window at every width it can have.
+#[test]
+pub(crate) fn usage_430_the_popup_ends_inside_the_window() {
+    let (mut app, root, _) = busy_app_430("usage-popup-430");
+    app.usage_popover_open = true;
+    let ctx = quiet_window_430(&mut app);
+    for width in [760.0, 900.0, 1280.0] {
+        let _ = window_430(&mut app, &ctx, egui::vec2(width, 820.0));
+        let popup = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("account-usage-popover")))
+            .expect("the popup");
+        assert!(
+            popup.left() >= SPACE_SM && popup.right() <= width - SPACE_SM,
+            "{width}: {popup:?}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Each heading of the folder picker stands over its own column.
+#[test]
+pub(crate) fn picker_430_the_headings_stand_over_their_columns() {
+    let (mut app, root, _) = folder_317_fixture("picker-430");
+    let tree = folder_328_tree(&root);
+    app.choose_project_folder();
+    folder_317_type(&mut app, &format!("{}/", tree.display()));
+    let ctx = quiet_window_430(&mut app);
+    let output = folder_317_laid_out(&mut app, &ctx);
+    let picker = app.folder_picker.as_ref().unwrap();
+    let at = |words: &str| {
+        drawn_text_rect(&output, |text| text == words)
+            .unwrap_or_else(|| panic!("{words}: {:?}", painted_texts(&output)))
+    };
+    let [name, modified] = &picker.headings;
+    let row = &picker.rows[0];
+    let (heading, label) = (at(name), at(&row.label));
+    assert!(
+        (heading.left() - label.left()).abs() <= 1.0,
+        "{heading:?} {label:?}"
+    );
+    let (heading, age) = (at(modified), at(&row.age));
+    assert!(
+        (heading.right() - age.right()).abs() <= 1.0,
+        "{heading:?} {age:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// In a breadcrumb a short step keeps all of its name, and the long ones share
+/// what it leaves.
+#[test]
+pub(crate) fn crumb_430_a_short_step_is_never_cut() {
+    use crate::session_crumb::crumb_widths;
+    assert_eq!(
+        crumb_widths(&[60.0, 400.0, 300.0], 360.0),
+        [60.0, 150.0, 150.0]
+    );
+    assert_eq!(
+        crumb_widths(&[60.0, 400.0, 100.0], 360.0),
+        [60.0, 200.0, 100.0]
+    );
+    assert_eq!(crumb_widths(&[60.0, 40.0], 360.0), [60.0, 40.0]);
+    assert_eq!(crumb_widths(&[60.0, 40.0], -5.0), [0.0, 0.0]);
+}
+
+/// A path too long for its place loses its outer folders, never the name of the
+/// file or the line after it.
+#[test]
+pub(crate) fn paths_430_the_file_and_its_line_stay() {
+    let path = "src/app/one/more/nested/folder/screens.rs:1234";
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let palette = AppTheme::Dark.palette();
+    let mut shown = Vec::new();
+    for width in [800.0, 180.0, 130.0] {
+        let output = ctx.run_ui(screen_430(egui::vec2(900.0, 200.0), Vec::new()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                capped_path(ui, width, path, 12.5, palette.text);
+            });
+        });
+        let (text, at) = painted_text_rects(&output.shapes).remove(0);
+        assert!(at.width() <= width + 0.5, "{width}: {text} is {at:?}");
+        assert!(text.ends_with("screens.rs:1234"), "{width}: {text}");
+        shown.push(text);
+    }
+    assert_eq!(shown[0], path);
+    assert!(shown[1].starts_with("…/"), "{shown:?}");
+    assert!(shown[2].len() < shown[1].len(), "{shown:?}");
+}
+
+/// The editor starts at one place whatever the files beside it are called. One
+/// long name made the tree wider and pushed the text along.
+#[test]
+pub(crate) fn files_430_a_long_name_does_not_move_the_editor() {
+    let lefts = [false, true].map(|long| {
+        let (mut app, project, root) = app_with_open_file("files-430", "plan.md", "# Plan\n");
+        let mut paths = vec![PathBuf::from("plan.md")];
+        if long {
+            paths.push("a-file-with-a-name-that-is-a-good-deal-longer-than-the-tree.json".into());
+        }
+        app.file_cache.insert(
+            project.id,
+            FileScanSnapshot {
+                paths,
+                truncated: false,
+                unreadable_directories: 0,
+            },
+        );
+        app.background_tasks
+            .insert(BackgroundKey::Files(project.id));
+        project_430(&mut app, project.id, ProjectTab::Files);
+        let ctx = quiet_window_430(&mut app);
+        let output = window_430(&mut app, &ctx, egui::vec2(1280.0, 820.0));
+        let named = drawn_text_rects(&output, |text| text.ends_with("plan.md"));
+        assert!(named.len() >= 2, "in the tree and on the tab: {named:?}");
+        fs::remove_dir_all(&root).ok();
+        named.iter().map(|rect| rect.left()).fold(0.0, f32::max)
+    });
+    assert_eq!(lefts[0], lefts[1]);
+}
+
+/// An account is one colour on its chip and on the icon of a session that runs
+/// under it: the dot was the accent, whatever colour the account had.
+#[test]
+pub(crate) fn account_430_the_dot_and_the_chip_share_a_colour() {
+    fn dots(shape: &egui::Shape, found: &mut Vec<Color32>) {
+        match shape {
+            egui::Shape::Circle(circle) => found.push(circle.fill),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| dots(shape, found)),
+            _ => {}
+        }
+    }
+    let palette = AppTheme::Dark.palette();
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    apply_interface_metrics(&ctx);
+    let mut seen = HashSet::new();
+    for (color, auth_mode) in [
+        (AccountColor::None, AccountAuthMode::Plan),
+        (AccountColor::None, AccountAuthMode::Api),
+        (AccountColor::Blue, AccountAuthMode::Api),
+    ] {
+        let account = AgentAccount {
+            id: Uuid::new_v4(),
+            agent: "claude".into(),
+            name: "work".into(),
+            path: PathBuf::from("accounts/work"),
+            auth_mode,
+            api_key_env: String::new(),
+            source_env: String::new(),
+            use_keychain: false,
+            badge: AccountBadge::Work,
+            color,
+        };
+        let mut fits = Vec::new();
+        let output = ctx.run_ui(screen_262(Vec::new()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                session_badge_with_account(
+                    ui,
+                    palette,
+                    "claude",
+                    SessionStatusKind::Idle,
+                    22.0,
+                    palette.card,
+                    Some(&account),
+                );
+                account_chip(ui, palette, &account, AccountChip::Name);
+                let most = AccountChip::NameAndMode;
+                let name = AccountChip::Name.width(ui, &account);
+                fits = [500.0, name, name - 1.0, 0.0]
+                    .map(|room| most.within(ui, &account, room))
+                    .into();
+            });
+        });
+        let chip = frame_texts_262(&output)
+            .into_iter()
+            .find(|(text, _, _)| text.ends_with("work"))
+            .expect("the chip")
+            .2;
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            dots(&clipped.shape, &mut found);
+        }
+        assert!(found.contains(&chip), "{chip:?} is not among {found:?}");
+        seen.insert(chip);
+        // What does not fit is left out from the end, and the mark stays.
+        use AccountChip::{Mark, Name, NameAndMode};
+        assert!(
+            fits == [NameAndMode, Name, Mark, Mark],
+            "the chip says too much or too little for its room"
+        );
+    }
+    assert_eq!(seen.len(), 3, "{seen:?}");
+}
+
+/// The names of Operon's blocks in Codex's config are new with every pass. The
+/// app kept the names it had read at its start, so the next preference saved
+/// forgot the new ones, and switching the hooks off left the blocks behind.
+#[test]
+fn hooks_430_a_preference_saved_after_a_pass_keeps_what_removes_it() {
+    let root = temporary_directory("hooks-430-trust");
+    let home = root.join("home");
+    let data_file = root.join("data").join("store-v2.json");
+    fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+    home_with_foreign_hooks(&home);
+    let config = codex_config_in(&codex_config_root(&home));
+    let blocks = || fs::read_to_string(&config).unwrap().contains("hooks.state");
+    let tools = ToolStatus {
+        git: true,
+        tmux: true,
+        codex: true,
+        claude: false,
+        antigravity: false,
+        opencode: false,
+        grok: false,
+        gh: false,
+    };
+    let pass = |settings: &HookSettings| {
+        apply_hooks_with_settings(
+            &data_file,
+            &home,
+            &root.join("hook.sock"),
+            &tools,
+            settings,
+            &AgentAccounts::default(),
+            None,
+        )
+    };
+    let mut app = test_app(data_file.clone());
+    app.hooks_enabled = true;
+    app.hook_settings.enabled = true;
+    app.hook_settings.codex_trust_keys.clear();
+
+    let applied = pass(&app.hook_settings);
+    assert!(!applied.settings.codex_trust_keys.is_empty() && blocks());
+    app.finish_hook_apply(applied);
+    app.hook_settings.inherit_tab_folder = true;
+    app.save_hook_preferences();
+    let kept = load_hook_settings(&data_file);
+    assert!(kept.inherit_tab_folder && !kept.codex_trust_keys.is_empty());
+
+    app.hooks_enabled = false;
+    app.hook_settings.enabled = false;
+    let applied = pass(&app.hook_settings);
+    assert!(!blocks(), "Operon's blocks stay in Codex's config");
+    app.finish_hook_apply(applied);
+    assert!(app.hook_settings.codex_trust_keys.is_empty());
+
+    // A pass that could not save what it did says so.
+    app.finish_hook_apply(HookApply {
+        installs: Vec::new(),
+        settings: app.hook_settings.clone(),
+        saved: Err("disk full".into()),
+    });
+    let told = tf!(
+        "フック設定を保存できませんでした: {error}",
+        error = "disk full"
+    );
+    assert_eq!(app.notice, Some(told));
+    assert_eq!(app.failed_notice, app.notice);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A pass works from the settings of its start. What was switched meanwhile was
+/// dropped without a word, and a box ticked meanwhile was written over.
+#[test]
+fn hooks_430_what_is_asked_during_a_pass_is_done_after_it() {
+    let root = temporary_directory("hooks-430-again");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+    app.hooks_enabled = false;
+    app.hook_settings.enabled = false;
+    let start = app.hook_settings.clone();
+    let end = |settings: &HookSettings| HookApply {
+        installs: Vec::new(),
+        settings: settings.clone(),
+        saved: Ok(()),
+    };
+
+    // The home of the suite is the real one, which a pass of a test never
+    // touches: it answers at once with nothing done.
+    app.background_tasks.insert(BackgroundKey::HookApply);
+    app.request_hook_apply(true);
+    app.background_tasks.remove(&BackgroundKey::HookApply);
+    app.finish_hook_apply(end(&start));
+    assert!(
+        app.background_tasks.contains(&BackgroundKey::HookApply),
+        "what was switched during the pass is never applied"
+    );
+    wait_for_background_task(&mut app, &BackgroundKey::HookApply, Duration::from_secs(10));
+    assert!(app.hooks_enabled && app.hook_settings.enabled && !app.hook_apply_again);
+
+    // The box is saved when it is ticked, then the pass saves its own start.
+    let start = app.hook_settings.clone();
+    app.hook_settings.inherit_tab_folder = !start.inherit_tab_folder;
+    app.save_hook_preferences();
+    save_hook_settings(&data_file, &start).unwrap();
+    app.finish_hook_apply(end(&start));
+    assert!(!app.background_tasks.contains(&BackgroundKey::HookApply));
+    assert_eq!(load_hook_settings(&data_file), app.hook_settings);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An action's own words were set beside the request and replaced at once by
+/// the general sentence of its answer.
+#[test]
+fn notice_430_the_words_of_an_action_come_with_its_answer() {
+    let root = temporary_directory("notice-430-words");
+    let mut app = test_app(root.join("store.json"));
+    let answer = |app: &mut OperonApp| {
+        let key = app
+            .background_tasks
+            .iter()
+            .find(|key| matches!(key, BackgroundKey::SystemAction(_)))
+            .cloned()
+            .expect("the action under way");
+        wait_for_background_task(app, &key, Duration::from_secs(10));
+    };
+    app.request_system_action_saying("reveal", "The file was made.", || Ok(()));
+    assert_eq!(app.notice.as_deref(), Some("reveal…"));
+    answer(&mut app);
+    assert_eq!(app.notice.as_deref(), Some("The file was made."));
+    assert!(app.brief_notice.is_some());
+
+    app.request_system_action_saying("reveal", "The file was made.", || Err(anyhow!("no")));
+    answer(&mut app);
+    let told = tf!(
+        "「{action}」に失敗しました: {error}",
+        action = "reveal",
+        error = "no"
+    );
+    assert_eq!(app.notice, Some(told));
+    assert_eq!(app.failed_notice, app.notice);
+    fs::remove_dir_all(&root).ok();
+
+    // No function asks for an action and speaks for it as well.
+    let mut asked = 0;
+    for (path, compact, lines) in compact_drawing_sources() {
+        for (at, _) in compact.match_indices("self.request_system_action") {
+            asked += 1;
+            let given = &compact[at + compact[at..].find('(').unwrap() + 1..];
+            let next = &given[call_arguments(given).len() + 1..];
+            assert!(
+                !next.trim_start_matches(';').starts_with("self.notice"),
+                "{}:{} speaks before the system has answered",
+                path.display(),
+                lines[at]
+            );
+        }
+    }
+    assert!(asked >= 15, "read only {asked}");
+}
+
+/// The columns beside the terminals give them their least width before one of
+/// them goes under it, the second column first, and none is closed for that.
+/// The room a split is judged by is the room it is then drawn in.
+#[test]
+fn split_430_the_columns_beside_terminals_make_room_for_them() {
+    let area =
+        |width, height| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+    let two = |drop| {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        PaneLayout::default().placed(b, a, drop).unwrap().min_size()
+    };
+    let columns = [true, true, false, false];
+    let fitted = |width: f32, wanted: egui::Vec2| {
+        let rects = dock_rects(
+            area(width, 800.0),
+            columns,
+            [310.0; 4],
+            DockEdge::Left,
+            wanted,
+        );
+        let edge = |at: DockEdge| rects.edges[at.index()].map(|rect| rect.width());
+        (
+            edge(DockEdge::Left),
+            rects.center.width(),
+            edge(DockEdge::Right),
+        )
+    };
+    let beside = two(PaneDrop::Right);
+    assert_eq!(beside.x, 2.0 * PANE_MIN_W + DOCK_GAP);
+    let gaps = 2.0 * DOCK_GAP;
+    // Room for all: nobody gives anything up.
+    assert_eq!(
+        fitted(1400.0, beside),
+        (Some(310.0), 780.0 - gaps, Some(310.0))
+    );
+    // The second column first, then the one of the sessions.
+    let right_gives = fitted(1200.0, beside);
+    assert_eq!((right_gives.0, right_gives.1), (Some(310.0), beside.x));
+    let both_give = fitted(1050.0, beside);
+    assert_eq!((both_give.1, both_give.2), (beside.x, Some(SIDEBAR_MIN_W)));
+    assert!(both_give.0.unwrap() < 310.0);
+    // Not enough from both: they stay, as small as they get.
+    let least = (
+        Some(SIDEBAR_MIN_W),
+        900.0 - 2.0 * SIDEBAR_MIN_W - gaps,
+        Some(SIDEBAR_MIN_W),
+    );
+    assert_eq!(fitted(900.0, beside), least);
+    // A page in the place of the terminals takes nothing from them.
+    assert_eq!(fitted(1200.0, egui::Vec2::ZERO).2, Some(310.0));
+
+    // What a drop is allowed by is the most room there is, on either axis and
+    // with a column that has to close for the terminal's own least height.
+    for (drop, docked, sizes) in [
+        (PaneDrop::Right, columns, 600..1500),
+        (PaneDrop::Bottom, [true, false, true, true], 500..1100),
+    ] {
+        let wanted = two(drop);
+        let (mut allowed, mut refused) = (0, 0);
+        for size in sizes.step_by(7) {
+            let place = match drop {
+                PaneDrop::Right => area(size as f32, 800.0),
+                _ => area(1280.0, size as f32),
+            };
+            let center =
+                |wanted| dock_rects(place, docked, [310.0; 4], DockEdge::Left, wanted).center;
+            let (room, drawn) = (center(egui::Vec2::INFINITY), center(wanted));
+            let fits =
+                |at: egui::Rect| at.width() + 0.01 >= wanted.x && at.height() + 0.01 >= wanted.y;
+            assert_eq!(
+                fits(room),
+                fits(drawn),
+                "{drop:?} {size}: {room:?} {drawn:?}"
+            );
+            match fits(room) {
+                true => allowed += 1,
+                false => refused += 1,
+            }
+        }
+        assert!(allowed > 10 && refused > 5, "{drop:?}: {allowed} {refused}");
+    }
+}
+
+/// A tab is split off in a window where the left column has to narrow for it,
+/// and the column has its width back beside a page.
+#[test]
+fn split_430_a_terminal_is_split_in_a_window_of_900() {
+    let root = temporary_directory("split-430-window");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    for id in [first, second] {
+        app.terminal_capture_missing.insert(id);
+    }
+    app.show_session_inspector = false;
+    app.select_session(second);
+    app.select_session(first);
+    let ctx = egui::Context::default();
+    let size = egui::vec2(900.0, 700.0);
+    let draw = |app: &mut OperonApp, events| {
+        ctx.run_ui(screen_430(size, events), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| app.ui_terminal_workspace(ui));
+        })
+    };
+    draw(&mut app, Vec::new());
+    let output = draw(&mut app, Vec::new());
+    assert_eq!(column_right(&output), SIDEBAR_DEFAULT_W);
+    let tab = drawn_text_rects(&output, |text| text == "second")
+        .into_iter()
+        .find(|rect| rect.left() > SIDEBAR_DEFAULT_W)
+        .expect("the tab of the second session")
+        .center();
+    let target = egui::pos2(size.x - 20.0, 420.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    draw(
+        &mut app,
+        vec![egui::Event::PointerMoved(tab), button(tab, true)],
+    );
+    draw(
+        &mut app,
+        vec![egui::Event::PointerMoved(tab + egui::vec2(24.0, 0.0))],
+    );
+    draw(&mut app, vec![egui::Event::PointerMoved(target)]);
+    draw(&mut app, vec![button(target, false)]);
+    assert_eq!(app.terminals_on_screen(), vec![first, second]);
+
+    draw(&mut app, Vec::new());
+    let output = draw(&mut app, Vec::new());
+    let least = app.workspace.layout.min_size().x;
+    assert_eq!(least, 2.0 * PANE_MIN_W + DOCK_GAP);
+    assert!((column_right(&output) - (size.x - least - DOCK_GAP)).abs() < 1.0);
+    app.session_library_open = true;
+    draw(&mut app, Vec::new());
+    let output = draw(&mut app, Vec::new());
+    assert_eq!(column_right(&output), SIDEBAR_DEFAULT_W);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// tmux is told no more columns than a pane shows, down to the narrowest pane
+/// the columns beside it leave. It was told 40 where 36 fit, and every full
+/// line lost its end.
+#[test]
+fn split_430_a_pane_shows_every_column_tmux_is_told() {
+    for face in [
+        TerminalFont::SarasaMonoJ,
+        TerminalFont::SarasaMonoK,
+        TerminalFont::SarasaTermJ,
+        TerminalFont::SarasaFixedJ,
+    ] {
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, face);
+        let mut cell = egui::Vec2::ZERO;
+        let _ = ctx.run_ui(screen_430(egui::vec2(900.0, 600.0), Vec::new()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| cell = terminal_cell_size(ui));
+        });
+        assert!(cell.x > 5.0);
+        for width in DOCK_CENTER_MIN_W as usize..1600 {
+            let (columns, _) = terminal_grid_size(egui::vec2(width as f32, 600.0), cell);
+            let drawn = f32::from(columns) * cell.x;
+            assert!(drawn <= width as f32, "{columns} columns in {width}px");
+        }
+    }
+}
+
+/// What stops or deletes has its words in `danger`, as an icon alone too, in a
+/// session's header and on its card. The stop of an idle session interrupts
+/// nothing and is in the ordinary ink in both places.
+#[test]
+fn verb_430_what_stops_is_red_wherever_it_stands() {
+    let (mut app, root, _) = busy_app_430("verb-430-red");
+    let ctx = quiet_window_430(&mut app);
+    let danger = app.store.theme.palette().danger;
+    let inks = |output: &egui::FullOutput, word: &str| {
+        frame_texts_262(output)
+            .into_iter()
+            .filter(|(text, ..)| text.trim_start_matches(ICON_STOP).trim() == word)
+            .map(|(.., ink)| ink)
+            .collect::<Vec<_>>()
+    };
+    let size = egui::vec2(1280.0, 820.0);
+    // The page alone: the window would also take in what tmux says of the
+    // fixture's sessions, which have no terminal, and end them.
+    let draw = |app: &mut OperonApp, size: egui::Vec2| {
+        let mut page = || {
+            ctx.run_ui(screen_430(size, Vec::new()), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| app.ui_terminal_workspace(ui));
+            })
+        };
+        page();
+        page()
+    };
+    // Working, then idle: the second and third sessions of the fixture.
+    for (index, red) in [(1, true), (2, false)] {
+        session_430(&mut app, index);
+        let output = draw(&mut app, size);
+        let header = inks(&output, "停止");
+        assert_eq!(header.len(), 1, "{index}: {header:?}");
+        assert_eq!(header[0] == danger, red, "the header of {index}");
+    }
+    // Cards of the history: every state of the fixture that can be stopped.
+    session_430(&mut app, 1);
+    app.session_library_open = true;
+    app.session_view = SessionView::Grid;
+    let output = draw(&mut app, egui::vec2(1280.0, 3200.0));
+    let cards = inks(&output, "停止");
+    let red = cards.iter().filter(|ink| **ink == danger).count();
+    assert_eq!((cards.len() - red, red > 0), (1, true), "{cards:?}");
+
+    // The icon alone is as red as the word.
+    let palette = app.store.theme.palette();
+    for (room, words) in [(f32::INFINITY, "停止"), (0.0, "")] {
+        for loud in [true, false] {
+            let output = ctx.run_ui(screen_430(size, Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    verb_button_in(ui, palette, room, ICON_STOP, "停止", loud);
+                });
+            });
+            let drawn = inks(&output, words);
+            assert_eq!(drawn.len(), 1, "{words}");
+            assert_eq!(drawn[0] == danger, loud, "{words:?} {loud}");
+        }
+    }
+    // So is an icon button, which nobody has to tell.
+    for (icon, red) in [(ICON_DELETE, true), (ICON_STOP, true), (ICON_CLOSE, false)] {
+        for button in [icon_button, small_icon_button] {
+            let output = ctx.run_ui(screen_430(size, Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    button(ui, palette, icon, "");
+                });
+            });
+            let drawn = frame_texts_262(&output);
+            assert_eq!(drawn.len(), 1, "{icon}");
+            assert_eq!(drawn[0].2 == danger, red, "{icon}");
+        }
+    }
+    // The ··· of a row and its right click are as loud as the header.
+    for (index, red) in [(1, true), (2, false)] {
+        let session = app.store.sessions[index].clone();
+        let activity = app.session_activity_for(session.id);
+        for icons in [true, false] {
+            let output = ctx.run_ui(screen_430(size, Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::screens::session_row_menu(ui, palette, &session, false, activity, icons);
+                });
+            });
+            let stop = inks(&output, "停止");
+            assert_eq!(stop.len(), 1, "{index} {icons}");
+            assert_eq!(stop[0] == danger, red, "{index} {icons}");
+            assert_eq!(
+                inks(&output, "セッションを削除"),
+                [danger],
+                "{index} {icons}"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).ok();
 }

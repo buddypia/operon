@@ -382,29 +382,6 @@ impl SessionMeter {
         self.context_percent()
             .is_some_and(|pct| pct >= METER_CONTEXT_WARN_PERCENT)
     }
-
-    /// Compact single-line readout for a session header, e.g.
-    /// `48K (5%) · 92% cache · $0.42`.
-    pub(crate) fn compact_label(&self) -> String {
-        let mut parts = Vec::new();
-        if self.last_context_tokens > 0 {
-            let ctx = format_compact_tokens(self.last_context_tokens);
-            if let Some(pct) = self.context_percent() {
-                parts.push(format!("{ctx} ({pct}%)"));
-            } else {
-                parts.push(ctx);
-            }
-        } else if self.input_tokens > 0 {
-            parts.push(format_compact_tokens(self.input_tokens));
-        }
-        if let Some(cache) = self.cache_hit_percent() {
-            parts.push(format!("{cache}% cache"));
-        }
-        if let Some(cost) = self.cost_usd {
-            parts.push(format_usd(cost));
-        }
-        parts.join(" · ")
-    }
 }
 
 pub(crate) fn format_compact_tokens(tokens: u64) -> String {

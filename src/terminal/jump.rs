@@ -193,6 +193,54 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Enough of a line to tell it from others.
+const REPLY_START_CHARS: usize = 24;
+/// The least of a line that a narrow pane may leave in its first row.
+const REPLY_ROW_CHARS: usize = 12;
+
+/// A line without its Markdown and without what a CLI draws in front of it, so
+/// that a message reads the same in the transcript and on the screen.
+pub(crate) fn plain_line(line: &str) -> String {
+    let marks = |char: char| char.is_whitespace() || "│⏺●•#>".contains(char);
+    one_line(&line.trim_start_matches(marks).replace(['*', '`'], ""))
+}
+
+/// A reply as the 会話 panel quotes it: its lines as one, without Markdown.
+pub(crate) fn reply_excerpt(reply: &str) -> String {
+    let lines = reply.lines().map(plain_line);
+    let told = lines.filter(|line| line.chars().any(char::is_alphanumeric));
+    told.collect::<Vec<_>>().join(" ")
+}
+
+/// How the first line of a message begins, wherever a CLI draws it.
+pub(crate) struct ReplyStart(String);
+
+impl ReplyStart {
+    /// `None` when no line of the message has a word in it.
+    pub(crate) fn new(reply: &str) -> Option<Self> {
+        let lines = reply.lines().filter(|line| !line.starts_with("```"));
+        let mut lines = lines.map(Self::read);
+        let first = lines.find(|line| line.chars().any(char::is_alphanumeric))?;
+        Some(Self(first))
+    }
+
+    /// Up to a gap, after which a CLI writes something else.
+    fn read(line: &str) -> String {
+        let line = line.trim_start();
+        plain_line(line.split_once("   ").map_or(line, |(line, _)| line))
+    }
+
+    pub(crate) fn is_shown_in(&self, row: &str) -> bool {
+        let shown = Self::read(row);
+        if shown == self.0 {
+            return true;
+        }
+        let start = self.0.char_indices().nth(REPLY_START_CHARS);
+        start.is_some_and(|(end, _)| shown.starts_with(&self.0[..end]))
+            || shown.chars().count() >= REPLY_ROW_CHARS && self.0.starts_with(&shown)
+    }
+}
+
 /// What was asked for last, and so what the next screen is the answer to.
 enum Asked {
     Nothing,
@@ -208,6 +256,8 @@ pub(crate) struct PromptJump {
     prompts: Vec<SentPrompt>,
     /// `None` for the end of the conversation.
     target: Option<usize>,
+    /// The last message of the target's answer, when that is where to go.
+    reply: Option<ReplyStart>,
     gave_up: bool,
     retries: usize,
     /// The prompts from here on are below what was read so far.
@@ -235,6 +285,7 @@ impl PromptJump {
             sgr: true,
             prompts: prompts.iter().map(|sent| SentPrompt::new(sent)).collect(),
             target,
+            reply: None,
             gave_up: false,
             retries: JUMP_RETRIES,
             passed: prompts.len(),
@@ -248,6 +299,13 @@ impl PromptJump {
 
     pub(crate) fn with_sgr(mut self, sgr: bool) -> Self {
         self.sgr = sgr;
+        self
+    }
+
+    /// To the message `reply` that ends the answer to the target. To the target
+    /// itself when the CLI shows no such message.
+    pub(crate) fn with_reply(mut self, reply: &str) -> Self {
+        self.reply = ReplyStart::new(reply);
         self
     }
 
@@ -277,7 +335,11 @@ impl PromptJump {
         }
         let alike: Vec<usize> = self.turns_shown(screen, 0, self.prompts.len()).collect();
         let below = self.target.zip(alike.first().copied());
-        let is_below = alike.len() == 1 && below.is_some_and(|(target, only)| only >= target);
+        // Within the answer to the target, its last message may be further down.
+        let is_below = alike.len() == 1
+            && below.is_some_and(|(target, only)| {
+                only > target || only == target && self.reply.is_none()
+            });
         if is_below {
             self.passed = alike[0] + 1;
             self.unread = self.look.covered;
@@ -337,7 +399,7 @@ impl PromptJump {
             Some(moved) => {
                 self.unread += moved;
                 self.pace = self.pace.max(moved.div_ceil(self.notches));
-                if !self.look.opens {
+                if !self.look.opens || self.is_in_the_answer() {
                     self.notches *= 2;
                 }
             }
@@ -378,6 +440,11 @@ impl PromptJump {
         let pinned = pinned.map(one_line).filter(|pinned| !pinned.is_empty());
         if let (Some(pinned), true) = (pinned, self.look.opens) {
             self.pass(&screen, 0);
+            if self.reply.is_some() && Some(self.passed) == self.target {
+                // Its last message is on the way there: a click would skip it.
+                self.passed += 1;
+                return self.go_up(screen);
+            }
             if !self.is_past_the_target() {
                 let column = column_to_click(screen.width);
                 return self.ask(
@@ -397,6 +464,10 @@ impl PromptJump {
     /// target. The row it is in.
     fn read_rows(&mut self, screen: &JumpScreen, top: usize) -> Option<usize> {
         for row in (top..self.unread.min(screen.rows.len())).rev() {
+            let is_shown = |reply: &ReplyStart| reply.is_shown_in(&screen.rows[row].text);
+            if self.is_in_the_answer() && self.reply.as_ref().is_some_and(is_shown) {
+                return Some(row);
+            }
             self.pass(screen, row);
             if Some(self.passed) == self.target {
                 return Some(row);
@@ -416,6 +487,11 @@ impl PromptJump {
         }
     }
 
+    /// Whether a reply is looked for and what is above is the target's answer.
+    fn is_in_the_answer(&self) -> bool {
+        self.reply.is_some() && self.target.is_some_and(|target| self.passed == target + 1)
+    }
+
     fn is_past_the_target(&self) -> bool {
         self.target.is_some_and(|target| self.passed < target)
     }
@@ -423,7 +499,7 @@ impl PromptJump {
     /// The target is in `row`: has it near the top, with its answer in view.
     fn land(&mut self, screen: &JumpScreen, row: usize) -> JumpStep {
         let notches = row.saturating_sub(self.look.covered + 1) / self.pace;
-        if self.look.opens || notches == 0 {
+        if self.look.opens && self.reply.is_none() || notches == 0 {
             return JumpStep::Landed;
         }
         let down = wheel(screen, false, notches, self.sgr);

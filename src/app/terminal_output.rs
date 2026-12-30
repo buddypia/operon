@@ -31,7 +31,7 @@ pub(crate) fn terminal_empty_placeholder(
     capture_missing: bool,
 ) -> &'static str {
     match status {
-        SessionStatus::Queued => tr("開始待機中のため、まだターミナル出力はありません。"),
+        SessionStatus::Queued => tr("開始の順番待ちのため、まだターミナル出力はありません。"),
         SessionStatus::Lost
         | SessionStatus::Failed
         | SessionStatus::Exited
@@ -1025,7 +1025,7 @@ impl OperonApp {
                     if !self.session_output.contains_key(&session_id) {
                         self.record_terminal_capture_missing(session_id);
                     }
-                    self.notice = Some(tf!(
+                    self.notice_failed(tf!(
                         "ターミナル出力を読み取れませんでした: {error}",
                         error = error
                     ));
@@ -1486,8 +1486,9 @@ impl OperonApp {
         let Some(session_id) = self.selected_session else {
             return;
         };
-        if self.command_palette_open {
-            // The palette is in front and owns the keyboard while it is.
+        if self.dialog_is_open() {
+            // The dialog in front owns the keyboard: this runs before it is
+            // drawn, and would take the Esc that closes it.
             return;
         }
         if self.chord_consumed(ctx, "terminal.find") {
@@ -1761,6 +1762,13 @@ impl OperonApp {
         let mut composing = search.composing;
         let total = search.matches.len();
         let current = search.current;
+        let count = if query.trim().is_empty() {
+            String::new()
+        } else if total == 0 {
+            tr("一致しません").into()
+        } else {
+            tf!("{p0} / {p1}", p0 = current + 1, p1 = total)
+        };
         let mut changed = false;
         let mut step = None;
         let mut close = false;
@@ -1769,9 +1777,15 @@ impl OperonApp {
         let row = egui::vec2(ui.available_width(), CONTROL_HEIGHT_SMALL);
         let across = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(row, across, |ui| {
-            // A split pane can be too narrow for the whole field and the count,
-            // the steps and the close button beside it.
-            let field_width = (ui.available_width() - 190.0).clamp(60.0, 240.0);
+            // In a narrow pane the field gives way, then the count: the steps
+            // and the close button are always there.
+            const FIELD_LEAST: f32 = 60.0;
+            let gap = ui.spacing().item_spacing.x;
+            let said = text_width(ui, &count, 12.0).max(text_width(ui, tr("一致しません"), 12.0));
+            let icon = text_width(ui, ICON_SEARCH, 13.5) + gap;
+            let left = ui.available_width() - icon - 3.0 * (CONTROL_HEIGHT_SMALL + gap);
+            let counted = left - said - gap >= FIELD_LEAST;
+            let field_width = if counted { left - said - gap } else { left };
             ui.label(
                 RichText::new(ICON_SEARCH)
                     .size(13.5)
@@ -1781,7 +1795,7 @@ impl OperonApp {
             // Enter by default, and here Enter means "next", again and again.
             let field = ui.add(
                 egui::TextEdit::singleline(&mut query)
-                    .desired_width(field_width)
+                    .desired_width(field_width.clamp(0.0, 240.0))
                     .hint_text(tr("スクロールバックを検索"))
                     .return_key(None),
             );
@@ -1806,17 +1820,9 @@ impl OperonApp {
             } else {
                 composing = false;
             }
-            ui.label(
-                RichText::new(if query.trim().is_empty() {
-                    String::new()
-                } else if total == 0 {
-                    tr("一致しません").into()
-                } else {
-                    tf!("{p0} / {p1}", p0 = current + 1, p1 = total)
-                })
-                .size(12.0)
-                .color(palette.text_muted),
-            );
+            if counted {
+                ui.label(RichText::new(count).size(12.0).color(palette.text_muted));
+            }
             if ui
                 .add_enabled_ui(total > 0, |ui| {
                     small_icon_button(ui, palette, ICON_PREVIOUS, tr("前の一致"))
@@ -2038,15 +2044,7 @@ impl OperonApp {
                 if epoch_advanced || timed_out {
                     let lines = self.pty_terminals.plain_lines(session_id);
                     let total_lines = lines.as_ref().map_or(0, Vec::len);
-                    let found = lines.as_deref().and_then(|lines| {
-                        prompt_turn_line_for_provider(
-                            lines,
-                            &pending.prompt,
-                            pending.recorded_line,
-                            pending.provider,
-                            pending.occurrence,
-                        )
-                    });
+                    let found = lines.as_deref().and_then(|lines| pending.line_in(lines));
                     if let Some(line) = found {
                         let bounded = line.min(total_lines.saturating_sub(1));
                         let search = self.terminal_search.entry(session_id).or_default();
@@ -2359,7 +2357,7 @@ impl OperonApp {
                 .with_engine(session_id, |engine| engine.scroll_to_bottom());
             if is_live && is_active {
                 let mouse = self.pty_terminals.probe_inner_mouse(session_id);
-                let cli_goes = mouse.alternate && self.move_full_screen_cli(session_id, None);
+                let cli_goes = mouse.alternate && self.move_full_screen_cli(session_id, None, None);
                 if mouse.alternate && mouse.tracking && !cli_goes {
                     let cols = ((terminal_rect.width() - 16.0) / cell.x.max(1.0))
                         .floor()
@@ -2395,21 +2393,24 @@ impl OperonApp {
             .selected_text(session_id)
             .filter(|text| !text.is_empty());
         let mut action_taken = false;
+        let palette = self.store.theme.palette();
         let shown = egui::Window::new("terminal_context_menu")
             .id(egui::Id::unique(("terminal-context-menu", session_id)))
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
+            .frame(egui::Frame::menu(ui.style()))
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
                 if let Some(selected) = selected {
-                    if ui.button(tr("コピー")).clicked() {
+                    if menu_item(ui, palette, ICON_COPY, tr("コピー"), false).clicked() {
                         ui.ctx().copy_text(selected);
                         self.notice_briefly(tr("選択範囲をコピーしました。"));
                         action_taken = true;
                     }
                 }
-                if ui.button(tr("すべてコピー")).clicked() {
+                let copy_all = tr("表示中のログをすべてコピー");
+                if menu_item(ui, palette, ICON_COPY, copy_all, false).clicked() {
                     let text = self.pty_terminals.plain_text(session_id).or_else(|| {
                         self.terminal_layouts
                             .get(&session_id)
@@ -2423,7 +2424,7 @@ impl OperonApp {
                 }
                 if is_active
                     && self.pty_terminals.has_live(session_id)
-                    && ui.button(tr("貼り付け")).clicked()
+                    && menu_item(ui, palette, ICON_PASTE, tr("貼り付け"), false).clicked()
                 {
                     self.send_what_is_half_typed();
                     self.pty_terminals.paste_clipboard(session_id);
@@ -2452,12 +2453,71 @@ impl OperonApp {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingPromptScroll {
     pub(crate) prompt: String,
+    /// The agent's message to go to, when it is not the prompt itself.
+    pub(crate) reply: Option<String>,
     pub(crate) recorded_line: usize,
     pub(crate) provider: Option<CliProvider>,
     pub(crate) occurrence: Option<(usize, usize)>,
     pub(crate) requested_at: Instant,
     pub(crate) last_epoch: crate::terminal::manager::PtyEpoch,
     pub(crate) already_matched: bool,
+}
+
+impl PendingPromptScroll {
+    /// The line to show: the reply's, or the prompt's where no line has that.
+    fn line_in(&self, lines: &[String]) -> Option<usize> {
+        let prompt = prompt_turn_line_for_provider(
+            lines,
+            &self.prompt,
+            self.recorded_line,
+            self.provider,
+            self.occurrence,
+        );
+        let reply = self.reply.as_deref().zip(self.provider);
+        reply
+            .and_then(|(reply, provider)| reply_line(lines, reply, prompt, provider))
+            .or(prompt)
+    }
+}
+
+/// The last line that begins `reply`, between the prompt at `prompt` and the
+/// next one. In all of `lines` when the prompt is no longer among them.
+pub(crate) fn reply_line(
+    lines: &[String],
+    reply: &str,
+    prompt: Option<usize>,
+    provider: CliProvider,
+) -> Option<usize> {
+    let start = ReplyStart::new(reply)?;
+    let next = prompt.and_then(|prompt| {
+        let prompts = extract_prompt_turns_from_screen(lines, provider);
+        let mut lines = prompts.into_iter().map(|(_, line)| line);
+        lines.find(|line| *line > prompt)
+    });
+    (prompt.map_or(0, |prompt| prompt + 1)..next.unwrap_or(lines.len()))
+        .rev()
+        .find(|line| start.is_shown_in(&strip_ansi_codes(&lines[*line])))
+}
+
+/// One turn as a source has it, to be merged into the 会話 list.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HydratedTurn {
+    pub(crate) prompt: String,
+    pub(crate) reply: Option<String>,
+    pub(crate) line: Option<usize>,
+}
+
+impl HydratedTurn {
+    fn into_turn(self, line: usize, completed: bool) -> PromptTurn {
+        PromptTurn {
+            turn: 0,
+            prompt: self.prompt.chars().take(PROMPT_TURN_CHARS).collect(),
+            reply: self.reply,
+            timestamp: Instant::now(),
+            line: self.line.unwrap_or(line),
+            completed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2471,6 +2531,8 @@ pub(crate) struct PromptHydrationStamp {
     pub(crate) transcript_len: Option<u64>,
     pub(crate) transcript_modified: Option<std::time::SystemTime>,
     pub(crate) last_transcript_probe: Option<Instant>,
+    /// What was read of the transcript, with the job that reads it meanwhile.
+    pub(crate) spoken: SpokenTranscript,
 }
 
 impl OperonApp {
@@ -2521,12 +2583,13 @@ impl OperonApp {
         }
         self.pending_remote_prompt.remove(&session_id);
         let turn_number = turns.last().map(|t| t.turn + 1).unwrap_or(1);
-        if turns.len() >= 500 {
+        if turns.len() >= PROMPT_TURNS_KEPT {
             turns.remove(0);
         }
         turns.push(PromptTurn {
             turn: turn_number,
             prompt: truncated,
+            reply: None,
             timestamp: Instant::now(),
             line,
             completed: false,
@@ -2589,6 +2652,7 @@ impl OperonApp {
                 .push(PromptTurn {
                     turn: 1,
                     prompt: goal.chars().take(PROMPT_TURN_CHARS).collect(),
+                    reply: None,
                     timestamp: Instant::now(),
                     line,
                     completed: !is_active,
@@ -2625,7 +2689,8 @@ impl OperonApp {
         transcript_path: Option<PathBuf>,
         transcript_len: Option<u64>,
         transcript_modified: Option<std::time::SystemTime>,
-        prompts: Option<Vec<String>>,
+        spoken: SpokenTranscript,
+        has_news: bool,
     ) {
         self.background_tasks
             .remove(&BackgroundKey::PromptTurnsHydrate(session_id));
@@ -2636,12 +2701,16 @@ impl OperonApp {
         stamp.transcript_path = transcript_path;
         stamp.transcript_len = transcript_len;
         stamp.transcript_modified = transcript_modified;
-        if let Some(prompts) = prompts {
-            if !prompts.is_empty() {
-                let incoming: Vec<(String, Option<usize>)> =
-                    prompts.into_iter().map(|p| (p, None)).collect();
-                self.merge_hydrated_prompt_turns(session_id, incoming, false);
-            }
+        stamp.spoken = spoken;
+        if has_news {
+            let turns = stamp.spoken.turns.iter().cloned();
+            let incoming = turns.map(|SpokenTurn { prompt, reply }| HydratedTurn {
+                prompt,
+                reply,
+                line: None,
+            });
+            let incoming = incoming.collect();
+            self.merge_hydrated_prompt_turns(session_id, incoming, false);
         }
     }
 
@@ -2722,9 +2791,13 @@ impl OperonApp {
                         let is_alternate =
                             self.pty_terminals.probe_inner_mouse(session_id).alternate;
                         if allow_screen_add {
-                            let incoming: Vec<(String, Option<usize>)> = extracted
+                            let incoming = extracted
                                 .into_iter()
-                                .map(|(prompt, line)| (prompt, (!is_alternate).then_some(line)))
+                                .map(|(prompt, line)| HydratedTurn {
+                                    prompt,
+                                    reply: None,
+                                    line: (!is_alternate).then_some(line),
+                                })
                                 .collect();
                             self.merge_hydrated_prompt_turns(session_id, incoming, true);
                         } else if !is_alternate {
@@ -2773,7 +2846,7 @@ impl OperonApp {
             return;
         }
 
-        let (known_path, known_len, known_modified) = {
+        let (known_path, known_len, known_modified, spoken) = {
             let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
             stamp.last_transcript_probe = Some(Instant::now());
             stamp.native_identity = identity;
@@ -2782,6 +2855,7 @@ impl OperonApp {
                 stamp.transcript_path.clone(),
                 stamp.transcript_len,
                 stamp.transcript_modified,
+                std::mem::take(&mut stamp.spoken),
             )
         };
 
@@ -2818,59 +2892,32 @@ impl OperonApp {
                 }),
                 CliProvider::OpenCode | CliProvider::Grok => None,
             };
-            let Some(path) = resolved_path else {
-                return BackgroundResult::PromptTurnsHydrated {
-                    session_id,
-                    transcript_path: None,
-                    transcript_len: None,
-                    transcript_modified: None,
-                    prompts: None,
-                };
+            let stamp = resolved_path
+                .as_deref()
+                .and_then(prompt_transcript_file_stamp);
+            let (modified, mut len) = stamp.unwrap_or_default();
+            let is_known =
+                known_path == resolved_path && known_len == len && known_modified == modified;
+            let (spoken, has_news) = match resolved_path.as_deref() {
+                Some(path) if len.is_some() && !is_known => {
+                    match spoken.read_on(path, provider) {
+                        Ok(spoken) => (spoken, true),
+                        Err(_) => {
+                            // Not known, so that it is tried again.
+                            len = None;
+                            (SpokenTranscript::default(), false)
+                        }
+                    }
+                }
+                _ => (spoken, false),
             };
-            let Some((modified, Some(len))) = prompt_transcript_file_stamp(&path) else {
-                return BackgroundResult::PromptTurnsHydrated {
-                    session_id,
-                    transcript_path: Some(path),
-                    transcript_len: None,
-                    transcript_modified: None,
-                    prompts: None,
-                };
-            };
-            if known_path.as_ref() == Some(&path)
-                && known_len == Some(len)
-                && known_modified == modified
-            {
-                return BackgroundResult::PromptTurnsHydrated {
-                    session_id,
-                    transcript_path: Some(path),
-                    transcript_len: Some(len),
-                    transcript_modified: modified,
-                    prompts: None,
-                };
-            }
-            let prompts = read_transcript_conversation(&path, provider)
-                .ok()
-                .map(|(turns, _)| {
-                    turns
-                        .into_iter()
-                        .filter(|(role, _)| *role == "user")
-                        .map(|(_, text)| {
-                            let cleaned = original_task_from_session_goal(&text);
-                            cleaned
-                                .trim()
-                                .chars()
-                                .take(PROMPT_TURN_CHARS)
-                                .collect::<String>()
-                        })
-                        .filter(|text| !text.is_empty())
-                        .collect::<Vec<_>>()
-                });
             BackgroundResult::PromptTurnsHydrated {
                 session_id,
-                transcript_path: Some(path),
-                transcript_len: Some(len),
+                transcript_path: resolved_path,
+                transcript_len: len,
                 transcript_modified: modified,
-                prompts,
+                spoken,
+                has_news,
             }
         });
     }
@@ -2902,7 +2949,7 @@ impl OperonApp {
     pub(crate) fn merge_hydrated_prompt_turns(
         &mut self,
         session_id: Uuid,
-        incoming: Vec<(String, Option<usize>)>,
+        mut incoming: Vec<HydratedTurn>,
         from_screen: bool,
     ) {
         if incoming.is_empty() {
@@ -2917,8 +2964,7 @@ impl OperonApp {
             && self.session_activity_for(session_id) == Some(AgentActivity::Working);
         let fallback_line = self.terminal_total_lines(session_id);
 
-        let keep_start = incoming.len().saturating_sub(500);
-        let incoming = &incoming[keep_start..];
+        incoming.drain(..incoming.len().saturating_sub(PROMPT_TURNS_KEPT));
         let existing = self
             .session_prompt_turns
             .remove(&session_id)
@@ -2927,14 +2973,11 @@ impl OperonApp {
         if existing.is_empty() {
             let total = incoming.len();
             let merged: Vec<PromptTurn> = incoming
-                .iter()
+                .into_iter()
                 .enumerate()
-                .map(|(idx, (prompt, line_opt))| PromptTurn {
+                .map(|(idx, turn)| PromptTurn {
                     turn: idx + 1,
-                    prompt: prompt.chars().take(PROMPT_TURN_CHARS).collect(),
-                    timestamp: Instant::now(),
-                    line: line_opt.unwrap_or(0),
-                    completed: idx + 1 < total || !is_working,
+                    ..turn.into_turn(0, idx + 1 < total || !is_working)
                 })
                 .collect();
             self.session_prompt_turns.insert(session_id, merged);
@@ -2957,7 +3000,7 @@ impl OperonApp {
         let mut dp = vec![vec![0usize; n + 1]; m + 1];
         for i in (0..m).rev() {
             for j in (0..n).rev() {
-                dp[i][j] = if matches_turn(&existing[j], &incoming[i].0) {
+                dp[i][j] = if matches_turn(&existing[j], &incoming[i].prompt) {
                     1 + dp[i + 1][j + 1]
                 } else {
                     dp[i + 1][j].max(dp[i][j + 1])
@@ -2976,15 +3019,18 @@ impl OperonApp {
                 j += 1;
                 continue;
             };
-            let is_match = matches_turn(ex_ref, &incoming[i].0);
+            let is_match = matches_turn(ex_ref, &incoming[i].prompt);
             if is_match && dp[i][j] == 1 + dp[i + 1][j + 1] && dp[i + 1][j] < dp[i][j] {
                 if let Some(mut turn) = existing_iter[j].take() {
                     let has_scaffolding =
                         original_task_from_session_goal(&turn.prompt) != turn.prompt;
                     if !from_screen && has_scaffolding {
-                        turn.prompt = incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect();
+                        turn.prompt = std::mem::take(&mut incoming[i].prompt);
                     }
-                    if let Some(screen_line) = incoming[i].1 {
+                    if let Some(reply) = incoming[i].reply.take() {
+                        turn.reply = Some(reply);
+                    }
+                    if let Some(screen_line) = incoming[i].line {
                         turn.line = screen_line;
                     }
                     if active_old_turn == Some(turn.turn) {
@@ -2995,13 +3041,7 @@ impl OperonApp {
                 i += 1;
                 j += 1;
             } else if dp[i + 1][j] > dp[i][j + 1] {
-                merged.push(PromptTurn {
-                    turn: 0,
-                    prompt: incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect(),
-                    timestamp: Instant::now(),
-                    line: incoming[i].1.unwrap_or(fallback_line),
-                    completed: true,
-                });
+                merged.push(std::mem::take(&mut incoming[i]).into_turn(fallback_line, true));
                 i += 1;
             } else {
                 if let Some(turn) = existing_iter[j].take() {
@@ -3014,13 +3054,7 @@ impl OperonApp {
             }
         }
         while i < m {
-            merged.push(PromptTurn {
-                turn: 0,
-                prompt: incoming[i].0.chars().take(PROMPT_TURN_CHARS).collect(),
-                timestamp: Instant::now(),
-                line: incoming[i].1.unwrap_or(fallback_line),
-                completed: true,
-            });
+            merged.push(std::mem::take(&mut incoming[i]).into_turn(fallback_line, true));
             i += 1;
         }
         while j < n {
@@ -3033,7 +3067,7 @@ impl OperonApp {
             j += 1;
         }
 
-        let trimmed_front = merged.len().saturating_sub(500);
+        let trimmed_front = merged.len().saturating_sub(PROMPT_TURNS_KEPT);
         if trimmed_front > 0 {
             merged.drain(..trimmed_front);
             new_active_turn = new_active_turn
@@ -3058,6 +3092,15 @@ impl OperonApp {
     /// A full-screen CLI keeps its conversation itself, so it is the CLI that
     /// goes there (change 402). Any other pane's history is here to scroll.
     pub(crate) fn show_prompt_turn(&mut self, session_id: Uuid, index: usize) {
+        self.show_turn(session_id, index, false);
+    }
+
+    /// The same for the agent's reply to it.
+    pub(crate) fn show_prompt_reply(&mut self, session_id: Uuid, index: usize) {
+        self.show_turn(session_id, index, true);
+    }
+
+    fn show_turn(&mut self, session_id: Uuid, index: usize, to_reply: bool) {
         let (turn, occurrence) = {
             let Some(turns) = self.session_prompt_turns.get(&session_id) else {
                 return;
@@ -3079,6 +3122,7 @@ impl OperonApp {
             let occurrence = (total_same > 1).then_some((nth_from_start, total_same));
             (turn, occurrence)
         };
+        let reply = turn.reply.filter(|_| to_reply);
         self.active_prompt_turn.insert(session_id, turn.turn);
         if self.workspace_initialized
             && !self
@@ -3092,7 +3136,7 @@ impl OperonApp {
         let mouse = self.pty_terminals.probe_inner_mouse(session_id);
         if mouse.alternate {
             self.pending_prompt_scroll.remove(&session_id);
-            if !self.move_full_screen_cli(session_id, Some(index)) {
+            if !self.move_full_screen_cli(session_id, Some(index), reply.as_deref()) {
                 if !mouse.tracking {
                     self.notice_briefly(tr(
                         "この CLI 画面はマウススクロールに対応していないため、履歴へ移動できません。",
@@ -3130,9 +3174,17 @@ impl OperonApp {
         // The recorded line is only where the buffer ended at send time.
         // Scrollback trimmed at the cap, a tmux resync, or a reflow on resize
         // all move it, so the prompt's own text is looked for first.
-        let found = lines.as_deref().and_then(|lines| {
-            prompt_turn_line_for_provider(lines, &turn.prompt, turn.line, provider, occurrence)
-        });
+        let mut pending = PendingPromptScroll {
+            prompt: turn.prompt,
+            reply,
+            recorded_line: turn.line,
+            provider,
+            occurrence,
+            requested_at: Instant::now(),
+            last_epoch: epoch_before.unwrap_or_default(),
+            already_matched: false,
+        };
+        let found = lines.as_deref().and_then(|lines| pending.line_in(lines));
         if let Some(line) = found {
             let bounded = line.min(total_lines.saturating_sub(1));
             self.terminal_search
@@ -3140,34 +3192,13 @@ impl OperonApp {
                 .or_default()
                 .scroll_to = Some(bounded);
             if is_live {
-                self.pending_prompt_scroll.insert(
-                    session_id,
-                    PendingPromptScroll {
-                        prompt: turn.prompt,
-                        recorded_line: turn.line,
-                        provider,
-                        occurrence,
-                        requested_at: Instant::now(),
-                        last_epoch: epoch_before.unwrap_or_default(),
-                        already_matched: true,
-                    },
-                );
+                pending.already_matched = true;
+                self.pending_prompt_scroll.insert(session_id, pending);
             } else {
                 self.pending_prompt_scroll.remove(&session_id);
             }
         } else if is_live {
-            self.pending_prompt_scroll.insert(
-                session_id,
-                PendingPromptScroll {
-                    prompt: turn.prompt,
-                    recorded_line: turn.line,
-                    provider,
-                    occurrence,
-                    requested_at: Instant::now(),
-                    last_epoch: epoch_before.unwrap_or_default(),
-                    already_matched: false,
-                },
-            );
+            self.pending_prompt_scroll.insert(session_id, pending);
         } else {
             self.pending_prompt_scroll.remove(&session_id);
             if lines.as_deref().is_none_or(<[String]>::is_empty) || provider.is_none() {
@@ -3182,9 +3213,15 @@ impl OperonApp {
         }
     }
 
-    /// Has a CLI on the alternate screen go to a prompt of the 会話 list, or to
-    /// the end of its conversation. `false` for one that cannot be moved.
-    pub(crate) fn move_full_screen_cli(&mut self, session_id: Uuid, to: Option<usize>) -> bool {
+    /// Has a CLI on the alternate screen go to a prompt of the 会話 list, to the
+    /// `reply` to it, or to the end of its conversation. `false` for one that
+    /// cannot be moved.
+    pub(crate) fn move_full_screen_cli(
+        &mut self,
+        session_id: Uuid,
+        to: Option<usize>,
+        reply: Option<&str>,
+    ) -> bool {
         let mut sessions = self.store.sessions.iter();
         let provider = sessions
             .find(|session| session.id == session_id)
@@ -3197,7 +3234,11 @@ impl OperonApp {
         let jump = provider
             .filter(|_| mouse.tracking)
             .and_then(|provider| PromptJump::new(provider, &prompts, to))
-            .map(|jump| jump.with_sgr(mouse.sgr));
+            .map(|jump| jump.with_sgr(mouse.sgr))
+            .map(|jump| match reply {
+                Some(reply) => jump.with_reply(reply),
+                None => jump,
+            });
         jump.is_some_and(|jump| self.pty_terminals.jump(session_id, jump))
     }
 
@@ -3209,7 +3250,9 @@ impl OperonApp {
     }
 
     pub(crate) fn notice_lost_prompt(&mut self) {
-        self.notice_briefly(tr("この入力は、CLI の画面に残っている会話にありません。"));
+        self.notice_briefly(tr(
+            "このメッセージは、CLI の画面に残っている会話にありません。",
+        ));
     }
 }
 

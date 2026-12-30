@@ -81,6 +81,8 @@ struct RemoteFilePreviewSheet: View {
     @State private var showHtmlSource: Bool
     @State private var sharePayload: ShareItem?
     @State private var copiedToast: String?
+    /// The line a link points at is marked over the whole width.
+    @State private var codeWidth: CGFloat = 0
     @State private var loadTask: Task<Void, Never>?
     @State private var loadToken = UUID()
     @State private var playerResetTrigger = 0
@@ -118,7 +120,7 @@ struct RemoteFilePreviewSheet: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(OperonPalette.bgElevated, in: Capsule())
+                        .background(OperonPalette.control, in: Capsule())
                         .foregroundStyle(OperonPalette.text)
                         .padding(.top, 12)
                         .allowsHitTesting(false)
@@ -172,8 +174,7 @@ struct RemoteFilePreviewSheet: View {
                 cleanupResources()
                 dismiss()
             }
-            .buttonStyle(.bordered)
-            .tint(OperonPalette.textMuted)
+            .buttonStyle(.target)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -184,7 +185,7 @@ struct RemoteFilePreviewSheet: View {
             Spacer()
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 36))
-                .foregroundStyle(OperonPalette.warning)
+                .foregroundStyle(OperonPalette.danger)
             Text("ファイルを開けませんでした")
                 .font(.headline)
                 .foregroundStyle(OperonPalette.text)
@@ -197,13 +198,12 @@ struct RemoteFilePreviewSheet: View {
                 Button("再試行") {
                     startLoading()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OperonPalette.accent)
+                .buttonStyle(.prominentTarget)
                 Button("閉じる") {
                     cleanupResources()
                     dismiss()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.target)
             }
             Spacer()
         }
@@ -276,18 +276,19 @@ struct RemoteFilePreviewSheet: View {
                         let isHighlighted = request.line == lineNumber
                         HStack(alignment: .top, spacing: 10) {
                             Text("\(lineNumber)")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.caption2.monospaced())
                                 .foregroundStyle(isHighlighted ? OperonPalette.accent : OperonPalette.textMuted)
                                 .frame(minWidth: 38, alignment: .trailing)
                                 .padding(.leading, 8)
                             Text(lineText.isEmpty ? " " : lineText)
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.caption.monospaced())
                                 .foregroundStyle(OperonPalette.fgTerminal)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 16)
                         }
+                        .padding(.trailing, 16)
                         .padding(.vertical, 2)
+                        .frame(minWidth: codeWidth, alignment: .leading)
                         .background(isHighlighted ? OperonPalette.accent.opacity(0.16) : Color.clear)
                         .id(lineNumber)
                     }
@@ -295,6 +296,7 @@ struct RemoteFilePreviewSheet: View {
                 .padding(.vertical, 8)
             }
             .background(OperonPalette.bgTerminal)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { codeWidth = $0 }
             .onAppear {
                 if let targetLine = request.line, targetLine > 0, targetLine <= lines.count {
                     DispatchQueue.main.async {
@@ -327,8 +329,7 @@ struct RemoteFilePreviewSheet: View {
             } label: {
                 Label("共有 / 外部アプリで開く", systemImage: "square.and.arrow.up")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(OperonPalette.accent)
+            .buttonStyle(.prominentTarget)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -336,13 +337,13 @@ struct RemoteFilePreviewSheet: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
+        ToolbarItem(placement: .confirmationAction) {
             Button("閉じる") {
                 cleanupResources()
                 dismiss()
             }
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarLeading) {
             if !isLoading && errorMessage == nil {
                 if resolvedKind == .html, (loadedText != nil || utf8FallbackText != nil) {
                     Button {
@@ -357,7 +358,7 @@ struct RemoteFilePreviewSheet: View {
                 if let text = loadedText ?? utf8FallbackText {
                     Button {
                         OperonClipboard.copyExpiring(text)
-                        copiedToast = "内容をコピーしました（60秒後に自動消去）"
+                        copiedToast = "内容をコピーしました（60 秒後に自動消去）。"
                     } label: {
                         Label("コピー", systemImage: "doc.on.doc")
                     }
@@ -420,7 +421,7 @@ struct RemoteFilePreviewSheet: View {
                     } else {
                         if let b64 = chunk.dataB64, !b64.isEmpty {
                             guard let decoded = Data(base64Encoded: b64) else {
-                                throw RemoteActionError(code: "INVALID_DATA", message: "バイナリデータの復元に失敗しました")
+                                throw RemoteActionError(code: "INVALID_DATA", message: "ファイルを読み込めませんでした。")
                             }
                             binaryBuffer.append(decoded)
                         }

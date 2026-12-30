@@ -31,46 +31,8 @@ public enum SessionStatusBucket: Int, CaseIterable, Comparable, Sendable {
     }
 }
 
-/// Per-bucket session counts for a project or a group folder.
-public struct SessionStatusCounts: Equatable, Sendable {
-    public private(set) var counts: [SessionStatusBucket: Int] = [:]
-
-    public init() {}
-
-    public init(states: [String]) {
-        for state in states {
-            add(SessionStatusBucket(state: state))
-        }
-    }
-
-    public mutating func add(_ bucket: SessionStatusBucket, count: Int = 1) {
-        counts[bucket, default: 0] += count
-    }
-
-    public mutating func merge(_ other: SessionStatusCounts) {
-        for (bucket, count) in other.counts {
-            add(bucket, count: count)
-        }
-    }
-
-    public subscript(bucket: SessionStatusBucket) -> Int {
-        counts[bucket] ?? 0
-    }
-
-    public var total: Int {
-        counts.values.reduce(0, +)
-    }
-
-    /// The most urgent bucket holding at least one session, if any.
-    public var dominant: SessionStatusBucket? {
-        SessionStatusBucket.allCases.first { self[$0] > 0 }
-    }
-
-    /// Non-empty buckets, most urgent first.
-    public var nonEmpty: [(bucket: SessionStatusBucket, count: Int)] {
-        SessionStatusBucket.allCases.compactMap { bucket in
-            let count = self[bucket]
-            return count > 0 ? (bucket, count) : nil
-        }
-    }
+extension RemoteSessionEntry {
+    /// Its CLI asks for an approval or an answer. A blocked session needs the
+    /// person too, but it never started and has nothing to answer.
+    public var awaitsAnswer: Bool { state.lowercased() == "waiting" }
 }

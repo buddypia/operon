@@ -6,7 +6,7 @@
 # `every_navigation_key_is_a_way_in_the_flow` in src/tests.rs, which check it
 # against the `Page` and `ProjectTab` enums of src/app.rs, the action ids of
 # src/app/keymap.rs and the message ids of src/i18n_tables.rs (change 315).
-# Read by scripts/change-map.py for the 画面の流れ view.
+# Read by scripts/change-map.py for the 画面 view.
 #
 # Flat on purpose, like index.yaml. Two lists: `screens:` entries open with
 # `- id:`, `ways:` entries with `- from:`.
@@ -25,7 +25,7 @@
 #   reach     the words to press, `;`-separated, from a fresh launch with the
 #             demo project, that bring it up (`-` for none); read by
 #             scripts/capture-screens.py, which photographs it (change 316)
-#   noshot    instead of `reach`: a Japanese reason it cannot be photographed
+#   noshot    instead of `reach`: a Japanese reason it has no picture
 #
 # Kinds (the test reads this set from here):
 #   page     a page of the window (⌘1, ⌘2, ⌘3, ⌘,)
@@ -143,7 +143,7 @@ screens:
     reach: 検索・操作; セッションを開く
     page: Sessions
     image: 02-needs-you.png
-    note: 左の一覧と、要対応を先頭に固定する行。
+    note: 左の列は状態のタイルとプロジェクトごとのセッション。要対応を先頭に固定する一覧は履歴に出る。
 
   - id: terminal-group
     title: ターミナル
@@ -183,7 +183,7 @@ screens:
     title: サイドパネルの変更
     kind: panel
     screen: session
-    features: git-changes diff-notes
+    features: git-changes
     reach: 新しいセッション; ターミナルだけ開く; 変更
     parent: side-panel
 
@@ -205,7 +205,7 @@ screens:
     image: 06-new-session.png
 
   - id: folder-picker
-    title: プロジェクトフォルダを開く
+    title: プロジェクトフォルダを選択
     kind: sheet
     screen: projects
     features: project-list new-session
@@ -276,6 +276,88 @@ screens:
     reach: 検索・操作; 設定を開く; キー割り当て
     parent: settings
 
+  - id: settings-remote
+    title: リモート接続
+    kind: panel
+    screen: settings
+    features: settings
+    parent: settings
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: pathless-project
+    title: フォルダなしでプロジェクトを作成
+    kind: sheet
+    screen: projects
+    features: project-list
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: appearance-picker
+    title: アイコンと色を変更
+    kind: sheet
+    screen: projects
+    features: project-list session-column
+    parent: projects
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: stop-unused
+    title: 使っていないセッションを停止
+    kind: sheet
+    screen: session
+    features: session-lifecycle
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: create-pr
+    title: PR を作成
+    kind: sheet
+    screen: projects
+    features: git-changes
+    parent: projects
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: land-worktree
+    title: worktree をメインラインにマージ
+    kind: sheet
+    screen: projects
+    features: worktrees
+    parent: projects
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: run-script-confirm
+    title: 実行スクリプトの確認
+    kind: sheet
+    screen: session
+    features: worktrees
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: stop-port
+    title: ポートを停止
+    kind: sheet
+    screen: session
+    features: worktrees
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+
+  - id: launch-failed
+    title: 起動の失敗
+    kind: sheet
+    screen: new-session
+    features: new-session
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+    note: 起動に失敗したときだけ出る。
+
+  - id: restore-progress
+    title: 引き継ぎの進行状況
+    kind: overlay
+    screen: session
+    features: history-handoff
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+    note: 会話を引き継いでいるあいだに出る。
+
   - id: cli-agents
     title: Operon agents コマンド
     kind: cli
@@ -310,7 +392,7 @@ ways:
 
   - from: sessions
     to: projects
-    label: プロジェクトを削除
+    label: プロジェクトを削除…
     unseen: 左の列のプロジェクト名を右クリックしたときだけ出る。詳細が開き、削除の確認が出る。
 
   - from: projects
@@ -323,7 +405,7 @@ ways:
 
   - from: new-session
     to: folder-picker
-    label: 新しいプロジェクト…
+    label: プロジェクトを追加…
     unseen: プロジェクトの一覧を開いたときだけ出る。
 
   - from: sessions
@@ -473,7 +555,7 @@ ways:
     unseen: 要対応のセッションがあるときだけ出ます。
 
   - from: home
-    to: sessions
+    to: history-library
     label: すべて表示
 
   - from: home
@@ -483,7 +565,7 @@ ways:
 
   - from: home
     to: new-session
-    label: セッション
+    label: 開始
     note: プロジェクトごとの開始ボタン。
     press: セッション #2
 
@@ -521,7 +603,8 @@ ways:
 
   - from: project-worktrees
     to: new-session
-    label: この場所で新規セッション
+    label: この場所で新しいセッション
+    unseen: 写真が前の版のもので、このボタンが古い名前で写っています。
 
   - from: history-library
     to: project-overview
@@ -570,6 +653,11 @@ ways:
     unseen: tmux や CLI の準備ができていないときだけ出ます。
 
   - from: palette
+    to: home
+    label: ホームを開く
+    unseen: この写真にはその項目が写っていません。
+
+  - from: palette
     to: projects
     label: プロジェクトを開く
     note: 選択中のプロジェクトの詳細が、セッションのページの中央に開く。
@@ -613,3 +701,88 @@ ways:
   - from: settings
     to: settings-keys
     label: キー割り当て
+
+  - from: settings
+    to: settings-remote
+    label: リモート接続
+    unseen: この写真にはその項目が写っていません。
+
+  - from: sessions
+    to: pathless-project
+    label: フォルダなしでプロジェクトを作成…
+    unseen: 左の列の見出しの + を押すか、列の空いた所を右クリックしたときだけ出ます。
+
+  - from: projects
+    to: appearance-picker
+    label: アイコンと色を変更
+    unseen: この写真にはそのボタンが写っていません。
+
+  - from: palette
+    to: stop-unused
+    label: 使っていないセッションを停止…
+    unseen: この写真にはその項目が写っていません。
+
+  - from: project-git
+    to: create-pr
+    label: PR を作成…
+    note: GitHub CLI があるときだけ出る。
+
+  - from: terminal-group
+    to: create-pr
+    label: PR を作成…
+    unseen: branch の分かるセッションのターミナルのメニューにだけ出ます。
+
+  - from: project-worktrees
+    to: land-worktree
+    label: メインラインにマージ…
+    unseen: 追加の worktree があるときだけ出ます。
+
+  - from: terminal-group
+    to: land-worktree
+    label: worktree をメインラインにマージ…
+    unseen: branch の分かるセッションのターミナルのメニューにだけ出ます。
+
+  - from: terminal-group
+    to: run-script-confirm
+    label: 実行スクリプト（.operon/run.sh）を起動…
+    unseen: .operon/run.sh があるプロジェクトのセッションのメニューにだけ出ます。
+
+  - from: terminal-group
+    to: stop-port
+    label: このプロセスを停止…
+    unseen: ポートが開いているセッションで、ポートの一覧を開いたときだけ出ます。
+
+  - from: new-session
+    to: launch-failed
+    label: を起動
+    note: 起動に失敗したときだけ見える。
+
+  - from: launch-failed
+    to: settings-agents
+    label: 設定を開く
+    note: tmux や CLI が見つからず起動に失敗したときだけ出る。
+
+  - from: home
+    to: settings-remote
+    click: ツールバーのスマホ連携の状態
+    note: リモート接続が有効なときだけ出る。
+
+  - from: home
+    to: settings-agents
+    label: 詳細を見る
+    unseen: CLI フックの案内が出ているときだけ出ます。
+
+  - from: home
+    to: settings-agents
+    label: 設定を開く
+    unseen: AI プランの使用量の詳細に、設定が必要な案内が出ているときだけ出ます。
+
+  - from: history-library
+    to: settings-data
+    label: 設定で有効化する
+    unseen: 履歴の検索で一致がなく、意味検索を使っていないときだけ出ます。
+
+  - from: history-library
+    to: restore-progress
+    label: Handoff バンドルで引き継ぐ
+    unseen: 過去の会話を開いたときだけ出ます。

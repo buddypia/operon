@@ -1,0 +1,32 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "a9af98194691725d"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked terminal_439_detects_well_known_dotfiles_extensionless_and_unknown_paths
+  - F2 empirical-test :: cargo test --locked terminal_439_classifies_well_known_files_as_code_and_unknown_as_other
+  - F3 empirical-test :: cargo test --locked terminal_439_resolves_and_opens_dotfile_and_unknown_file_end_to_end
+  - F4 empirical-test :: cargo test --locked terminal_439_open_path_falls_back_to_finder_when_default_app_fails
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/439-terminal-dotfiles-unknown-files/mutations.py

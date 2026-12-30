@@ -24,13 +24,13 @@ public enum RelayAuthError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidUrl:
-            return "Invalid relay URL"
+            return "リレー URL が正しくありません。"
         case .serverError(let msg):
             return msg
         case .invalidPassword(let msg):
             return msg
         case .rateLimited(let sec):
-            return "試行回数が多すぎます。\(sec)秒後に再試行してください。"
+            return "試行回数が多すぎます。\(sec) 秒後にやり直してください。"
         }
     }
 }
@@ -94,13 +94,13 @@ public final class RelayAuthClient: Sendable {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw RelayAuthError.serverError("Invalid HTTP response")
+            throw RelayAuthError.serverError("リレーの応答を読み取れませんでした。")
         }
         if (300...399).contains(http.statusCode) {
-            throw RelayAuthError.serverError("Unexpected HTTP redirect")
+            throw RelayAuthError.serverError("リレーが別の URL へ転送しようとしたため、中止しました。")
         }
         guard (200...299).contains(http.statusCode) else {
-            throw RelayAuthError.serverError("HTTP \(http.statusCode)")
+            throw RelayAuthError.serverError("リレーがエラーを返しました（HTTP \(http.statusCode)）。")
         }
         return try JSONDecoder().decode(AuthStatusResponse.self, from: data)
     }
@@ -113,7 +113,7 @@ public final class RelayAuthClient: Sendable {
             throw RelayAuthError.invalidUrl
         }
         guard !password.isEmpty, password.count <= Self.maxPasswordLength else {
-            throw RelayAuthError.invalidPassword("パスワードの長さが無効です")
+            throw RelayAuthError.invalidPassword("パスワードの長さが正しくありません。")
         }
         guard let url = URL(string: "\(normalizedOrigin)/api/auth/login") else {
             throw RelayAuthError.invalidUrl
@@ -127,10 +127,10 @@ public final class RelayAuthClient: Sendable {
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw RelayAuthError.serverError("Invalid HTTP response")
+            throw RelayAuthError.serverError("リレーの応答を読み取れませんでした。")
         }
         if (300...399).contains(http.statusCode) {
-            throw RelayAuthError.serverError("Unexpected HTTP redirect")
+            throw RelayAuthError.serverError("リレーが別の URL へ転送しようとしたため、中止しました。")
         }
 
         let decoded = try? JSONDecoder().decode(AuthLoginResponse.self, from: data)
@@ -141,10 +141,10 @@ public final class RelayAuthClient: Sendable {
             throw RelayAuthError.rateLimited(retryAfterSec: retry)
         }
         if http.statusCode == 401 || http.statusCode == 403 {
-            throw RelayAuthError.invalidPassword(decoded?.error ?? "パスワードが正しくありません")
+            throw RelayAuthError.invalidPassword("パスワードが正しくありません。")
         }
         guard (200...299).contains(http.statusCode) else {
-            throw RelayAuthError.serverError(decoded?.error ?? "HTTP \(http.statusCode)")
+            throw RelayAuthError.serverError("リレーがエラーを返しました（HTTP \(http.statusCode)）。")
         }
         return decoded ?? AuthLoginResponse(ok: true, expiresAt: nil, sessionToken: nil, error: nil, retryAfterSec: nil)
     }

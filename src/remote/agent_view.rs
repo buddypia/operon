@@ -864,7 +864,7 @@ pub(crate) fn approval_inputs(
     }
     if choice.is_some() {
         return Err(crate::tr(
-            "その選択肢はもう画面にありません。いまの画面を確かめてください",
+            "その選択肢はもう画面にありません。いまの画面を確かめてください。",
         ));
     }
     if menu.is_some() || asked {
@@ -873,7 +873,7 @@ pub(crate) fn approval_inputs(
             Ok(ApprovalAction::Escape.to_terminal_inputs())
         } else {
             Err(crate::tr(
-                "どれが承認か判断できません。画面の選択肢から選んでください",
+                "どれが承認か判断できません。画面の選択肢から選んでください。",
             ))
         };
     }
@@ -964,13 +964,13 @@ fn extract_yes_no_prompt(tail: &[&str]) -> Option<PendingPromptDto> {
                 options: vec![
                     PromptOptionDto {
                         index: 1,
-                        label: crate::tr("承認 (y)").to_owned(),
+                        label: crate::tr("承認").to_owned(),
                         selected: true,
                         action: "approve".to_owned(),
                     },
                     PromptOptionDto {
                         index: 2,
-                        label: crate::tr("拒否 (n)").to_owned(),
+                        label: crate::tr("拒否").to_owned(),
                         selected: false,
                         action: "deny".to_owned(),
                     },

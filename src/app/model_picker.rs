@@ -14,12 +14,17 @@ use crate::*;
 const MODEL_LIST_WIDTH: f32 = 380.0;
 /// About ten rows; a longer list scrolls and is searched.
 const MODEL_LIST_MAX_HEIGHT: f32 = 304.0;
-/// A row that also carries the CLI's description of the model.
-const MODEL_ROW_HEIGHT_WITH_DETAIL: f32 = 44.0;
-const MODEL_ROW_PADDING: f32 = 8.0;
-/// Where the chosen row's check mark sits, kept on every row so the names
-/// start at one x.
-const MODEL_ROW_GUTTER: f32 = 18.0;
+
+/// A model's ID is what is typed after `--model`, so it is set in the
+/// monospace face, and the model in use is marked.
+const MODEL_ROW: PickRow<'static> = PickRow {
+    label: "",
+    badge: None,
+    aside: "",
+    aside_mono: true,
+    detail: "",
+    marks_chosen: true,
+};
 
 /// What a picker lists and what it knows about the list's state.
 pub(crate) struct ModelList<'a> {
@@ -40,141 +45,11 @@ pub(crate) struct ModelListOutcome {
     pub(crate) refresh: bool,
 }
 
-/// One row's words.
-struct ModelRow<'a> {
-    label: &'a str,
-    /// Drawn in the monospace face at the right; empty for none.
-    id: &'a str,
-    badge: Option<&'a str>,
-    detail: &'a str,
-}
-
-/// One text on one line, cut with an ellipsis at `max_width`.
-fn one_line(
-    ui: &egui::Ui,
-    text: &str,
-    font: egui::FontId,
-    color: Color32,
-    max_width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
-    ui.painter().layout_job(job)
-}
-
-/// A row of the list: the check mark of the chosen one, the name, a badge,
-/// and the ID at the right. The whole row is the button.
-fn model_row(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    row: &ModelRow<'_>,
-    selected: bool,
-    highlighted: bool,
-) -> egui::Response {
-    let height = if row.detail.is_empty() {
-        CONTROL_HEIGHT
-    } else {
-        MODEL_ROW_HEIGHT_WITH_DETAIL
-    };
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, row.label));
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let fill = if selected {
-        palette.row_selected
-    } else if highlighted || response.hovered() {
-        palette.control_hovered
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), fill);
-    let line_y = if row.detail.is_empty() {
-        rect.center().y
-    } else {
-        rect.top() + 14.0
-    };
-    let left = rect.left() + MODEL_ROW_PADDING;
-    if selected {
-        ui.painter().text(
-            egui::pos2(left, line_y),
-            egui::Align2::LEFT_CENTER,
-            ICON_AVAILABLE,
-            egui::FontId::proportional(13.5),
-            palette.accent_text,
-        );
-    }
-    let text_left = left + MODEL_ROW_GUTTER;
-    let right = rect.right() - MODEL_ROW_PADDING;
-    let label = one_line(
-        ui,
-        row.label,
-        egui::FontId::proportional(13.5),
-        palette.text_strong,
-        right - text_left,
-    );
-    let mut cursor = text_left + label.size().x;
-    ui.painter().galley(
-        egui::pos2(text_left, line_y - label.size().y / 2.0),
-        label,
-        palette.text_strong,
-    );
-    if let Some(badge) = row.badge {
-        let badge = one_line(
-            ui,
-            badge,
-            egui::FontId::proportional(11.5),
-            palette.accent_text,
-            right - cursor - SPACE_SM,
-        );
-        let at = egui::pos2(cursor + SPACE_SM, line_y - badge.size().y / 2.0);
-        cursor = at.x + badge.size().x;
-        ui.painter().galley(at, badge, palette.accent_text);
-    }
-    // The ID takes what the name left, and is dropped rather than shown as
-    // three letters and an ellipsis.
-    let id_room = right - cursor - SPACE_MD;
-    if !row.id.is_empty() && id_room >= 48.0 {
-        let id = one_line(
-            ui,
-            row.id,
-            egui::FontId::monospace(12.0),
-            palette.text_muted,
-            id_room,
-        );
-        ui.painter().galley(
-            egui::pos2(right - id.size().x, line_y - id.size().y / 2.0),
-            id,
-            palette.text_muted,
-        );
-    }
-    if !row.detail.is_empty() {
-        let detail = one_line(
-            ui,
-            row.detail,
-            egui::FontId::proportional(12.0),
-            palette.text_muted,
-            right - text_left,
-        );
-        ui.painter().galley(
-            egui::pos2(text_left, rect.top() + 24.0),
-            detail,
-            palette.text_muted,
-        );
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// A section's heading, in the faint ink of a caption.
 fn model_section_heading(ui: &mut egui::Ui, palette: &Palette, title: &str) {
     ui.add_space(SPACE_XS);
     ui.horizontal(|ui| {
-        ui.add_space(MODEL_ROW_PADDING);
+        ui.add_space(SPACE_SM);
         ui.label(RichText::new(title).size(11.5).color(palette.text_faint));
     });
 }
@@ -280,17 +155,17 @@ pub(crate) fn ui_model_list(
         *at += 1;
     };
     egui::ScrollArea::vertical()
+        .id_salt("model-list")
         .max_height(MODEL_LIST_MAX_HEIGHT)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if !searching {
-                let row = ModelRow {
+                let row = PickRow {
                     label: tr("既定（CLI に任せる）"),
-                    id: cli_default.map_or("", |option| option.id.as_str()),
-                    badge: None,
-                    detail: "",
+                    aside: cli_default.map_or("", |option| option.id.as_str()),
+                    ..MODEL_ROW
                 };
-                let response = model_row(
+                let response = pick_row(
                     ui,
                     palette,
                     &row,
@@ -303,17 +178,18 @@ pub(crate) fn ui_model_list(
                 match row {
                     ModelPickerRow::Header(title) => model_section_heading(ui, palette, title),
                     ModelPickerRow::Model(option) => {
-                        let row = ModelRow {
+                        let row = PickRow {
                             label: &option.label,
-                            id: if option.id == option.label {
+                            aside: if option.id == option.label {
                                 ""
                             } else {
                                 &option.id
                             },
                             badge: option.cli_default.then(|| tr("CLI の既定")),
                             detail: &option.detail,
+                            ..MODEL_ROW
                         };
-                        let mut response = model_row(
+                        let mut response = pick_row(
                             ui,
                             palette,
                             &row,
@@ -335,13 +211,11 @@ pub(crate) fn ui_model_list(
                     model_section_heading(ui, palette, tr("入力した ID"));
                 }
                 let label = tf!("「{model}」を使う", model = typed);
-                let row = ModelRow {
+                let row = PickRow {
                     label: &label,
-                    id: "",
-                    badge: None,
-                    detail: "",
+                    ..MODEL_ROW
                 };
-                let response = model_row(ui, palette, &row, false, highlight == Some(at));
+                let response = pick_row(ui, palette, &row, false, highlight == Some(at));
                 choose(response, typed, &mut at);
             } else if rows.is_empty() {
                 let message = if searching {
@@ -353,7 +227,7 @@ pub(crate) fn ui_model_list(
                 };
                 ui.add_space(SPACE_XS);
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_space(MODEL_ROW_PADDING);
+                    ui.add_space(SPACE_SM);
                     ui.label(RichText::new(message).size(12.5).color(palette.text_muted));
                 });
             }
@@ -364,7 +238,7 @@ pub(crate) fn ui_model_list(
         hairline(ui, palette);
         ui.horizontal(|ui| {
             if refreshing {
-                ui.add_space(MODEL_ROW_PADDING);
+                ui.add_space(SPACE_SM);
                 ui.spinner();
                 ui.label(
                     RichText::new(tr("モデル一覧を取得中…"))

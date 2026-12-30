@@ -534,15 +534,7 @@ impl OperonApp {
                 agent: account.agent.clone(),
                 account: Some(account.id),
             };
-            let accent = if account.color == AccountColor::None {
-                if account.is_api() {
-                    AccountColor::Amber.resolve(palette)
-                } else {
-                    palette.text_muted
-                }
-            } else {
-                account.color.resolve(palette)
-            };
+            let accent = account.ink(palette);
             let api_cost = account.is_api().then(|| {
                 self.store
                     .sessions
@@ -606,6 +598,12 @@ impl OperonApp {
             .collect();
         machine.sort();
         machine.dedup();
+        machine.sort_by_key(|owner| {
+            launch_menu::WORKSPACE_LAUNCH_CHOICES
+                .iter()
+                .position(|agent| *agent == owner.agent)
+                .unwrap_or(usize::MAX)
+        });
         for owner in machine {
             let (limits, source, limits_recorded_at) = limits_for(&owner);
             let (active_sessions, active_tokens, active_cost) = active_stats(&owner);
@@ -773,8 +771,8 @@ impl OperonApp {
         &mut self,
         ui: &mut egui::Ui,
         palette: &Palette,
+        entries: Vec<UsageEntry>,
     ) -> Option<egui::Rect> {
-        let entries = self.usage_entries(palette);
         if entries.is_empty() {
             self.usage_strip_rect = None;
             return None;
@@ -792,17 +790,15 @@ impl OperonApp {
             })
         };
         let room = (ui.available_width() - SPACE_SM).max(0.0);
-        let visible_entries: Vec<&UsageEntry> = entries.iter().take(MAX_USAGE_CHIPS).collect();
-        let initial_more = more_galley(entries.len().saturating_sub(visible_entries.len()));
         let build_all = |detail: ChipDetail| -> Vec<(&UsageEntry, UsageChip)> {
-            visible_entries
+            entries
                 .iter()
-                .map(|&entry| (entry, UsageChip::new(ui, palette, entry, current, detail)))
+                .take(MAX_USAGE_CHIPS)
+                .map(|entry| (entry, UsageChip::new(ui, palette, entry, current, detail)))
                 .collect()
         };
         let header_active = self.usage_popover_open && self.usage_popover_focus.is_none();
-        let labeled_header = UsageHeaderChip::new(ui, palette, HeaderMode::Labeled, header_active);
-        let icon_header = UsageHeaderChip::new(ui, palette, HeaderMode::IconOnly, header_active);
+        let header_as = |mode| UsageHeaderChip::new(ui, palette, mode, header_active);
         let fits = |header: &UsageHeaderChip,
                     chips: &[(&UsageEntry, UsageChip)],
                     extra: Option<&egui::Galley>|
@@ -821,43 +817,44 @@ impl OperonApp {
                     .sum::<f32>()
                 <= room
         };
-        let mut header = labeled_header;
-        let mut chips = build_all(ChipDetail::Full);
-        let mut more = initial_more.clone();
-        if !fits(&header, &chips, more.as_deref()) {
-            if fits(&icon_header, &chips, more.as_deref()) {
-                header = icon_header;
-            } else {
-                let dual = build_all(ChipDetail::DualCompact);
-                if fits(&header, &dual, more.as_deref()) {
-                    chips = dual;
-                } else if fits(&icon_header, &dual, more.as_deref()) {
-                    header = icon_header;
-                    chips = dual;
-                } else {
-                    chips = build_all(ChipDetail::Compact);
-                    if fits(&icon_header, &chips, initial_more.as_deref()) {
-                        header = icon_header;
-                        more = initial_more.clone();
+        let beyond = more_galley(entries.len().saturating_sub(MAX_USAGE_CHIPS));
+        let richest = ChipDetail::RICHEST_FIRST.into_iter().find_map(|detail| {
+            let chips = build_all(detail);
+            [HeaderMode::Labeled, HeaderMode::IconOnly]
+                .into_iter()
+                .map(header_as)
+                .find(|header| fits(header, &chips, beyond.as_deref()))
+                .map(|header| (header, chips))
+        });
+        let (header, chips, more) = match richest {
+            Some((header, chips)) => (header, chips, beyond),
+            // Not even the shortest chips: the strip gives up its own mark, and
+            // then logins from the end, counted in 「+N」. A count beside no login
+            // names nothing, so the mark is back for the last of it (change 430).
+            None => {
+                let mut chips = build_all(ChipDetail::Compact);
+                loop {
+                    let mode = if chips.is_empty() {
+                        HeaderMode::IconOnly
                     } else {
-                        header =
-                            UsageHeaderChip::new(ui, palette, HeaderMode::Hidden, header_active);
-                        while !fits(
-                            &header,
-                            &chips,
-                            more_galley(entries.len().saturating_sub(chips.len())).as_deref(),
-                        ) {
-                            // Not even the count fits: the strip gives way to the navigation.
-                            if chips.pop().is_none() {
-                                self.usage_strip_rect = None;
-                                return None;
-                            }
+                        HeaderMode::Hidden
+                    };
+                    let header = header_as(mode);
+                    let more = more_galley(entries.len() - chips.len());
+                    if fits(&header, &chips, more.as_deref()) {
+                        break (header, chips, more);
+                    }
+                    if chips.pop().is_none() {
+                        if fits(&header, &chips, None) {
+                            break (header, chips, None);
                         }
-                        more = more_galley(entries.len().saturating_sub(chips.len()));
+                        // Not even the mark: the strip gives way to the navigation.
+                        self.usage_strip_rect = None;
+                        return None;
                     }
                 }
             }
-        }
+        };
         let hidden = &entries[chips.len()..];
         let mut clicked_owner: Option<Option<UsageOwner>> = None;
         let show_hover = !self.usage_popover_open;
@@ -940,15 +937,19 @@ impl OperonApp {
         }
         let current = now();
         let screen = ctx.content_rect();
-        let width = 520.0_f32.min((screen.width() - SPACE_LG * 2.0).max(280.0));
+        // The card's own margin and line stand around `width`: without them the
+        // right edge left a narrow window (change 430).
+        let chrome = 2.0 * (SPACE_MD + 1.0);
+        let width = 520.0_f32.min((screen.width() - SPACE_MD * 2.0 - chrome).max(280.0));
+        let outer = width + chrome;
         let max_height = (screen.height() - TOOLBAR_HEIGHT - SPACE_XL).clamp(260.0, 620.0);
         let anchor = self.usage_strip_rect;
         let x = match anchor {
-            Some(rect) => (rect.right() - width).clamp(
+            Some(rect) => (rect.right() - outer).clamp(
                 screen.left() + SPACE_MD,
-                (screen.right() - width - SPACE_MD).max(screen.left() + SPACE_MD),
+                (screen.right() - outer - SPACE_MD).max(screen.left() + SPACE_MD),
             ),
-            None => (screen.right() - width - SPACE_MD).max(screen.left() + SPACE_MD),
+            None => (screen.right() - outer - SPACE_MD).max(screen.left() + SPACE_MD),
         };
         let y = match anchor {
             Some(rect) => (rect.bottom() + SPACE_XS).max(screen.top() + TOOLBAR_HEIGHT),
@@ -1007,10 +1008,14 @@ impl OperonApp {
                         let timing = if refreshing {
                             tr("更新中…").to_owned()
                         } else if let Some(at) = last_refreshed {
-                            tf!(
-                                "15 秒ごとに自動更新 · 最終確認 {p0}",
-                                p0 = relative_time(at)
-                            )
+                            if now().saturating_sub(at) < 60 {
+                                tr("15 秒ごとに自動更新 · たった今確認").to_owned()
+                            } else {
+                                tf!(
+                                    "15 秒ごとに自動更新 · 最終確認 {p0}",
+                                    p0 = relative_time(at)
+                                )
+                            }
                         } else {
                             tr("15 秒ごとに自動更新").to_owned()
                         };
@@ -1029,7 +1034,7 @@ impl OperonApp {
                             ui.add_space(SPACE_SM);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
-                                let all_label = tf!("すべて ({p0})", p0 = entries.len());
+                                let all_label = tf!("すべて {p0}", p0 = entries.len());
                                 if popover_tab_pill(
                                     ui,
                                     palette,
@@ -1078,15 +1083,14 @@ impl OperonApp {
                             .id_salt("account-usage-popover-scroll")
                             .max_height((max_height - scroll_reserve).max(160.0))
                             .show(ui, |ui| {
-                                let filtered: Vec<(&UsageEntry, bool)> = match &current_focus {
-                                    Some(focus) => entries
-                                        .iter()
-                                        .filter(|entry| &entry.owner == focus)
-                                        .map(|entry| (entry, true))
-                                        .collect(),
-                                    None => entries.iter().map(|entry| (entry, false)).collect(),
-                                };
-                                for (idx, (entry, selected)) in filtered.into_iter().enumerate() {
+                                // The pill above says which login is shown, so
+                                // its card is drawn as the others are.
+                                let shown = entries.iter().filter(|entry| {
+                                    current_focus
+                                        .as_ref()
+                                        .is_none_or(|focus| &entry.owner == focus)
+                                });
+                                for (idx, entry) in shown.enumerate() {
                                     if idx > 0 {
                                         ui.add_space(SPACE_SM);
                                     }
@@ -1096,7 +1100,6 @@ impl OperonApp {
                                         entry,
                                         current,
                                         hooks_enabled,
-                                        selected,
                                         &mut enable_wrap,
                                         &mut open_agent_settings,
                                     );
@@ -1170,7 +1173,7 @@ fn popover_tab_pill(
     };
     let pad_x = 8.0;
     let width = pad_x * 2.0 + icon_w + galley.size().x;
-    let height = 24.0;
+    let height = CONTROL_HEIGHT_SMALL;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -1182,7 +1185,7 @@ fn popover_tab_pill(
             palette.card
         };
         let stroke = if selected {
-            egui::Stroke::new(1.5, palette.accent)
+            egui::Stroke::new(1.0, palette.selection_border)
         } else if response.hovered() {
             egui::Stroke::new(1.0, palette.border)
         } else {
@@ -1213,24 +1216,16 @@ fn popover_tab_pill(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn usage_popover_card(
     ui: &mut egui::Ui,
     palette: &Palette,
     entry: &UsageEntry,
     current: u64,
     hooks_enabled: bool,
-    selected: bool,
     enable_wrap: &mut bool,
     open_agent_settings: &mut bool,
 ) {
-    let border = if selected {
-        egui::Stroke::new(1.5, palette.accent)
-    } else {
-        egui::Stroke::new(1.0, palette.border_subtle)
-    };
-    card_frame(palette).stroke(border).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+    wide_card(ui, palette, |ui| {
         // 2-line card header so plan badges never collide with freshness metadata.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_XS + 2.0;
@@ -1250,7 +1245,7 @@ fn usage_popover_card(
                 egui::Frame::new()
                     .fill(palette.control)
                     .stroke(egui::Stroke::new(1.0, palette.border_subtle))
-                    .corner_radius(egui::CornerRadius::same(4))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                     .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.label(RichText::new(badge).size(11.5).color(palette.text));
@@ -1258,19 +1253,9 @@ fn usage_popover_card(
             }
         });
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_XS;
-            ui.label(
-                RichText::new(entry.badge_icon)
-                    .size(11.5)
-                    .color(entry.accent),
-            );
-            ui.label(
-                RichText::new(&entry.name)
-                    .size(11.5)
-                    .color(palette.text_muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        title_row(
+            ui,
+            |ui| {
                 if let Some((_, age)) = &entry.limits {
                     let source_label = match entry.source {
                         Some(UsageSource::StatusLine) => "StatusLine",
@@ -1290,8 +1275,20 @@ fn usage_popover_card(
                     };
                     ui.label(RichText::new(text).size(11.5).color(ink));
                 }
-            });
-        });
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                ui.label(
+                    RichText::new(entry.badge_icon)
+                        .size(11.5)
+                        .color(entry.accent),
+                );
+                let name = RichText::new(&entry.name)
+                    .size(11.5)
+                    .color(palette.text_muted);
+                ui.add(egui::Label::new(name).truncate());
+            },
+        );
 
         let facts = entry.facts.as_ref();
         if let Some((limits, _)) = &entry.limits {
@@ -1326,7 +1323,7 @@ fn usage_popover_card(
                 ui.label(
                     RichText::new(format!(
                         "{ICON_ATTENTION} {}",
-                        tr("古い値の可能性があります")
+                        tr("古い値の可能性があります。")
                     ))
                     .size(11.5)
                     .color(palette.warning),
@@ -1375,7 +1372,7 @@ fn usage_popover_card(
                     .color(palette.text_muted),
                 );
                 ui.add_space(SPACE_XS);
-                if secondary_button(ui, tr("エージェント設定を開く")).clicked() {
+                if secondary_button(ui, tr("設定を開く")).clicked() {
                     *open_agent_settings = true;
                 }
             } else if entry.owner.agent == "codex" && entry.plan_name() == Some("Business") {
@@ -1493,9 +1490,12 @@ fn usage_popover_card(
             }
             if let Some(env) = &entry.api_env {
                 ui.label(
-                    RichText::new(format!("{ICON_ACCOUNT_API} {}", tf!("キー: {p0}", p0 = env)))
-                        .size(11.5)
-                        .color(palette.text_faint),
+                    RichText::new(format!(
+                        "{ICON_ACCOUNT_API} {}",
+                        tf!("キー: {p0}", p0 = env)
+                    ))
+                    .size(11.5)
+                    .color(palette.text_faint),
                 );
             }
         }
@@ -1574,22 +1574,9 @@ fn popover_window_row(
         Some(_) => format!("{ICON_REFRESH} {}", tr("リセット済み（次回応答で更新）")),
         None => tr("リセット時刻なし").to_owned(),
     };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = SPACE_XS;
-        if let Some(pool) = pool {
-            draw_pool_icons(ui, pool);
-            ui.label(
-                RichText::new(format!("{pool} ·"))
-                    .size(12.0)
-                    .color(palette.text_muted),
-            );
-        }
-        ui.label(
-            RichText::new(format!("{window_icon} {name}"))
-                .size(12.0)
-                .color(palette.text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    title_row(
+        ui,
+        |ui| {
             ui.label(
                 RichText::new(tf!(
                     "残り {p0}%（使用 {p1}%）",
@@ -1600,13 +1587,28 @@ fn popover_window_row(
                 .strong()
                 .color(ink),
             );
-        });
-    });
+        },
+        |ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_XS;
+            if let Some(pool) = pool {
+                draw_pool_icons(ui, pool);
+                ui.label(
+                    RichText::new(format!("{pool} ·"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+            }
+            let name = RichText::new(format!("{window_icon} {name}"))
+                .size(12.0)
+                .color(palette.text);
+            ui.add(egui::Label::new(name).truncate());
+        },
+    );
     let bar_width = ui.available_width().max(60.0);
     let (track, _) = ui.allocate_exact_size(egui::vec2(bar_width, 7.0), egui::Sense::hover());
     if ui.is_rect_visible(track) {
         let painter = ui.painter();
-        painter.rect_filled(track, egui::CornerRadius::same(3), palette.border);
+        painter.rect_filled(track, egui::CornerRadius::same(3), palette.border_subtle);
         let filled = egui::Rect::from_min_size(
             track.min,
             egui::vec2(track.width() * remaining / 100.0, track.height()),
@@ -1630,7 +1632,7 @@ fn popover_token_table(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry)
     let cost_header = if entry.is_api {
         tr("推定コスト")
     } else {
-        tr("API換算")
+        tr("API 換算")
     };
     egui::Grid::new(("usage-token-grid", &entry.owner.agent, entry.owner.account))
         .num_columns(4)
@@ -1728,7 +1730,7 @@ fn popover_token_table(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry)
                     egui::Label::new(
                         RichText::new(format!(
                             "{ICON_STATUS_RUNNING} {}",
-                            tf!("実行中 ({p0})", p0 = entry.active_sessions)
+                            tf!("実行中 {p0}", p0 = entry.active_sessions)
                         ))
                         .size(12.0)
                         .color(palette.text_muted),
@@ -1814,7 +1816,7 @@ struct UsageHeaderChip {
 
 impl UsageHeaderChip {
     const PAD: f32 = 6.0;
-    const HEIGHT: f32 = 22.0;
+    const HEIGHT: f32 = CONTROL_HEIGHT_SMALL;
 
     fn new(ui: &egui::Ui, palette: &Palette, mode: HeaderMode, active: bool) -> Self {
         let color = if active {
@@ -1870,7 +1872,7 @@ impl UsageHeaderChip {
             palette.control
         };
         let stroke = if active {
-            egui::Stroke::new(1.5, palette.accent)
+            egui::Stroke::new(1.0, palette.selection_border)
         } else if response.hovered() {
             egui::Stroke::new(1.0, palette.border)
         } else {
@@ -1878,7 +1880,7 @@ impl UsageHeaderChip {
         };
         painter.rect(
             rect,
-            egui::CornerRadius::same(5),
+            egui::CornerRadius::same(RADIUS_CONTROL),
             fill,
             stroke,
             egui::StrokeKind::Inside,
@@ -1899,14 +1901,23 @@ impl UsageHeaderChip {
     }
 }
 
-/// Responsive detail tier for toolbar usage chips: shows both windows and
-/// weekly reset clock when room allows, stepping down cleanly so chips never
-/// collide with the navigation tabs.
+/// How much a toolbar chip says. Each step down leaves something out of the one
+/// before it, and nothing it says is new: a chip that showed the plan when wide
+/// and the tokens when narrow read as two different logins (change 430).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChipDetail {
+    /// Everything: each window by name, with its bar.
     Full,
+    /// The windows by their marks, without the bars.
+    Dual,
+    /// A plan by its name alone, without the tokens that stood beside it.
     DualCompact,
+    /// The one window with the least left, or what kind of login this is.
     Compact,
+}
+
+impl ChipDetail {
+    const RICHEST_FIRST: [Self; 4] = [Self::Full, Self::Dual, Self::DualCompact, Self::Compact];
 }
 
 enum ChipPart {
@@ -1961,10 +1972,10 @@ impl UsageChip {
     ) -> Self {
         let font = FontId::proportional(11.5);
         let stale = entry.is_stale();
-        let (icon_size, height, pad, gap) = match detail {
-            ChipDetail::Full => (14.0, 22.0, 5.0, 3.0),
-            ChipDetail::DualCompact => (13.0, 22.0, 4.0, 2.0),
-            ChipDetail::Compact => (13.0, 20.0, 4.0, 2.0),
+        let height = CONTROL_HEIGHT_SMALL;
+        let (icon_size, pad, gap) = match detail {
+            ChipDetail::Full => (14.0, 5.0, 3.0),
+            _ => (13.0, 4.0, 2.0),
         };
         let mut parts = Vec::with_capacity(12);
         let layout = |text: String, color: Color32| ChipPart::Text {
@@ -1985,185 +1996,102 @@ impl UsageChip {
             parts.push(layout(entry.badge_icon.to_owned(), entry.accent));
         }
 
-        let push_window = |parts: &mut Vec<ChipPart>,
-                           slot: usize,
-                           window: UsageWindow,
-                           show_bar: bool,
-                           bar_w: f32,
-                           verbose_pct: bool,
-                           always_icon: bool,
-                           show_window_tag: bool| {
+        // What is left of one window. A percentage alone does not say whether
+        // it is what was used or what remains, so it says so at every width.
+        let push_window = |parts: &mut Vec<ChipPart>, slot: usize, window: UsageWindow| {
             let remaining = (100.0 - effective_used(window, current)).clamp(0.0, 100.0);
             let ink = remaining_ink(palette, remaining, stale);
-            let win_icon = if slot == 1 {
+            let weekly = slot == 1;
+            let icon = if weekly {
                 ICON_WINDOW_7D
             } else {
                 ICON_WINDOW_5H
             };
-            if show_window_tag {
-                let win_tag = if slot == 1 { "7d" } else { "5h" };
-                parts.push(layout(format!("{win_icon}{win_tag}"), ink));
-            } else if always_icon {
-                parts.push(layout(win_icon.to_owned(), ink));
-            }
-            if show_bar {
-                parts.push(ChipPart::Bar {
-                    width: bar_w,
-                    height: 5.0,
-                    remaining,
-                    color: ink,
-                });
-            }
-            let pct_text = if verbose_pct {
-                if !always_icon && !show_window_tag && slot == 1 {
-                    format!("{ICON_WINDOW_7D}{}", tf!("残{p0}%", p0 = remaining.round()))
-                } else {
-                    tf!("残{p0}%", p0 = remaining.round())
+            match detail {
+                ChipDetail::Full => {
+                    let window = if weekly { "7d" } else { "5h" };
+                    parts.push(layout(format!("{icon} {window}"), ink));
+                    parts.push(ChipPart::Bar {
+                        width: 14.0,
+                        height: 5.0,
+                        remaining,
+                        color: ink,
+                    });
                 }
-            } else {
-                format!("{}%", remaining.round())
-            };
-            parts.push(layout(pct_text, ink));
+                // One window alone is the five-hour one unless its mark says
+                // otherwise.
+                ChipDetail::Compact if !weekly => {}
+                _ => parts.push(layout(icon.to_owned(), ink)),
+            }
+            parts.push(layout(tf!("残{p0}%", p0 = remaining.round()), ink));
             if let Some(resets_at) = window.resets_at.filter(|at| *at > current) {
-                let reset_label = if slot == 1 {
+                let reset_label = if weekly {
                     format_weekly_reset_chip(resets_at, current)
                 } else {
                     time_until_compact_from(resets_at, current)
                 };
-                let reset_text = format!("{ICON_REFRESH}{reset_label}");
-                parts.push(layout(reset_text, palette.text_faint));
+                parts.push(layout(ICON_REFRESH.to_owned(), palette.text_faint));
+                parts.push(layout(reset_label, palette.text_faint));
             }
         };
 
-        let five = entry.five_hour_window();
-        let seven = entry.seven_day_window();
-        match detail {
-            ChipDetail::Full => match (five, seven) {
-                (Some(w5), Some(w7)) => {
-                    push_window(&mut parts, 0, w5, true, 14.0, false, true, true);
-                    parts.push(ChipPart::Divider { width: 3.0 });
-                    push_window(&mut parts, 1, w7, true, 14.0, false, true, true);
+        let windows: Vec<(usize, UsageWindow)> = match detail {
+            ChipDetail::Compact => entry
+                .limits
+                .as_ref()
+                .and_then(|(limits, _)| tightest_window(limits, current))
+                .into_iter()
+                .collect(),
+            _ => [entry.five_hour_window(), entry.seven_day_window()]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, window)| Some((slot, window?)))
+                .collect(),
+        };
+        for (index, (slot, window)) in windows.iter().enumerate() {
+            if index > 0 {
+                parts.push(ChipPart::Divider { width: 3.0 });
+            }
+            push_window(&mut parts, *slot, *window);
+        }
+        if windows.is_empty() {
+            // No share of a quota to give: what kind of login this is, then
+            // what it has spent.
+            let named = |icon: &str, words: &str| match detail {
+                ChipDetail::Full => format!("{icon} {words}"),
+                _ => words.to_owned(),
+            };
+            let tokens = || {
+                let (period, tokens) = entry.recent_tokens_labeled()?;
+                let tokens = format_labeled_tokens_chip(period, tokens);
+                Some(format!("{ICON_TOKENS} {tokens}"))
+            };
+            let cost = || {
+                let cost = entry.api_cost?;
+                Some(format!("{ICON_COST} {}", format_usd(cost)))
+            };
+            let (kind, spent) = if entry.is_api {
+                let kind = layout(named(ICON_ACCOUNT_API, "API"), palette.text_muted);
+                (Some(kind), cost().or_else(tokens))
+            } else if let Some(plan) = entry.plan_name() {
+                let kind = layout(named(ICON_PLAN, plan), palette.text_faint);
+                let spent = tokens().filter(|_| detail != ChipDetail::DualCompact);
+                (Some(kind), spent)
+            } else {
+                (None, tokens())
+            };
+            let spent = spent
+                .filter(|_| detail != ChipDetail::Compact)
+                .map(|spent| layout(spent, palette.text_muted));
+            match (kind, spent) {
+                (Some(kind), Some(spent)) => {
+                    parts.extend([kind, ChipPart::Divider { width: 3.0 }, spent]);
                 }
-                (Some(w5), None) => {
-                    push_window(&mut parts, 0, w5, true, 14.0, false, true, true);
-                }
-                (None, Some(w7)) => {
-                    push_window(&mut parts, 1, w7, true, 14.0, false, true, true);
-                }
-                (None, None) if entry.is_api => {
-                    parts.push(layout(
-                        format!("{ICON_ACCOUNT_API} API"),
-                        palette.text_muted,
-                    ));
-                    if let Some(cost) = entry.api_cost {
-                        parts.push(ChipPart::Divider { width: 3.0 });
-                        parts.push(layout(
-                            format!("{ICON_COST} {}", format_usd(cost)),
-                            palette.text_muted,
-                        ));
-                    } else if let Some((period, tokens)) = entry.recent_tokens_labeled() {
-                        parts.push(ChipPart::Divider { width: 3.0 });
-                        parts.push(layout(
-                            format!(
-                                "{ICON_TOKENS} {}",
-                                format_labeled_tokens_chip(period, tokens)
-                            ),
-                            palette.text_muted,
-                        ));
-                    }
-                }
+                (Some(only), None) | (None, Some(only)) => parts.push(only),
                 (None, None) => {
-                    if let Some(plan) = entry.plan_name() {
-                        parts.push(layout(format!("{ICON_PLAN} {plan}"), palette.text_faint));
-                        if let Some((period, tokens)) = entry.recent_tokens_labeled() {
-                            parts.push(ChipPart::Divider { width: 3.0 });
-                            parts.push(layout(
-                                format!(
-                                    "{ICON_TOKENS} {}",
-                                    format_labeled_tokens_chip(period, tokens)
-                                ),
-                                palette.text_muted,
-                            ));
-                        }
-                    } else if let Some((period, tokens)) = entry.recent_tokens_labeled() {
-                        parts.push(layout(
-                            format!(
-                                "{ICON_TOKENS} {}",
-                                format_labeled_tokens_chip(period, tokens)
-                            ),
-                            palette.text_muted,
-                        ));
-                    } else if !reports_usage(&entry.owner.agent) {
-                        parts.push(layout(tr("非対応").to_owned(), palette.text_faint));
-                    } else {
-                        parts.push(layout("—".to_owned(), palette.text_faint));
-                    }
-                }
-            },
-            ChipDetail::DualCompact => match (five, seven) {
-                (Some(w5), Some(w7)) => {
-                    push_window(&mut parts, 0, w5, false, 0.0, false, true, false);
-                    parts.push(ChipPart::Divider { width: 3.0 });
-                    push_window(&mut parts, 1, w7, false, 0.0, false, true, false);
-                }
-                (Some(w5), None) => {
-                    push_window(&mut parts, 0, w5, false, 0.0, false, true, false);
-                }
-                (None, Some(w7)) => {
-                    push_window(&mut parts, 1, w7, false, 0.0, false, true, false);
-                }
-                (None, None) if entry.is_api => {
-                    parts.push(layout("API".to_owned(), palette.text_muted));
-                    if let Some(cost) = entry.api_cost {
-                        parts.push(layout(
-                            format!("{ICON_COST}{}", format_usd(cost)),
-                            palette.text_muted,
-                        ));
-                    } else if let Some((period, tokens)) = entry.recent_tokens_labeled() {
-                        parts.push(layout(
-                            format!(
-                                "{ICON_TOKENS}{}",
-                                format_labeled_tokens_chip(period, tokens)
-                            ),
-                            palette.text_muted,
-                        ));
-                    }
-                }
-                (None, None) => {
-                    if let Some((period, tokens)) = entry.recent_tokens_labeled() {
-                        parts.push(layout(
-                            format!(
-                                "{ICON_TOKENS}{}",
-                                format_labeled_tokens_chip(period, tokens)
-                            ),
-                            palette.text_muted,
-                        ));
-                    } else if let Some(plan) = entry.plan_name() {
-                        parts.push(layout(plan.to_owned(), palette.text_faint));
-                    } else {
-                        parts.push(layout("—".to_owned(), palette.text_faint));
-                    }
-                }
-            },
-            ChipDetail::Compact => {
-                let tightest = entry
-                    .limits
-                    .as_ref()
-                    .and_then(|(limits, _)| tightest_window(limits, current));
-                match tightest {
-                    Some((slot, window)) => {
-                        push_window(&mut parts, slot, window, true, 12.0, true, false, false);
-                    }
-                    None if entry.is_api => {
-                        parts.push(layout("API".to_owned(), palette.text_muted));
-                    }
-                    None => {
-                        let text = entry
-                            .plan_name()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| "—".to_owned());
-                        parts.push(layout(text, palette.text_faint));
-                    }
+                    let silent = detail == ChipDetail::Full && !reports_usage(&entry.owner.agent);
+                    let words = if silent { tr("非対応") } else { "—" };
+                    parts.push(layout(words.to_owned(), palette.text_faint));
                 }
             }
         }
@@ -2204,18 +2132,18 @@ impl UsageChip {
         } else if response.hovered() {
             palette.control_hovered
         } else {
-            entry.accent.gamma_multiply(0.08)
+            entry.accent.gamma_multiply(ACCOUNT_CHIP_TINT)
         };
         let stroke = if active {
-            egui::Stroke::new(1.5, palette.accent)
+            egui::Stroke::new(1.0, palette.selection_border)
         } else if response.hovered() {
             egui::Stroke::new(1.0, palette.border)
         } else {
-            egui::Stroke::new(1.0, entry.accent.gamma_multiply(0.3))
+            egui::Stroke::new(1.0, entry.accent.gamma_multiply(ACCOUNT_CHIP_EDGE))
         };
         painter.rect(
             rect,
-            egui::CornerRadius::same(5),
+            egui::CornerRadius::same(RADIUS_CONTROL),
             fill,
             stroke,
             egui::StrokeKind::Inside,
@@ -2246,7 +2174,9 @@ impl UsageChip {
                         egui::pos2(x, cy - bar_h / 2.0),
                         egui::vec2(bar_w, bar_h),
                     );
-                    painter.rect_filled(track, egui::CornerRadius::same(2), palette.border);
+                    // Not the card's `border_subtle`: a chip's own fill is that
+                    // colour in the dark theme.
+                    painter.rect_filled(track, egui::CornerRadius::same(2), palette.inset);
                     let filled = egui::Rect::from_min_size(
                         track.min,
                         egui::vec2(bar_w * remaining / 100.0, bar_h),
@@ -2280,9 +2210,13 @@ fn usage_tooltip(ui: &mut egui::Ui, palette: &Palette, entry: &UsageEntry, curre
                 .color(entry.accent),
         );
         ui.label(
-            RichText::new(format!("{} ({mode})", usage_entry_title(entry)))
-                .strong()
-                .color(palette.text_strong),
+            RichText::new(tf!(
+                "{name}（{mode}）",
+                name = usage_entry_title(entry),
+                mode = mode
+            ))
+            .strong()
+            .color(palette.text_strong),
         );
     });
     let facts = entry.facts.as_ref();

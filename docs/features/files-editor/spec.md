@@ -1,27 +1,27 @@
 # Spec: ファイルとエディタ
 
 ## Behaviour
-1. The 「ファイル」 tab shows a project tree (268 px wide) on the left and the editor on the right. The tree is built from one background scan (`FILE_TREE_LIMIT` = 12,000 paths); directories come first, then files, each by name. Symlinks are skipped, and any path with a `.git`, `node_modules`, `target` or `.next` component is skipped.
+1. The 「ファイル」 tab shows a project tree (268 px wide; in a narrow pane 40% of the width, at least 200 px) on the left and the editor on the right. The tree is built from one background scan (`FILE_TREE_LIMIT` = 12,000 paths); directories come first, then files, each by name. Symlinks are skipped, and any path with a `.git`, `node_modules`, `target` or `.next` component is skipped. A name longer than the tree is cut short (the whole name is on hover), so it never widens the tree or moves the editor. Pinned by `files_430_a_long_name_does_not_move_the_editor`.
 2. The tree has a filter box (hint 「ファイルを絞り込む」) and a refresh button that rereads the file list and Git state. Files with a Git status carry a badge: A (new or added), D, R, U, otherwise M.
-3. Opening a file creates an open document keyed by (project, root, path). The root is the project for tree-opened files, or the session worktree for files followed from a terminal link. Two roots with the same relative path are two tabs; a non-project tab shows the branch name after the file name. Pinned by `a_document_opens_and_saves_under_the_root_it_was_opened_from`.
+3. Opening a file creates an open document keyed by (project, root, path). The root is the project for tree-opened files, or the session worktree for files followed from a terminal link. Two roots with the same relative path are two tabs; a non-project tab shows the branch name after the file name. A tab also shows a mark while the document has unsaved edits (hover 「未保存の変更があります」) or is being saved, the full path on hover, and a close button (「タブを閉じる」). On the session screen a document opens as a tab of the workspace instead (`file / branch` for a non-project one), with the same editor under it and without this tab strip. Pinned by `a_document_opens_and_saves_under_the_root_it_was_opened_from`.
 4. A path that resolves outside the project and the session worktree is refused. Pinned by `the_editor_cannot_reach_outside_the_project`.
-5. View switch: 「編集」, 「プレビュー」 (Markdown and images only), 「差分」, 「注釈」. Images show only Preview. Documents not rooted at the project show neither 「差分」 nor 「注釈」, and a remembered Diff/Annotate view falls back to Edit. Pinned by `a_document_rooted_outside_the_project_is_not_offered_a_diff`.
-6. Text files up to `EDITOR_FILE_MAX_BYTES` (128 KiB) are edited with a line-number gutter, no wrapping, and grammar-based highlighting by file extension. Unknown extensions are plain text. ⌘S saves, and the 「保存」 button is enabled only while the buffer differs from disk. Pinned by `the_editor_classifies_common_project_text_formats`.
+5. View switch: 「編集」, 「プレビュー」 (Markdown and images only), 「差分」, 「注釈」. Images show only Preview. A newly opened Markdown or image document starts in Preview and anything else in Edit; opening at a line number, or through a terminal path's 「Operon で編集」 (「Operon で開く」 for a file that is neither Markdown nor HTML), shows Edit, and 「Operon でプレビュー」 shows Preview. Documents not rooted at the project show neither 「差分」 nor 「注釈」, and a remembered Diff/Annotate view falls back to Edit. Pinned by `a_document_rooted_outside_the_project_is_not_offered_a_diff`.
+6. Text files up to `EDITOR_FILE_MAX_BYTES` (128 KiB) are edited with a line-number gutter, no wrapping (a long line stays one row and scrolls sideways), and grammar-based highlighting by file extension. Unknown extensions are plain text. ⌘S saves (it does nothing while a dialog is open), and the 「保存」 button is enabled only while the buffer differs from disk. Pinned by `the_editor_classifies_common_project_text_formats`, `dialog_430_the_shortcuts_behind_a_dialog_wait`, `editor_430_a_long_line_is_one_row_that_scrolls`.
 7. Text files above 128 KiB and up to `VIEWER_FILE_MAX_BYTES` (8 MiB) open in a read-only viewer. The first view tab reads 「表示」 with a note giving the size and the 128 KiB limit, no 「保存」 button is drawn, and a Markdown file is shown as highlighted source. Lines longer than `VIEWER_ROW_MAX_CHARS` (400) continue on following rows that have no line number. Pinned by `a_text_file_past_the_editable_ceiling_opens_read_only`, `a_large_markdown_file_is_shown_as_source_not_preview`, `viewer_rows_wrap_long_lines_and_number_only_their_first_row`.
 8. Files over 8 MiB are not read. The pane says 「N MiB のファイルです。表示できるのは 8 MiB までです。右上の「既定のアプリで開く」から開けます。」. Pinned by `a_text_file_past_the_viewer_ceiling_says_how_to_open_it`.
-9. Images up to `EDITOR_IMAGE_MAX_BYTES` (10 MiB) that decode are previewed. A larger image reports 「N MiB の画像ファイルです。プレビューできるのは 10 MiB までです。」, and an undecodable one 「画像ファイルをデコードできませんでした。」. Pinned by `test_read_file_for_editing_image_outcome`.
-10. Binary files (a NUL byte) report 「バイナリファイルはエディタで開けません。」, and non-UTF-8 files 「UTF-8 ではないため、エディタで開けません。」. A file being read shows 「読み込んでいます…」. Pinned by `a_file_the_editor_cannot_edit_says_so_instead_of_failing`.
+9. Images up to `EDITOR_IMAGE_MAX_BYTES` (10 MiB) that decode are previewed, shrunk to fit the pane (never enlarged), with a line under the picture giving width × height in px, the zoom in percent and the size in KiB. A larger image reports 「{n} MiB の画像ファイルです。プレビューできるのは {limit} MiB までです。」 (the limit is 10), and an undecodable one 「画像ファイルをデコードできませんでした。」. Pinned by `test_read_file_for_editing_image_outcome`.
+10. Binary files (a NUL byte) report 「バイナリファイルはエディタで開けません。」, and non-UTF-8 files 「UTF-8 ではないため、エディタで開けません。」. A file being read shows 「読み込んでいます…」, and one whose read fails 「ファイルを開けませんでした: {error}」. Pinned by `a_file_the_editor_cannot_edit_says_so_instead_of_failing`.
 11. Markdown renders headings, lists, tables, task items (☐ / ☑, any case of `x`), `~~strike~~`, and fenced code coloured with the same grammar as the source view when the language is known. The parse and layout are built once per distinct (text, theme) pair. Pinned by `a_checklist_renders_as_checkboxes`.
 12. Save writes atomically (temporary file, `sync_all`, rename) and carries the original file mode onto the replacement. Pinned by `saving_keeps_the_file_mode_and_cleans_up_after_itself`.
-13. Save refuses when the bytes on disk differ from the bytes last read: 「このファイルは開いたあとに変更されています。上書きすると、その変更が失われます。再読み込みしてください。」. Pinned by `a_save_refuses_to_overwrite_work_that_landed_after_the_file_was_opened`.
-14. The front document of the active project is compared to disk every 2 seconds on a background task. With no unsaved edits it is replaced silently and the notice 「…はエディタの外で変更されたため、読み直しました。」 appears. With unsaved edits nothing changes and a bar reads 「このファイルはエディタの外で変更されました。保存すると、その変更を上書きします。」 with 「読み直す」 and 「差分を見る」 (the latter only for project-rooted documents). The bar clears on reload or a successful save, and appears together with a save error, the error first. Pinned by `a_changed_file_is_reported_and_an_unchanged_one_is_not`, `an_agents_write_reaches_an_unmodified_buffer_by_itself`, `an_agents_write_never_overwrites_what_a_person_typed`, `a_watch_answer_about_an_older_document_is_dropped`.
-15. The tab row offers 「既定のアプリで開く」, a menu 「外部エディタで開く」 (VS Code, Cursor, Zed, Windsurf, Antigravity, Void, Finder, jumping to the current line), 「エージェントに送る」 (not for images, loading or unopenable documents), a refresh button 「ディスクから読み直す（編集内容は破棄されます）」, and 「保存」.
-16. 「エージェントに送る」 sends an excerpt to the latest running agent of the project, or puts it in a new session's request when none runs.
+13. Save refuses when the bytes on disk differ from the bytes last read: 「このファイルは開いたあとに変更されています。上書きすると、その変更が失われます。読み直してください。」. Pinned by `a_save_refuses_to_overwrite_work_that_landed_after_the_file_was_opened`.
+14. The front document of the active project is compared to disk every 2 seconds on a background task. With no unsaved edits it is replaced silently and the notice 「…はエディタの外で変更されたため、読み直しました。」 appears. With unsaved edits nothing changes and a warning strip under the view switch reads 「このファイルはエディタの外で変更されました。保存すると、その変更を上書きします。」, with 「読み直す」 and 「差分を見る」 (the latter only for project-rooted documents) on the line below the text. The strip clears on reload or a successful save. A failed save is a strip of its own; when both apply the save error comes first, and the text area shrinks so that its last lines stay inside the pane (`editor_430_the_text_stays_inside_the_pane_under_its_notices`). Pinned by `a_changed_file_is_reported_and_an_unchanged_one_is_not`, `an_agents_write_reaches_an_unmodified_buffer_by_itself`, `an_agents_write_never_overwrites_what_a_person_typed`, `a_watch_answer_about_an_older_document_is_dropped`.
+15. The row of the view switch holds the actions of the document at its right end. From the right: the icon button 「既定のアプリで開く」, a menu 「外部エディタで開く」 (VS Code, Cursor, Zed, Windsurf, Antigravity, Void, Finder, jumping to the current line), 「エージェントに送る」 (not for images, loading or unopenable documents), the refresh button 「ディスクから読み直す（編集内容は破棄されます）」, and 「保存」 (only for an editable text document; 「保存しています…」 while the write runs). In a pane narrower than `EDITOR_BAR_ONE_ROW` (860) the actions move to a row below the views. Pinned by `editor_430_the_actions_never_cover_the_views`.
+16. 「エージェントに送る」 sends the current line with up to 15 lines on each side to the latest running agent of the project; while that agent is working it refuses with 「エージェントの応答が終わるまで待ってください。」. When none runs, it opens new-session setup with the excerpt added to the request and says 「このプロジェクトで動いているエージェントのセッションがありません。」.
 17. The palette lists up to 16 project files and 8 symbols of the open files (`fn struct enum trait interface class type`, at most 64 per file); the `@` mention menu in the new-session request lists up to 8 candidates. Pinned by `ide_261_palette_ranks_project_files_and_document_symbols`.
 
 ## States
 - Loading: 「読み込んでいます…」, and the document is not watched.
-- Empty: 「左のツリーからファイルを開いてください。」; a document of another project says 「開いているファイルは別のプロジェクトのものです。」.
+- Empty: a card with the file mark that says 「左のツリーからファイルを開いてください。」 and, on the next line, 「Markdown はプレビュー、変更されたファイルは差分で開けます。」; a document of another project says 「開いているファイルは別のプロジェクトのものです。」.
 - Tree empty: 「読み取り可能なファイルはありません。」 or, with a filter, 「一致するファイルはありません。」. A truncated or partly unreadable scan adds a warning naming the omission and the count of unreadable directories.
 - Unopenable (binary, non-UTF-8, too large, undecodable image): the document is read-only, offers no save, and is not watched; the refresh button rereads it.
 - A watch read that fails shows nothing; a save to a vanished file fails with an error and keeps the buffer.
@@ -35,7 +35,7 @@
 - The watch and the open share one reader, so the ceilings and the binary/UTF-8 checks are decided once.
 - The viewer highlights only the chunks (`VIEWER_CHUNK_ROWS` = 64 rows) it draws, and rows never split a UTF-8 character.
 - A document is opened, saved and watched under its own root, never a path joined by hand to the project's.
-- Closing a document tab with unsaved edits is refused.
+- Closing a document tab with unsaved edits is refused (「未保存の変更があります。保存するか、ディスクから読み直してから閉じてください。」).
 - Colours and icons come from the palette and `ICON_*` constants only.
 
 ## Code and tests
@@ -48,9 +48,11 @@
   - `src/git.rs::write_project_file_atomically`: atomic write that keeps permissions.
   - `src/app.rs::watch_active_document`: the 2-second watch; `apply_watched_file` applies or drops its answer.
   - `src/app.rs::open_document_at`: opens a document under its root.
-  - `src/app/screens.rs::ui_files`, `ui_file_tree`, `ui_editor`, `ui_editor_viewer`, `ui_editor_text`, `ui_editor_image_preview`: drawing.
+  - `src/app/screens.rs::ui_files`, `ui_file_tree`, `ui_editor`, `ui_editor_actions`, `ui_editor_tabs`, `ui_editor_viewer`, `ui_editor_text`, `ui_editor_image_preview`: drawing.
+  - `src/app/screens.rs::send_editor_context_to_agent`: builds the excerpt that 「エージェントに送る」 sends.
+  - `src/ui/widgets.rs::EDITOR_BAR_ONE_ROW`: the pane width below which the actions take their own row.
   - `src/ui/syntax.rs::viewer_rows`, `EditorTextLayoutCache`, `ViewerRowLayout`: splits text into viewer rows, caches `OnceLock` parsed syntect selectors, and retains shaped `Arc<egui::Galley>` instances per buffer/row.
-  - `src/ui/markdown_view.rs::MarkdownPreviewCache`, `markdown_view`: builds the rendered Markdown once per text and theme, caches block galleys by quantized width/DPI, and culls off-screen blocks above `MARKDOWN_VIEWPORT_CULL_THRESHOLD`.
+  - `src/ui/markdown_view.rs::MarkdownPreviewCache`, `markdown_view`: builds the rendered Markdown once per text and theme, caches block galleys by quantized width/DPI, and culls off-screen blocks of long documents (the threshold is in the constants below).
   - `src/markdown.rs::parse_markdown`: Markdown blocks and spans.
   - `src/ui/files.rs::file_tree_rows`, `file_tree_rows_cached`, `FileTreeRowCache`, `git_status_badge`: tree rows, cached flattened rows, and badges.
   - `src/config.rs::EDITOR_FILE_MAX_BYTES`, `VIEWER_FILE_MAX_BYTES`, `EDITOR_IMAGE_MAX_BYTES`, `FILE_TREE_LIMIT`, `MARKDOWN_VIEWPORT_CULL_THRESHOLD`: the ceilings and culling threshold.
@@ -70,6 +72,9 @@
   - `a_large_markdown_file_is_shown_as_source_not_preview`: Markdown in the viewer.
   - `the_editor_classifies_common_project_text_formats`: language classes.
   - `a_checklist_renders_as_checkboxes`: task items.
+  - `editor_430_the_actions_never_cover_the_views`: views and actions on one or two rows.
+  - `editor_430_the_text_stays_inside_the_pane_under_its_notices`: pane height under the strips.
+  - `dialog_430_the_shortcuts_behind_a_dialog_wait`: ⌘S waits for a dialog.
   - `a_document_opens_and_saves_under_the_root_it_was_opened_from`: document root.
   - `a_document_rooted_outside_the_project_is_not_offered_a_diff`: no diff for worktree documents.
   - `test_read_file_for_editing_image_outcome`: image outcomes.
