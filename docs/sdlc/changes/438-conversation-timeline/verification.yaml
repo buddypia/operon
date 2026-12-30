@@ -1,0 +1,34 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "04b09e35cf101bac"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked timeline_438_only_what_the_two_said_is_listed
+  - I2 empirical-test :: cargo test --locked timeline_438_a_card_has_the_request_and_the_reply
+  - R2 empirical-test :: cargo test --locked timeline_438_a_full_screen_cli_goes_to_the_reply
+  - I3 empirical-test :: cargo test --locked timeline_438_a_reply_moves_the_cli_in_its_pane
+  - I4 empirical-test :: cargo test --locked timeline_438_a_message_is_known_by_its_first_line
+  - R3 empirical-test :: cargo test --locked timeline_438_a_transcript_is_read_on_as_it_grows
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/438-conversation-timeline/mutations.py
