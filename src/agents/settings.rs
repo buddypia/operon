@@ -54,6 +54,34 @@ pub(crate) struct RecentAgentSettings {
     pub(crate) recent_models: HashMap<String, Vec<String>>,
 }
 
+impl LaunchAcknowledgement {
+    /// Whether this consent was given for exactly this combination. The sheet
+    /// asks on every frame it is drawn, so nothing is copied to compare.
+    pub(crate) fn covers(
+        &self,
+        agent: &str,
+        mode: &str,
+        flags: &[String],
+        custom_command: &str,
+        extra_args: &str,
+    ) -> bool {
+        self.agent == agent
+            && self.mode.trim() == mode.trim()
+            && self.custom_command.trim() == custom_command.trim()
+            && self.extra_args.trim() == extra_args.trim()
+            && flags_match_ignoring_order(&self.flags, flags)
+    }
+}
+
+pub(crate) fn flags_match_ignoring_order(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len()
+        && (a == b
+            || a.iter().all(|flag| {
+                a.iter().filter(|item| *item == flag).count()
+                    == b.iter().filter(|item| *item == flag).count()
+            }))
+}
+
 /// How many acknowledged combinations are kept; the oldest goes first.
 pub(crate) const MAX_ACKNOWLEDGED_LAUNCHES: usize = 32;
 /// How many recently used models are remembered per agent.

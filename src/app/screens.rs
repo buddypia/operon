@@ -1717,27 +1717,19 @@ impl OperonApp {
     }
 
     pub(crate) fn launch_acknowledged(&self) -> bool {
-        let is_custom = self.selected_agent == "custom";
-        let (mode, custom_command, extra_args) = if is_custom {
-            ("", self.custom_command.trim(), "")
-        } else {
-            (
-                self.agent_mode_input.trim(),
-                "",
-                self.agent_extra_args_input.trim(),
-            )
-        };
+        let agent = self.selected_agent.as_str();
         let matches = |acknowledged: &LaunchAcknowledgement| {
-            let flags_match = if is_custom {
-                acknowledged.flags.is_empty()
+            if agent == "custom" {
+                acknowledged.covers(agent, "", &[], &self.custom_command, "")
             } else {
-                flags_match_ignoring_order(&acknowledged.flags, &self.agent_flag_inputs)
-            };
-            acknowledged.agent == self.selected_agent
-                && acknowledged.mode.trim() == mode
-                && acknowledged.custom_command.trim() == custom_command
-                && acknowledged.extra_args.trim() == extra_args
-                && flags_match
+                acknowledged.covers(
+                    agent,
+                    &self.agent_mode_input,
+                    &self.agent_flag_inputs,
+                    "",
+                    &self.agent_extra_args_input,
+                )
+            }
         };
         self.acknowledged_launch.as_ref().is_some_and(matches)
             || self.recent_agent_settings.acknowledged.iter().any(matches)
@@ -9189,15 +9181,6 @@ impl OperonApp {
             self.pending_run_script = None;
         }
     }
-}
-
-fn flags_match_ignoring_order(a: &[String], b: &[String]) -> bool {
-    a.len() == b.len()
-        && (a == b
-            || a.iter().all(|flag| {
-                a.iter().filter(|item| *item == flag).count()
-                    == b.iter().filter(|item| *item == flag).count()
-            }))
 }
 
 impl OperonApp {
