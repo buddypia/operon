@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster drawing of the terminal, syntax highlighting, Markdown, diffs and the knowledge map (change 415).
 
 ### Fixed
+- **Mac**: after macOS is forced to restart, a CLI tab with no conversation to resume opens again on a new conversation instead of saying only that its terminal has ended (change 436). It keeps its launch options, and your first request is not sent again. A conversation whose last line was cut in the middle of a character can be resumed as well.
 - **Mac**: the Conversation panel lists what you asked and, under each request, the agent's last reply, instead of every tool result (change 438). A click on either goes to it in the terminal, and sessions with a very long transcript are listed too.
 - **Mac**: in the terminal, files such as `.gitignore`, `Makefile` or `bin/mytool` can be clicked like any other, and a file that no app opens is shown in Finder (change 439).
 - **iPhone and iPad**: with line wrapping off, scrolling the terminal to the right shows the rest of each line instead of a black screen (change 432).

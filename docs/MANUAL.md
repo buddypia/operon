@@ -438,8 +438,10 @@ Quitting and reopening Operon puts every project's session tabs, splits, and fro
 tab back; file tabs are not reopened. A session that was running at the time and
 whose terminal is gone — the Mac restarted, or the `tmux` server ended — is
 restored the same way: a CLI reopens its saved conversation, a terminal opens a
-shell in its folder. A CLI whose conversation cannot be restored stays stopped with
-**Retry**. A login shell that follows a clean exit keeps the earlier output above
+shell in its folder. A CLI with no conversation left to reopen starts a new one
+in the same tab, with its launch options and without sending your first request again.
+If Operon cannot tell which saved conversation was the session's, the session stays
+stopped with **Retry**. A login shell that follows a clean exit keeps the earlier output above
 its prompt. A terminal in which you start `claude`, `codex`, `agy` or another
 supported CLI becomes a session of that CLI as soon as Operon sees it running in
 the foreground.
@@ -1095,7 +1097,7 @@ Without hooks Operon falls back to reading the screen.
 
 **A session shows Needs you, and its hover says its terminal is gone** — Its
 `tmux` session disappeared outside Operon and could not be automatically
-restored (for example, no conversation transcript existed yet, or it kept
+restored (for example, several saved conversations could be its own, or it kept
 crashing through every retry; Operon records this as "lost", not "failed"). Use
 **Retry** or **Resume from conversation ID**.
 

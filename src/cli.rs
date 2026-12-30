@@ -933,8 +933,14 @@ pub(crate) fn check_transcript_resume_readiness(path: &Path) -> TranscriptResume
         return TranscriptResumeReadiness::EmptyOrMissing;
     }
 
-    let Ok(text) = std::str::from_utf8(&content) else {
-        return TranscriptResumeReadiness::EmptyOrMissing;
+    let text = match std::str::from_utf8(&content) {
+        Ok(text) => text,
+        // Cut inside its last character, as a line of Japanese often is
+        // (change 436): a truncated line like any other.
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&content[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return TranscriptResumeReadiness::EmptyOrMissing,
     };
 
     let Some(last_line) = text.lines().rfind(|l| !l.trim().is_empty()) else {

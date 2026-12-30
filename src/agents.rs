@@ -468,7 +468,7 @@ pub(crate) fn launch_option_shapes(agent: &str) -> &'static [LaunchOptionShape] 
 /// The binary a managed launch of this agent runs. The store keeps the agent
 /// kind `"gemini"` for a CLI that is spelled `agy`, so the two are not the same
 /// string and reading the command means knowing which one to expect.
-fn agent_binary(agent: &str) -> &str {
+pub(crate) fn agent_binary(agent: &str) -> &str {
     if agent == "gemini" {
         ANTIGRAVITY_COMMAND
     } else {
@@ -567,6 +567,31 @@ pub(crate) fn resume_command_with_launch_options(
         command
     } else {
         bare
+    }
+}
+
+/// The command that starts this terminal's CLI on a new conversation, running
+/// the way it was launched (change 436), and the conversation's ID where the
+/// CLI takes one from the launch. That ID is never the old one: Claude refuses
+/// an ID that has a file, and a Mac going down can leave the file empty.
+pub(crate) fn fresh_launch_command(
+    agent: &str,
+    launch_command: &str,
+    conversation: Uuid,
+) -> (String, Option<String>) {
+    if is_native_resume_command(launch_command) {
+        let mut parts = vec![agent_binary(agent).to_owned()];
+        parts.extend(carried_launch_tokens(agent, launch_command));
+        return command_with_managed_native_session_id(agent, parts.join(" "), conversation);
+    }
+    let named = cli_provider_for_agent(agent)
+        .and_then(|provider| native_session_id_from_agent_command(provider, launch_command));
+    let (_, allocated) = command_with_managed_native_session_id(agent, String::new(), conversation);
+    match (named, allocated) {
+        (Some(named), Some(allocated)) => {
+            (launch_command.replace(&named, &allocated), Some(allocated))
+        }
+        _ => (launch_command.to_owned(), None),
     }
 }
 
