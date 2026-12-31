@@ -1,5 +1,5 @@
 # The evidence for Change 448: rich file viewer, Markdown extensions, built-in browser, and format support.
-digest: "208a1d7bbde41bf8"
+digest: "01969024a3af9105"
 
 obligations:
   - I1 empirical-mutation :: python3 docs/sdlc/changes/448-rich-file-viewer-browser/mutations.py

@@ -50,7 +50,7 @@
   - `src/git.rs::read_file_for_editing_if_changed`: the watch's reader; `save_project_file` is the guarded save.
   - `src/git.rs::write_project_file_atomically`: atomic write that keeps permissions.
   - `src/app.rs::watch_active_document`: the 2-second watch; `apply_watched_file` applies or drops its answer.
-  - `src/app.rs::open_document_at`: opens a document under its root.
+  - `src/app/file_viewer.rs::open_document_at`: opens a document under its root.
   - `src/app/screens.rs::ui_files`, `ui_file_tree`, `ui_editor`, `ui_editor_actions`, `ui_editor_tabs`, `ui_editor_viewer`, `ui_editor_text`, `ui_editor_image_preview`: drawing.
   - `src/app/screens.rs::send_editor_context_to_agent`: builds the excerpt that 「エージェントに送る」 sends.
   - `src/ui/widgets.rs::EDITOR_BAR_ONE_ROW`: the pane width below which the actions take their own row.
@@ -59,7 +59,7 @@
   - `src/markdown.rs::parse_markdown`: Markdown blocks and spans.
   - `src/ui/files.rs::file_tree_rows`, `file_tree_rows_cached`, `FileTreeRowCache`, `git_status_badge`: tree rows, cached flattened rows, and badges.
   - `src/ui/files.rs::RightPaneFileAction`, `RightPaneFileContext`, `right_pane_file_actions`, `ui_right_pane_file_context_menu`: unified right-pane file and directory context menu.
-  - `src/app.rs::DetachedDocumentWindow`, `open_document_in_new_window`, `open_document_in_split`, `apply_right_pane_file_action`, `save_document_by_id`: detached document viewport, right-split open, and context menu dispatch.
+  - `src/app.rs::DetachedDocumentWindow`, `save_document_by_id` and `src/app/file_viewer.rs::open_document_in_new_window`, `open_document_in_split`, `apply_right_pane_file_action`: detached document viewport, right-split open, and context menu dispatch.
   - `src/viewer/streaming.rs::PagedLineIndex`, `PagedTextSource`, `PagedHexSource`: streaming `FileExt::read_at` line indexing and bounded LRU chunk/page readers.
   - `src/viewer/structured.rs::StructuredDocument`, `TabularDocument`, `src/viewer/svg.rs::SvgDocument`, `src/viewer/archive.rs::ArchiveDocumentState`, `src/viewer/media_pdf.rs::PdfDocumentState`, `MediaDocumentState`, `src/viewer/mermaid.rs::MermaidDocument`, `src/viewer/latex.rs::LatexDocument`, `src/viewer/browser.rs::BrowserState`, `BrowserTab`: rich file viewer engines and built-in browser state.
   - `src/app/file_viewer.rs::ui_rich_document_preview`, `src/app/browser.rs::ui_browser_page`, `src/ui/file_viewer.rs::ui_browser_view`, `src/ui/widgets.rs::ViewerTextureCache`: viewer orchestration, browser view, and bounded GPU texture cache.
