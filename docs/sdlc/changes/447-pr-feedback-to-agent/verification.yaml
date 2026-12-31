@@ -1,0 +1,7 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+digest: "a91e00050dca2328"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked pr_feedback_447
+  - R2 empirical-test :: cargo test --locked translation
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/447-pr-feedback-to-agent/mutations.py

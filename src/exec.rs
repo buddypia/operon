@@ -23,6 +23,25 @@ pub(crate) fn run_command_with_output_limit(
     )
 }
 
+/// Like `run_command_with_output_limit`, but keeps the trailing `stdout_tail_limit`
+/// bytes of stdout instead of stopping early at the head limit. Useful for large
+/// failure logs whose diagnostic summary sits at the end.
+pub(crate) fn run_command_with_tail_output_limit(
+    command: &mut Command,
+    timeout: Duration,
+    stdout_tail_limit: usize,
+    stderr_limit: usize,
+) -> Result<LimitedCommandOutput> {
+    run_command_cancellable_inner(
+        command,
+        timeout,
+        stdout_tail_limit,
+        stderr_limit,
+        true,
+        &AtomicBool::new(false),
+    )
+}
+
 /// The error a cancelled child is reported with, so a caller can tell a
 /// person's 「中止」 from a failure (`error.downcast_ref::<CommandCancelled>()`).
 #[derive(Debug)]
@@ -99,6 +118,17 @@ pub(crate) fn run_command_cancellable(
     stderr_limit: usize,
     cancel: &AtomicBool,
 ) -> Result<LimitedCommandOutput> {
+    run_command_cancellable_inner(command, timeout, stdout_limit, stderr_limit, false, cancel)
+}
+
+fn run_command_cancellable_inner(
+    command: &mut Command,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    tail_stdout: bool,
+    cancel: &AtomicBool,
+) -> Result<LimitedCommandOutput> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     // Every external tool this crate runs arrives here, which makes it the one
     // place a repository pointer inherited from Operon's own environment can be
@@ -119,7 +149,11 @@ pub(crate) fn run_command_cancellable(
         .stderr
         .take()
         .context(tr("コマンドの標準エラー出力の取得"))?;
-    let shared = Arc::new(SharedCaptureState::new(stdout_limit, stderr_limit));
+    let shared = Arc::new(SharedCaptureState::new(
+        stdout_limit,
+        stderr_limit,
+        tail_stdout,
+    ));
     let _caller_done = CallerDoneGuard(Arc::clone(&shared));
     forward_stream(stdout, OutputStream::Stdout, Arc::clone(&shared));
     forward_stream(stderr, OutputStream::Stderr, Arc::clone(&shared));
@@ -134,7 +168,7 @@ pub(crate) fn run_command_cancellable(
         {
             let guard = shared.lock();
             seen_generation = guard.generation;
-            if guard.output.stdout.truncated {
+            if guard.output.stdout.truncated && !tail_stdout {
                 drop(guard);
                 output_limited = true;
                 break stop_process_group(&mut child)?;
@@ -158,7 +192,9 @@ pub(crate) fn run_command_cancellable(
                     continue;
                 }
                 let mut guard = shared.lock();
-                if guard.generation == seen_generation && !guard.output.stdout.truncated {
+                if guard.generation == seen_generation
+                    && !(guard.output.stdout.truncated && !tail_stdout)
+                {
                     let both_ended = guard.output.stdout.ended && guard.output.stderr.ended;
                     let step = if both_ended {
                         Duration::from_micros(100)
@@ -175,7 +211,7 @@ pub(crate) fn run_command_cancellable(
                         wait_step = (wait_step * 2).min(Duration::from_millis(25));
                     }
                 }
-                if guard.output.stdout.truncated {
+                if guard.output.stdout.truncated && !tail_stdout {
                     drop(guard);
                     output_limited = true;
                     break stop_process_group(&mut child)?;
@@ -208,11 +244,13 @@ pub(crate) fn run_command_cancellable(
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard = next_guard;
         }
+        let stdout_truncated = guard.output.stdout.truncated;
+        let stderr_truncated = guard.output.stderr.truncated;
         (
-            std::mem::take(&mut guard.output.stdout.bytes),
-            guard.output.stdout.truncated,
-            std::mem::take(&mut guard.output.stderr.bytes),
-            guard.output.stderr.truncated,
+            guard.output.stdout.take_bytes(),
+            stdout_truncated,
+            guard.output.stderr.take_bytes(),
+            stderr_truncated,
         )
     };
     if cancelled {
@@ -388,10 +426,10 @@ struct SharedCaptureState {
 }
 
 impl SharedCaptureState {
-    fn new(stdout_limit: usize, stderr_limit: usize) -> Self {
+    fn new(stdout_limit: usize, stderr_limit: usize, tail_stdout: bool) -> Self {
         Self {
             inner: Mutex::new(SharedCapture {
-                output: CapturedOutput::new(stdout_limit, stderr_limit),
+                output: CapturedOutput::new(stdout_limit, stderr_limit, tail_stdout),
                 generation: 0,
             }),
             cvar: Condvar::new(),
@@ -446,7 +484,7 @@ fn forward_stream(
                 let mut guard = state.lock();
                 let stream = guard.output.stream_mut(which);
                 stream.push(&buffer[..count]);
-                if stream.truncated {
+                if stream.truncated && !stream.keep_tail {
                     stop_buffering = true;
                 }
                 guard.generation = guard.generation.wrapping_add(1);
@@ -466,27 +504,69 @@ fn forward_stream(
 
 struct CapturedStream {
     bytes: Vec<u8>,
+    ring: VecDeque<u8>,
     limit: usize,
+    keep_tail: bool,
     truncated: bool,
     ended: bool,
 }
 
 impl CapturedStream {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, keep_tail: bool) -> Self {
         Self {
             bytes: Vec::new(),
+            ring: VecDeque::new(),
             limit,
+            keep_tail,
             truncated: false,
             ended: false,
         }
     }
 
     fn push(&mut self, data: &[u8]) {
-        let retained = self.limit.saturating_sub(self.bytes.len()).min(data.len());
-        self.bytes.extend_from_slice(&data[..retained]);
-        if retained < data.len() {
-            self.truncated = true;
+        if !self.keep_tail {
+            let retained = self.limit.saturating_sub(self.bytes.len()).min(data.len());
+            self.bytes.extend_from_slice(&data[..retained]);
+            if retained < data.len() {
+                self.truncated = true;
+            }
+            return;
         }
+        if self.limit == 0 {
+            if !data.is_empty() {
+                self.truncated = true;
+            }
+            return;
+        }
+        if data.len() >= self.limit {
+            self.ring.clear();
+            self.ring.extend(&data[data.len() - self.limit..]);
+            self.truncated = true;
+        } else {
+            let excess = (self.ring.len() + data.len()).saturating_sub(self.limit);
+            if excess > 0 {
+                self.ring.drain(..excess);
+                self.truncated = true;
+            }
+            self.ring.extend(data);
+        }
+    }
+
+    fn take_bytes(&mut self) -> Vec<u8> {
+        if !self.keep_tail {
+            return std::mem::take(&mut self.bytes);
+        }
+        let mut out: Vec<u8> = self.ring.drain(..).collect();
+        if self.truncated {
+            let mut start = 0usize;
+            while start < out.len() && start < 3 && (out[start] & 0b1100_0000) == 0b1000_0000 {
+                start += 1;
+            }
+            if start > 0 {
+                out.drain(..start);
+            }
+        }
+        out
     }
 }
 
@@ -496,10 +576,10 @@ struct CapturedOutput {
 }
 
 impl CapturedOutput {
-    fn new(stdout_limit: usize, stderr_limit: usize) -> Self {
+    fn new(stdout_limit: usize, stderr_limit: usize, tail_stdout: bool) -> Self {
         Self {
-            stdout: CapturedStream::new(stdout_limit),
-            stderr: CapturedStream::new(stderr_limit),
+            stdout: CapturedStream::new(stdout_limit, tail_stdout),
+            stderr: CapturedStream::new(stderr_limit, false),
         }
     }
 

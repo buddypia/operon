@@ -48,6 +48,19 @@ impl OperonApp {
                 }
                 return;
             }
+            BackgroundKey::PrFeedback(project_id, pr_number) => {
+                BackgroundResult::PrFeedbackLoaded {
+                    project_id: *project_id,
+                    pr_number: *pr_number,
+                    result: Err(error),
+                }
+            }
+            BackgroundKey::AgentSend(session_id) => {
+                self.pending_pr_feedback_sends.remove(session_id);
+                self.waiting_reply_drafts.remove(session_id);
+                self.notice_failed(error);
+                return;
+            }
             _ => return,
         };
         let _ = self.background_sender.send(failure);

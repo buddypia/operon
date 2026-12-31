@@ -107,3 +107,4 @@
 - Change 277: an open diff stays on screen while it is re-read.
 - Change 307: other comparisons (revision, one commit) offer neither hunk buttons nor notes.
 - Change 110: landing, run scripts, checkpoints and IDE hand-offs round the loop out locally.
+- Change 447: `src/git/pr_feedback.rs` and `src/app/pr_feedback.rs` fetch failing CI checks (with tail-bounded failure log excerpts via `run_command_with_tail_output_limit`), non-`APPROVED`/`DISMISSED` reviews, and inline review threads via GraphQL `reviewThreads` (REST fallback). Resolved, outdated, and bot items are excluded from default selection and hidden until 「解決済み・ボットも表示」 is enabled. Sent messages wrap untrusted external PR text in explicit untrusted-data framing, author/association labels, and dynamic-length backtick fences.
