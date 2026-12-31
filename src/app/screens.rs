@@ -6292,6 +6292,7 @@ impl OperonApp {
         }
         // One rule and nothing either side of it: the terminal is what the
         // header is about, so it starts right under it (change 139).
+        self.ui_usage_limit_banner(ui, session_id);
         hairline(ui, palette);
         self.ensure_initial_prompt_turn(session_id);
         // The views about this session are docked around the workspace, not
