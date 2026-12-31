@@ -1,0 +1,18 @@
+# Change 442. ワークフローの定型テンプレート 5 種と、ナレッジから AGENTS.md・テンプレートへの反映提案を追加する
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "new-session knowledge"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

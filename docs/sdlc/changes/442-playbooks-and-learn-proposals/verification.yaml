@@ -1,0 +1,11 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+digest: "a2c0f193c8501f81"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked playbooks_builtin_templates_include_workflows_and_sort_custom
+  - R2 empirical-test :: cargo test --locked knowledge_promotion_proposals_select_verified_cross_cli_and_repeated
+  - I2 empirical-test :: cargo test --locked knowledge_promotions_table_migrates_and_cascades_on_delete
+  - R3 empirical-test :: cargo test --locked knowledge_apply_promotion_writes_agents_md_and_blocks_duplicates
+  - R4 empirical-test :: cargo test --locked knowledge_apply_promotion_writes_prompt_template_and_guards_slug
+  - I3 empirical-test :: cargo test --locked knowledge_edit_promote_does_not_mark_db_on_write_failure
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/442-playbooks-and-learn-proposals/mutations.py

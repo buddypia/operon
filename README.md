@@ -297,9 +297,11 @@ hook settings alone; its own sessions still report to it.
 - **Handoff archives** hold original transcripts, which can include sensitive
   prompts, tool output, and code. Only your macOS account can read them, and each
   is deleted seven days after its last use.
-- **Project knowledge** is stored in Operon's data folder, never in the repository.
-  The model is downloaded once from huggingface.co. Exchanges chosen for a summary
-  go to the provider of the CLI that writes it.
+- **Project knowledge** is stored in Operon's data folder; automatic collection
+  never writes to the repository. Only entries you review and apply are written
+  to `AGENTS.md` (optionally linked from `CLAUDE.md` via `@AGENTS.md`) or
+  `.operon/prompts/<slug>.md`. The model is downloaded once from huggingface.co.
+  Exchanges chosen for a summary go to the provider of the CLI that writes it.
 - **Remote access** connects only to the relay URL you set. The relay sees
   ciphertext and routing hashes, not your content.
 
