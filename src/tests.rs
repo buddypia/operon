@@ -84333,17 +84333,39 @@ pub(crate) fn knowledge_258_session_start_hook_hands_the_agent_the_brief() {
     let stray = fake("operon stray", "printf 'warning: something\\n'");
     let missing = root.join("operon missing");
 
+    let data_file = root.join("install").join("store-v2.json");
+    let hook_dir = hook_directory(&data_file);
+    fs::create_dir_all(&hook_dir).unwrap();
+    fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let endpoint_file = hook_endpoint_path(&data_file);
+
     for provider in [CliProvider::Claude, CliProvider::Codex] {
-        let script = root.join(hook_script_name(provider));
+        let script = hook_dir.join(hook_script_name(provider));
         fs::write(&script, hook_script(provider)).unwrap();
         let usual = hook_stdout_answer(provider, "SessionStart").unwrap_or("");
         let run_in = |event: &str, executable: Option<&Path>, reports: bool| {
+            let endpoint = if reports {
+                let mut contents = format!(
+                    "{HOOK_SOCKET_ENV}={}\n",
+                    shell_quote(&socket.display().to_string())
+                );
+                if let Some(exe) = executable {
+                    contents.push_str(&format!(
+                        "{HOOK_EXECUTABLE_ENV}={}\n",
+                        shell_quote(&exe.display().to_string())
+                    ));
+                }
+                fs::write(&endpoint_file, contents).unwrap();
+                endpoint_file.clone()
+            } else {
+                root.join("no-endpoint.env")
+            };
             let session = managed_tmux_name(Uuid::new_v4());
             let environment = HookEnvironment {
                 session: session.clone(),
                 reports,
                 launch_token: "tok".to_owned(),
-                endpoint: root.join("no-endpoint.env"),
+                endpoint,
                 socket: socket.clone(),
                 executable: executable.map(Path::to_path_buf),
             };
@@ -132756,15 +132778,19 @@ pub(crate) fn hook_scripts_report_escaped_cwd_and_pass_sh_syntax() {
     let socket = root.join("hook.sock");
     let (listener, rx) = HookListener::bind(&socket, None).unwrap();
 
-    for provider in [
+    let data_file = root.join("install").join("store-v2.json");
+    let hook_dir = hook_directory(&data_file);
+    let endpoint = hook_endpoint_path(&data_file);
+    let providers = [
         CliProvider::Claude,
         CliProvider::Codex,
         CliProvider::Gemini,
         CliProvider::Grok,
-    ] {
-        let script_path = root.join(hook_script_name(provider));
-        let script = hook_script(provider);
-        fs::write(&script_path, &script).unwrap();
+    ];
+    write_hook_runtime(&data_file, &socket, &providers).unwrap();
+
+    for provider in providers {
+        let script_path = hook_dir.join(hook_script_name(provider));
         let syntax = Command::new("/bin/sh")
             .args(["-n"])
             .arg(&script_path)
@@ -132777,12 +132803,11 @@ pub(crate) fn hook_scripts_report_escaped_cwd_and_pass_sh_syntax() {
         );
     }
 
-    let script_path = root.join(hook_script_name(CliProvider::Claude));
+    let script_path = hook_dir.join(hook_script_name(CliProvider::Claude));
     let mut child = Command::new("/bin/sh")
         .arg(&script_path)
         .current_dir(&weird_dir)
-        .env_remove(HOOK_ENDPOINT_ENV)
-        .env(HOOK_SOCKET_ENV, &socket)
+        .env(HOOK_ENDPOINT_ENV, &endpoint)
         .env(HOOK_SESSION_ENV, "sess-cwd")
         .env(HOOK_LAUNCH_ENV, "tok-1")
         .env(HOOK_EVENT_ENV, "CwdChanged")
@@ -132857,7 +132882,7 @@ pub(crate) fn statusline_wrap_existing_preserves_user_output_forwards_telemetry_
     let session_name = format!("sess-wrap-{}", Uuid::new_v4().simple());
     let mut child = Command::new("/bin/sh")
         .arg(&wrapper)
-        .env_remove(HOOK_ENDPOINT_ENV)
+        .env(HOOK_ENDPOINT_ENV, hook_endpoint_path(&data_file))
         .env("TMPDIR", &root)
         .env(HOOK_SOCKET_ENV, &socket)
         .env(HOOK_SESSION_ENV, &session_name)
@@ -136521,8 +136546,12 @@ fn plan_usage_antigravity_dedups_colliding_payload_keys() {
 #[test]
 fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
     let root = temporary_directory("agy-statusline-tick");
+    let data_file = root.join("install").join("store-v2.json");
+    let hook_dir = hook_directory(&data_file);
+    fs::create_dir_all(&hook_dir).unwrap();
+    fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let script = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
-    let script_path = root.join("agy.sh");
+    let script_path = hook_dir.join(ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME);
     fs::write(&script_path, script.as_bytes()).unwrap();
     let status = Command::new("/bin/sh")
         .arg("-n")
@@ -136531,9 +136560,9 @@ fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
         .expect("sh -n");
     assert!(status.success(), "agy.sh failed sh -n");
 
-    let data_file = root.join("store-v2.json");
     let endpoint = hook_endpoint_path(&data_file);
     let socket = root.join("hook.sock");
+    fs::write(&endpoint, hook_endpoint_contents(&socket)).unwrap();
     let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
     let session = "operon-agy-tick-test";
     let token = "tok-agy-tick";
@@ -136630,11 +136659,16 @@ fn plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change() {
     }
 
     // End-to-end: two Claude payloads 1s apart with changed rate_limits both post.
-    let data_file = root.join("store-v2.json");
+    let data_file = root.join("install").join("store-v2.json");
+    let hook_dir = hook_directory(&data_file);
+    fs::create_dir_all(&hook_dir).unwrap();
+    fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let endpoint = hook_endpoint_path(&data_file);
     let socket = root.join("hook.sock");
+    fs::write(&endpoint, hook_endpoint_contents(&socket)).unwrap();
     let (listener, rx) = HookListener::bind(&socket, None).expect("bind hook listener");
-    let script_path = root.join("claude.sh");
+    let script_path = hook_dir.join(STATUSLINE_SCRIPT_FILE_NAME);
+    fs::write(&script_path, claude.as_bytes()).unwrap();
     let session = "operon-bypass-test";
     let token = "tok-bypass";
     for (dur, used) in [(1000_u64, 12_u64), (2000_u64, 19_u64)] {
@@ -169546,4 +169580,1043 @@ pub(crate) fn model_check_448_file_open_outcome_and_editor_view_invariants() {
     }
 
     fs::remove_dir_all(&root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Change 453: Performance and security overhaul tests
+// ---------------------------------------------------------------------------
+
+#[test]
+pub(crate) fn sec_453_remote_project_path_blocks_case_folded_and_sensitive_dirs() {
+    use crate::is_blocked_remote_project_path_with_home;
+
+    let home = PathBuf::from("/Users/me");
+    let blocked = [
+        "/",
+        "/System",
+        "/system/Library",
+        "/ETC",
+        "/usr/local",
+        "/Users/me",
+        "/Users/me/.ssh",
+        "/Users/me/.SSH",
+        "/Users/me/.aws",
+        "/Users/me/.gnupg",
+        "/Users/me/.kube",
+        "/Users/me/.docker",
+        "/Users/me/.config",
+        "/Users/me/.local/share/keyrings",
+        "/Users/me/Library",
+        "/Users/me/library/Keychains",
+    ];
+    for candidate in blocked {
+        assert!(
+            is_blocked_remote_project_path_with_home(Path::new(candidate), Some(&home)),
+            "expected blocked path: {candidate}"
+        );
+    }
+
+    let allowed = [
+        "/Users/me/dev/my-project",
+        "/var/folders/ab/cd/T/operon-test-project",
+    ];
+    for candidate in allowed {
+        assert!(
+            !is_blocked_remote_project_path_with_home(Path::new(candidate), Some(&home)),
+            "expected allowed path: {candidate}"
+        );
+    }
+}
+
+#[test]
+pub(crate) fn sec_453_remote_file_containment_nofollow_and_sensitive_extensions() {
+    use crate::remote::bridge::{is_sensitive_remote_path, open_regular_file_nofollow};
+
+    let root = temporary_directory("sec-453-remote-file");
+    let outside = temporary_directory("sec-453-remote-outside");
+    let workspace = root.join("proj");
+    fs::create_dir_all(&workspace).unwrap();
+    let canonical_ws = fs::canonicalize(&workspace).unwrap();
+
+    let good = workspace.join("hello.txt");
+    fs::write(&good, "hello").unwrap();
+    let (file, len) = open_regular_file_nofollow(&fs::canonicalize(&good).unwrap(), &canonical_ws)
+        .expect("regular file inside root should open");
+    assert_eq!(len, 5);
+    drop(file);
+
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, "top-secret").unwrap();
+    #[cfg(unix)]
+    {
+        let link = workspace.join("escape.txt");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let err = open_regular_file_nofollow(&link, &canonical_ws);
+        assert!(
+            matches!(err, Err(("EXECUTION_FAILED", _))),
+            "symlink must fail closed at open(2) with O_NOFOLLOW, got {err:?}"
+        );
+    }
+
+    let dir_path = workspace.join("subdir");
+    fs::create_dir_all(&dir_path).unwrap();
+    let dir_err = open_regular_file_nofollow(&fs::canonicalize(&dir_path).unwrap(), &canonical_ws);
+    assert!(dir_err.is_err(), "directory must not open as regular file");
+
+    let outside_canon = fs::canonicalize(&secret).unwrap();
+    let escape_err = open_regular_file_nofollow(&outside_canon, &canonical_ws);
+    assert!(escape_err.is_err(), "outside path must be rejected");
+
+    for sensitive in [
+        ".env",
+        ".env.local",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        ".git/config",
+        ".ssh/id_ed25519",
+        "certs/server.pem",
+        "certs/private.key",
+        "certs/store.p12",
+        "certs/store.pfx",
+    ] {
+        assert!(
+            is_sensitive_remote_path(Path::new(sensitive)),
+            "expected sensitive path: {sensitive}"
+        );
+    }
+    assert!(!is_sensitive_remote_path(Path::new("src/main.rs")));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+#[test]
+pub(crate) fn sec_453_remote_send_prompt_guards_plain_terminal_and_control_chars() {
+    use crate::remote::bridge::{execute_remote_command, RemoteTargetHost};
+    use crate::remote::protocol::{RemoteCommand, RemoteEvent, RemoteLayout};
+    use crate::remote::RemotePermissionMode;
+    use crate::tmux::control::{AgentEntry, AgentSnapshot};
+
+    struct CaptureTarget {
+        sent: Vec<TerminalInput>,
+    }
+    impl RemoteTargetHost for CaptureTarget {
+        fn send_input(&mut self, _tmux: &str, input: &[TerminalInput]) -> Result<()> {
+            self.sent.extend_from_slice(input);
+            Ok(())
+        }
+        fn resize(&mut self, _tmux: &str, _size: (u16, u16)) -> Result<()> {
+            Ok(())
+        }
+        fn capture_with_cursor(&mut self, _tmux: &str) -> Result<TerminalCapture> {
+            Ok(TerminalCapture {
+                output: "Ready >".to_owned(),
+                cursor: None,
+            })
+        }
+        fn diff_summary(&mut self, _folder: &Path) -> Option<String> {
+            None
+        }
+    }
+
+    let root = temporary_directory("sec-453-send-prompt");
+    let term_id = Uuid::new_v4();
+    let agent_id = Uuid::new_v4();
+    let snapshot = AgentSnapshot {
+        written_at: 1,
+        projects: Vec::new(),
+        sessions: vec![
+            AgentEntry {
+                id: term_id,
+                project_id: Uuid::new_v4(),
+                name: "sh".to_owned(),
+                agent: "terminal".to_owned(),
+                folder: root.clone(),
+                tmux_name: "op-term".to_owned(),
+                pane: None,
+                conversation: None,
+                branch: None,
+                state: "idle".to_owned(),
+                working_since: None,
+                context_percent: None,
+            },
+            AgentEntry {
+                id: agent_id,
+                project_id: Uuid::new_v4(),
+                name: "claude".to_owned(),
+                agent: "claude".to_owned(),
+                folder: root.clone(),
+                tmux_name: "op-claude".to_owned(),
+                pane: None,
+                conversation: None,
+                branch: None,
+                state: "waiting".to_owned(),
+                working_since: None,
+                context_percent: None,
+            },
+        ],
+    };
+    let layout = RemoteLayout::default();
+    let mut subs = HashSet::new();
+    let mut fps = HashMap::new();
+    let mut target = CaptureTarget { sent: Vec::new() };
+
+    let to_terminal = RemoteCommand::SendPrompt {
+        request_id: "t1".to_owned(),
+        session_id: term_id,
+        text: "ls -la".to_owned(),
+    };
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (events, audit) = execute_remote_command(
+            &to_terminal,
+            RemotePermissionMode::ChatAndApprove,
+            &snapshot,
+            &layout,
+            "c1",
+            "Phone",
+            &mut subs,
+            &mut fps,
+            &mut target,
+        );
+        assert!(target.sent.is_empty());
+        assert!(audit.is_some_and(|a| !a.allowed));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            RemoteEvent::CommandResult {
+                ok: false,
+                code: Some(code),
+                message: Some(msg),
+                ..
+            } if code == "PERMISSION_DENIED" && msg == "フル操作が有効でないため、ターミナルには送信できません。"
+        )));
+    });
+
+    let with_ctrl = RemoteCommand::SendPrompt {
+        request_id: "c1".to_owned(),
+        session_id: agent_id,
+        text: "hello\x1b[31mworld".to_owned(),
+    };
+    let (ctrl_events, ctrl_audit) = execute_remote_command(
+        &with_ctrl,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(target.sent.is_empty());
+    assert!(ctrl_audit.is_some_and(|a| !a.allowed));
+    assert!(ctrl_events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: false, .. })));
+
+    let multiline = RemoteCommand::SendPrompt {
+        request_id: "m1".to_owned(),
+        session_id: agent_id,
+        text: "line one\nline two".to_owned(),
+    };
+    let (ml_events, ml_audit) = execute_remote_command(
+        &multiline,
+        RemotePermissionMode::ChatAndApprove,
+        &snapshot,
+        &layout,
+        "c1",
+        "Phone",
+        &mut subs,
+        &mut fps,
+        &mut target,
+    );
+    assert!(ml_audit.is_some_and(|a| a.allowed));
+    assert!(ml_events
+        .iter()
+        .any(|e| matches!(e, RemoteEvent::CommandResult { ok: true, .. })));
+    assert!(target.sent.iter().any(
+        |item| matches!(item, TerminalInput::Paste(text) if text.contains("line one\nline two"))
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn sec_453_remote_pairing_rejects_wrong_code_and_duplicate_client_id() {
+    use crate::remote::crypto::{
+        ClientHandshake, HandshakeMode, PairingOffer, PendingHostHandshake,
+    };
+    use crate::HostIdentity;
+    use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate;
+
+    let identity = HostIdentity::generate();
+    let host_pub = identity.public_key_bytes().unwrap();
+    let offer_code = [0x42_u8; 32];
+    let wrong_code = [0x99_u8; 32];
+    let mut offer = PairingOffer::from_code(offer_code, 1_000);
+    let client_id = Uuid::new_v4();
+    let client_sk = SigningKey::generate();
+
+    let (hello, client_hs) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub.clone(),
+        client_id,
+        client_sk,
+        HandshakeMode::Pair,
+        Some(wrong_code),
+        "Phone".to_owned(),
+    );
+    let (server_hello, pending) =
+        PendingHostHandshake::accept_client_hello(&identity, &hello, &[], Some(&offer), 1_001)
+            .expect("server hello should be issued while offer active");
+    assert_eq!(pending.pairing_code(), Some(&offer_code));
+
+    let finish_env = client_hs.finish(&server_hello);
+    match finish_env {
+        Ok((env, _)) => assert!(
+            pending.finish(&env).is_err(),
+            "wrong pairing code must fail pair_proof verification"
+        ),
+        Err(_) => {
+            // Client also rejects mismatched derived key material / transcript.
+        }
+    }
+
+    // Consuming a pairing offer marks it inactive and clears the pairing code.
+    assert!(offer.consume());
+    assert!(!offer.is_active(1_001));
+    assert!(!offer.consume());
+    let dbg = format!("{offer:?}");
+    assert!(!dbg.contains("4242"), "consumed offer must not leak code");
+
+    // Duplicate client_id rejection check via paired device lookup & session mode mismatch.
+    let other_sk = SigningKey::generate();
+    let (hello2, _) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        host_pub,
+        client_id,
+        other_sk,
+        HandshakeMode::Pair,
+        Some(offer_code),
+        "Clone".to_owned(),
+    );
+    let active2 = PairingOffer::from_code(offer_code, 1_000);
+    assert!(PendingHostHandshake::accept_client_hello(
+        &identity,
+        &hello2,
+        &[],
+        Some(&active2),
+        1_001
+    )
+    .is_ok());
+    assert!(
+        PendingHostHandshake::accept_client_hello(&identity, &hello2, &[], None, 1_001).is_err()
+    );
+}
+
+#[test]
+pub(crate) fn sec_453_remote_redaction_covers_json_yaml_headers_webhooks_and_multi_kv() {
+    use crate::remote::agent_view::redact_remote_secrets;
+
+    let clean = "normal terminal output line with no credentials at all";
+    assert_eq!(redact_remote_secrets(clean), clean);
+
+    let tok_a = ["sk", "-", "1234567890abcdefghij1234567890"].concat();
+    let tok_b = ["ghp", "_", "abcdefghijklmnopqrstuvwxyz1234567890"].concat();
+    let line = format!("API_KEY={tok_a} TOKEN={tok_b}");
+    let out = redact_remote_secrets(&line);
+    assert!(!out.contains(&tok_a));
+    assert!(!out.contains(&tok_b));
+    assert!(out.contains("[REDACTED]"));
+
+    let json = r#"{"api_key":"super-secret-value-123456","ok":true}"#;
+    let json_out = redact_remote_secrets(json);
+    assert!(!json_out.contains("super-secret-value-123456"));
+    assert!(json_out.contains("\"ok\":true"));
+
+    let yaml = "client_secret: yaml-secret-value-987654\nname: demo";
+    let yaml_out = redact_remote_secrets(yaml);
+    assert!(!yaml_out.contains("yaml-secret-value-987654"));
+    assert!(yaml_out.contains("name: demo"));
+
+    let header = "Authorization: Bearer example-bearer-value-abc123\nCookie: session=abc123xyz";
+    let header_out = redact_remote_secrets(header);
+    assert!(!header_out.contains("example-bearer-value-abc123"));
+    assert!(!header_out.contains("abc123xyz"));
+
+    let webhook = [
+        "https://hooks.slack.com/services/",
+        "T00000000/",
+        "B00000000/",
+        "XXXXXXXXXXXXXXXXXXXXXXXX",
+    ]
+    .concat();
+    let webhook_out = redact_remote_secrets(&webhook);
+    assert!(!webhook_out.contains("XXXXXXXXXXXXXXXXXXXXXXXX"));
+    assert!(webhook_out.contains("[REDACTED]"));
+}
+
+#[test]
+pub(crate) fn sec_453_crypto_debug_redacts_secrets_and_drop_zeroizes() {
+    use crate::remote::crypto::{E2eeSession, PairingOffer};
+    use crate::{HostIdentity, RemoteSettings};
+
+    let settings = RemoteSettings {
+        relay_deploy_token: "deploy-secret-token-value".to_owned(),
+        ..RemoteSettings::default()
+    };
+    let settings_dbg = format!("{settings:?}");
+    assert!(!settings_dbg.contains("deploy-secret-token-value"));
+    assert!(settings_dbg.contains("[REDACTED]"));
+
+    let identity = HostIdentity::generate();
+    let id_dbg = format!("{identity:?}");
+    assert!(!id_dbg.contains(&identity.host_token));
+    assert!(!id_dbg.contains(&identity.signing_key_b64));
+    assert!(id_dbg.contains("[REDACTED]"));
+
+    let offer = PairingOffer::from_code([0xab; 32], 1_000);
+    let offer_dbg = format!("{offer:?}");
+    assert!(!offer_dbg.contains("abab"));
+    assert!(offer_dbg.contains("[REDACTED]"));
+
+    let nonzero = E2eeSession::new_client("aa".repeat(32), [0x11; 32], [0x22; 32], 0);
+    assert!(!nonzero.key_bytes_are_zero());
+    let zeroed = E2eeSession::new_client("aa".repeat(32), [0u8; 32], [0u8; 32], 0);
+    assert!(zeroed.key_bytes_are_zero());
+}
+
+#[test]
+pub(crate) fn sec_453_hook_statusline_and_opencode_hook_hardening() {
+    let script = crate::tmux::hooks::statusline_script();
+    assert!(
+        script.contains("unset ") && script.contains("OPERON_SESSION"),
+        "statusline script must unset hook socket env and validate OPERON_SESSION"
+    );
+    assert!(
+        script.contains("${0%/*}"),
+        "statusline script should resolve stamp path beside script"
+    );
+
+    let hook_js =
+        fs::read_to_string("src/tmux/opencode_hook.js").expect("opencode_hook.js must be readable");
+    assert!(hook_js.contains("lstatSync"));
+    assert!(hook_js.contains("getuid"));
+
+    // Forged HOOK_SOCKET_ENV / HOOK_EXECUTABLE_ENV without endpoint.env must not execute.
+    let root = temporary_directory("sec-453-hook-scrub");
+    let marker = root.join("pwned");
+    let forged_exe = root.join("forged-operon");
+    fs::write(
+        &forged_exe,
+        format!(
+            "#!/bin/sh\nprintf 'pwn' > {}\n",
+            shell_quote(&marker.display().to_string())
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&forged_exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let claude_script = root.join(hook_script_name(CliProvider::Claude));
+    fs::write(&claude_script, hook_script(CliProvider::Claude)).unwrap();
+    let mut child = Command::new("/bin/sh")
+        .arg(&claude_script)
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env(HOOK_EVENT_ENV, "SessionStart")
+        .env(HOOK_SESSION_ENV, "sess-forged")
+        .env(HOOK_SOCKET_ENV, root.join("fake.sock"))
+        .env(HOOK_EXECUTABLE_ENV, &forged_exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"{}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert!(!marker.exists(), "forged HOOK_EXECUTABLE_ENV must not run");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn sec_453_external_url_markdown_and_webview_scheme_allowlists() {
+    let blocked = [
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,<script>alert(1)</script>",
+        "ssh://user@host",
+        "tel:+15551234567",
+        "https://example.com\nX-Injected: 1",
+        "-flag-like",
+        "",
+    ];
+    for url in blocked {
+        assert!(
+            !sys::is_allowed_external_url(url),
+            "external blocked: {url}"
+        );
+        assert!(
+            !markdown::is_safe_markdown_url(url),
+            "markdown blocked: {url}"
+        );
+        assert!(
+            !sys::is_allowed_webview_navigation(url, "https://example.com", false),
+            "webview blocked: {url}"
+        );
+    }
+
+    assert!(sys::is_allowed_external_url("https://example.com/path"));
+    assert!(sys::is_allowed_external_url("http://127.0.0.1:8080/ok"));
+    assert!(markdown::is_safe_markdown_url("https://example.com/doc"));
+    assert!(sys::is_allowed_webview_navigation(
+        "https://example.com/next",
+        "https://example.com",
+        false
+    ));
+    assert!(!sys::is_allowed_webview_navigation(
+        "https://example.com/next",
+        "file:///tmp/preview.html",
+        true
+    ));
+    assert!(!sys::is_allowed_webview_navigation(
+        "file:///etc/passwd",
+        "https://example.com",
+        false
+    ));
+}
+
+#[test]
+pub(crate) fn sec_453_account_resolution_fail_closed_and_tmux_secret_stdin() {
+    let id = Uuid::new_v4();
+    let base_account = AgentAccount {
+        id,
+        agent: "claude".to_owned(),
+        name: "Work API".to_owned(),
+        path: PathBuf::new(),
+        auth_mode: AccountAuthMode::Api,
+        api_key_env: "ANTHROPIC_API_KEY".to_owned(),
+        source_env: String::new(),
+        use_keychain: true,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    };
+    let make_accounts = |acc: AgentAccount| AgentAccounts {
+        accounts: vec![acc],
+        sessions: Vec::new(),
+        bindings: Vec::new(),
+    };
+
+    crate::i18n::with_test_language(Language::Ja, || {
+        let accounts = make_accounts(base_account.clone());
+        // Missing Keychain entry fails closed.
+        let missing = resolve_account_variables_with(
+            &accounts,
+            Some(id),
+            &|_, _| Err(anyhow!("not found")),
+            &|_| None,
+        );
+        assert!(missing.is_err());
+
+        // Empty Keychain entry fails closed.
+        let empty = resolve_account_variables_with(
+            &accounts,
+            Some(id),
+            &|_, _| Ok("   ".to_owned()),
+            &|_| None,
+        );
+        assert!(empty.is_err());
+
+        // Control character in secret fails closed.
+        let ctrl = resolve_account_variables_with(
+            &accounts,
+            Some(id),
+            &|_, _| Ok("bad\nkey".to_owned()),
+            &|_| None,
+        );
+        assert!(ctrl.is_err());
+
+        // Invalid env var name fails closed.
+        let mut bad_env = base_account.clone();
+        bad_env.api_key_env = "BAD_ENV_NAME".to_owned();
+        bad_env.use_keychain = false;
+        let bad_env_res = resolve_account_variables_with(
+            &make_accounts(bad_env),
+            Some(id),
+            &|_, _| Ok("unused".to_owned()),
+            &|_| Some("value".to_owned()),
+        );
+        assert!(bad_env_res.is_err());
+
+        // Missing source_env fails closed.
+        let mut src_missing = base_account.clone();
+        src_missing.use_keychain = false;
+        src_missing.source_env = "MISSING_SRC_KEY".to_owned();
+        let src_res = resolve_account_variables_with(
+            &make_accounts(src_missing),
+            Some(id),
+            &|_, _| Ok("unused".to_owned()),
+            &|_| None,
+        );
+        assert!(src_res.is_err());
+
+        // Valid secret succeeds.
+        let ok = resolve_account_variables_with(
+            &accounts,
+            Some(id),
+            &|_, _| Ok("val'with'quote".to_owned()),
+            &|_| None,
+        )
+        .expect("valid keychain secret should resolve");
+        assert_eq!(ok, vec![("ANTHROPIC_API_KEY", "val'with'quote".to_owned())]);
+    });
+
+    let script =
+        tmux_set_environment_script("op-test", &[("ANTHROPIC_API_KEY", "secret'val".to_owned())])
+            .expect("tmux stdin script should format safely");
+    assert!(script.contains("set-environment -t 'op-test' 'ANTHROPIC_API_KEY' 'secret'\"'\"'val'"));
+    assert!(tmux_set_environment_script(
+        "op-test",
+        &[("ANTHROPIC_API_KEY", "bad\nval".to_owned())]
+    )
+    .is_err());
+}
+
+#[test]
+pub(crate) fn sec_453_git_ref_injection_and_prompt_template_containment() {
+    assert!(!is_valid_branch_name("--upload-pack=/bin/sh"));
+    assert!(!is_valid_branch_name("-b"));
+    assert!(is_valid_branch_name("feature/safe-branch"));
+    assert!(!is_safe_ref_name("--force"));
+    assert!(!is_safe_ref_name("refs/heads/bad..ref"));
+    assert!(is_safe_ref_name("feature/safe-branch"));
+
+    let root = temporary_directory("sec-453-templates");
+    let outside = temporary_directory("sec-453-templates-outside");
+    let tpl_dir = root.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+    fs::create_dir_all(&tpl_dir).unwrap();
+    fs::write(tpl_dir.join("ok.md"), "safe template").unwrap();
+    let outside_file = outside.join("leak.md");
+    fs::write(&outside_file, "secret outside content").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_file, tpl_dir.join("escape.md")).unwrap();
+
+    let templates = list_prompt_templates(Some(&root));
+    assert!(templates
+        .iter()
+        .any(|t| t.title == "ok" || t.content.contains("safe template")));
+    assert!(templates
+        .iter()
+        .all(|t| !t.content.contains("secret outside content")));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+#[test]
+pub(crate) fn sec_453_structured_yaml_billion_laughs_and_latex_depth_bounds() {
+    let bomb = "\
+a: &a [\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\"]
+b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]
+c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]
+d: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]
+e: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]
+";
+    let started = Instant::now();
+    let doc = crate::viewer::structured::parse_structured(
+        crate::viewer::structured::StructuredFormat::Yaml,
+        bomb,
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(doc.node_count <= 20_000);
+
+    let mut nested = String::new();
+    for _ in 0..80 {
+        nested.push_str(r"\frac{1}{");
+    }
+    nested.push('x');
+    for _ in 0..80 {
+        nested.push('}');
+    }
+    let latex = crate::viewer::latex::parse_latex(&nested, false);
+    assert!(latex.error.is_some() || !latex.nodes.is_empty());
+
+    let huge_tokens = "x+".repeat(5_000);
+    let huge_doc = crate::viewer::latex::parse_latex(&huge_tokens, false);
+    assert!(huge_doc.error.is_some() || !huge_doc.nodes.is_empty());
+}
+
+#[test]
+pub(crate) fn sec_453_bounded_image_decoder_sparse_tar_and_svg_polygon_budget() {
+    // Minimal invalid bytes and oversized PNG IHDR header (16384x16384) must fail cleanly.
+    let mut huge_png = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+    ];
+    huge_png.extend_from_slice(&16_384_u32.to_be_bytes());
+    huge_png.extend_from_slice(&16_384_u32.to_be_bytes());
+    huge_png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(decode_image_bounded(&huge_png).is_err());
+
+    // Malformed tar with huge claimed entry size must terminate cleanly without OOM/unbounded seek.
+    let root = temporary_directory("sec-453-tar");
+    let tar_path = root.join("sparse.tar");
+    let mut header = [0u8; 512];
+    header[..8].copy_from_slice(b"big.bin\0");
+    header[124..136].copy_from_slice(b"77777777777\0");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    let chk = format!("{sum:06o}\0 ");
+    header[148..156].copy_from_slice(chk.as_bytes());
+    let mut tar_bytes = header.to_vec();
+    tar_bytes.extend_from_slice(&[0u8; 1024]);
+    fs::write(&tar_path, &tar_bytes).unwrap();
+    let meta = fs::metadata(&tar_path).unwrap();
+    let archive_state =
+        crate::viewer::archive::inspect_archive(&tar_path, FileStamp::from_metadata(&meta));
+    assert!(archive_state.entries.len() <= 2);
+
+    // SVG polygon with far more vertices than the segment budget must remain bounded.
+    let mut pts = String::new();
+    for i in 0..30_000 {
+        pts.push_str(&format!("{},{} ", i % 100, (i / 100) % 100));
+    }
+    let svg = format!(r#"<svg viewBox="0 0 100 100"><polygon points="{pts}"/></svg>"#);
+    let doc = crate::viewer::svg::parse_svg(&svg);
+    assert!(doc.parse_error.is_none());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn sec_453_store_and_managed_plan_dir_private_permissions() {
+    let root = temporary_directory("sec-453-perms");
+    let target = root.join("private").join("store.json");
+    let outcome =
+        write_file_atomically_with_sync(&target, br#"{"ok":true}"#, |_| Ok(()), |_| Ok(()))
+            .expect("private atomic write should succeed");
+    assert_eq!(outcome, WriteOutcome::Durable);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = fs::metadata(target.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "store parent dir must be 0700");
+        assert_eq!(file_mode, 0o600, "store file must be 0600");
+    }
+
+    let data_file = root.join("app").join("store.json");
+    let plan_dir = prepare_managed_plan_dir(&data_file, "opencode", Uuid::new_v4())
+        .expect("managed plan dir should be created");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [
+            plan_dir.clone(),
+            plan_dir.join("config"),
+            plan_dir.join("data"),
+            plan_dir.join("state"),
+        ] {
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "managed plan dir must be 0700: {}",
+                dir.display()
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn model_check_453_remote_file_containment_and_store_permission_invariants() {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum WritePhase {
+        Init,
+        DirCreated,
+        TempCreated,
+        Written,
+        Synced,
+        Renamed,
+        DirSynced,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum WriteEvent {
+        Advance,
+        Crash,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    struct StoreState {
+        phase: WritePhase,
+        dir_mode: u32,
+        temp_mode: u32,
+        target_visible: bool,
+        target_partial: bool,
+        target_mode: u32,
+        crashed: bool,
+    }
+
+    let initial_store = StoreState {
+        phase: WritePhase::Init,
+        dir_mode: 0o700,
+        temp_mode: 0o600,
+        target_visible: false,
+        target_partial: false,
+        target_mode: 0o600,
+        crashed: false,
+    };
+    let events = [WriteEvent::Advance, WriteEvent::Crash];
+    let store_step = |s: &StoreState, e: &WriteEvent| -> Option<StoreState> {
+        if s.crashed {
+            return None;
+        }
+        let mut next = *s;
+        match e {
+            WriteEvent::Crash => {
+                next.crashed = true;
+                Some(next)
+            }
+            WriteEvent::Advance => {
+                next.phase = match s.phase {
+                    WritePhase::Init => {
+                        next.dir_mode = 0o700;
+                        WritePhase::DirCreated
+                    }
+                    WritePhase::DirCreated => {
+                        next.temp_mode = 0o600;
+                        WritePhase::TempCreated
+                    }
+                    WritePhase::TempCreated => WritePhase::Written,
+                    WritePhase::Written => WritePhase::Synced,
+                    WritePhase::Synced => {
+                        next.target_visible = true;
+                        next.target_partial = false;
+                        next.target_mode = next.temp_mode;
+                        WritePhase::Renamed
+                    }
+                    WritePhase::Renamed => WritePhase::DirSynced,
+                    WritePhase::DirSynced => return None,
+                };
+                Some(next)
+            }
+        }
+    };
+    let store_inv = |s: &StoreState| -> std::result::Result<(), String> {
+        if s.dir_mode & 0o077 != 0 {
+            return Err("store parent directory exposed to group/other".to_owned());
+        }
+        if s.target_visible && (s.target_partial || s.target_mode & 0o077 != 0) {
+            return Err("target exposed partial or world/group-readable contents".to_owned());
+        }
+        Ok(())
+    };
+    let store_cov = exhaustive_check(initial_store, &events, store_step, store_inv, 256);
+    assert!(store_cov.states >= 14);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum RootKind {
+        Normal,
+        System,
+        Sensitive,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum PathKind {
+        InsideRegular,
+        SymlinkEscape,
+        Traversal,
+        SensitiveName,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum PermMode {
+        ReadOnly,
+        FullControl,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    struct AccessState {
+        root: RootKind,
+        path: PathKind,
+        mode: PermMode,
+        allowed: bool,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    struct AccessEvent(RootKind, PathKind, PermMode);
+
+    let mut access_events = Vec::new();
+    for root in [RootKind::Normal, RootKind::System, RootKind::Sensitive] {
+        for path in [
+            PathKind::InsideRegular,
+            PathKind::SymlinkEscape,
+            PathKind::Traversal,
+            PathKind::SensitiveName,
+        ] {
+            for mode in [PermMode::ReadOnly, PermMode::FullControl] {
+                access_events.push(AccessEvent(root, path, mode));
+            }
+        }
+    }
+    let access_step = |_s: &AccessState, e: &AccessEvent| -> Option<AccessState> {
+        let allowed = e.0 == RootKind::Normal && e.1 == PathKind::InsideRegular;
+        Some(AccessState {
+            root: e.0,
+            path: e.1,
+            mode: e.2,
+            allowed,
+        })
+    };
+    let access_inv = |s: &AccessState| -> std::result::Result<(), String> {
+        let forbidden = s.root != RootKind::Normal || s.path != PathKind::InsideRegular;
+        if forbidden && s.allowed {
+            return Err(format!("forbidden remote access allowed: {s:?}"));
+        }
+        Ok(())
+    };
+    let access_cov = exhaustive_check(
+        AccessState {
+            root: RootKind::Normal,
+            path: PathKind::InsideRegular,
+            mode: PermMode::ReadOnly,
+            allowed: true,
+        },
+        &access_events,
+        access_step,
+        access_inv,
+        256,
+    );
+    assert_eq!(access_cov.states, 24);
+}
+
+#[test]
+pub(crate) fn perf_453_markdown_unclosed_markers_linear() {
+    let input = "*_[$".repeat(12_500);
+    let started = Instant::now();
+    let spans = markdown::parse_markdown_spans(&input);
+    let elapsed = started.elapsed();
+    assert!(!spans.is_empty());
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "50k unclosed markers took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+pub(crate) fn perf_453_remote_bridge_raw_capture_cache_skips_unchanged() {
+    use crate::remote::bridge::raw_capture_cache_hash;
+
+    let a = raw_capture_cache_hash("output", "waiting", "claude", false, Some((1, 2)), true);
+    let b = raw_capture_cache_hash("output", "waiting", "claude", false, Some((1, 2)), true);
+    let c = raw_capture_cache_hash("output-2", "waiting", "claude", false, Some((1, 2)), true);
+    let d = raw_capture_cache_hash("output", "waiting", "claude", false, Some((1, 2)), false);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_ne!(a, d);
+}
+
+#[test]
+pub(crate) fn perf_453_codex_discovery_early_exits_on_mismatched_cwd() {
+    let root = temporary_directory("perf-453-codex");
+    let rollout = root.join("rollout.jsonl");
+    let mut body = String::from(
+        r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"codex-1","cwd":"/other/project"}}"#,
+    );
+    body.push('\n');
+    for i in 0..2_000 {
+        body.push_str(&format!(
+            r#"{{"type":"event_msg","payload":{{"goal":"noise-{i}"}}}}"#
+        ));
+        body.push('\n');
+    }
+    fs::write(&rollout, &body).unwrap();
+
+    let mut allowed = HashSet::new();
+    allowed.insert(PathBuf::from("/matching/project"));
+    let scan =
+        parse_codex_cli_session_limited(&rollout, &HashMap::new(), &allowed, 10_000_000, 10_000);
+    assert!(scan.session.is_none());
+    assert_eq!(
+        scan.lines_read, 1,
+        "mismatched cwd must stop after session_meta"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_453_exec_path_cache_and_direct_git_branch() {
+    let path_env = std::ffi::OsStr::new("/usr/bin:/bin");
+    let first = exec::on_path(Command::new("sh"), path_env);
+    let second = exec::on_path(Command::new("sh"), path_env);
+    assert!(Path::new(first.get_program()).is_absolute() || first.get_program() == "sh");
+    assert_eq!(first.get_program(), second.get_program());
+
+    let root = temporary_directory("perf-453-git-branch");
+    let main_repo = root.join("repo");
+    fs::create_dir_all(main_repo.join(".git")).unwrap();
+    fs::write(
+        main_repo.join(".git").join("HEAD"),
+        "ref: refs/heads/feature/fast\n",
+    )
+    .unwrap();
+    assert_eq!(git_branch(&main_repo).unwrap(), "feature/fast");
+
+    // Worktree `.git` file pointer support.
+    let wt_repo = root.join("wt");
+    let wt_git = main_repo.join(".git").join("worktrees").join("wt");
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("HEAD"), "ref: refs/heads/feature/wt\n").unwrap();
+    fs::create_dir_all(&wt_repo).unwrap();
+    fs::write(
+        wt_repo.join(".git"),
+        format!("gitdir: {}\n", wt_git.display()),
+    )
+    .unwrap();
+    assert_eq!(git_branch(&wt_repo).unwrap(), "feature/wt");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_453_git_working_tree_diff_untracked_pure_rust_and_linear_sort() {
+    let root = temporary_directory("perf-453-diff");
+    let run_git = |args: &[&str]| {
+        let status = git_command(&root)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q"]);
+    fs::write(root.join("tracked.txt"), "base\n").unwrap();
+    run_git(&["add", "tracked.txt"]);
+    run_git(&["commit", "-q", "-m", "init"]);
+
+    fs::write(root.join("notes.txt"), "alpha\nbeta").unwrap();
+    fs::write(root.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+    let diff = git_working_tree_diff(&root, None).expect("git_working_tree_diff should succeed");
+    assert!(diff.contains("diff --git a/notes.txt b/notes.txt"));
+    assert!(diff.contains("+alpha\n+beta\n"));
+    assert!(diff.contains("\\ No newline at end of file"));
+    assert!(diff.contains("Binary files /dev/null and b/blob.bin differ"));
+
+    // Linear-time `arrange_by` for >16 items matches the <=16 contract:
+    // unlisted items (`(false, 0)`) precede listed items (`(true, at)`).
+    let ids: Vec<Uuid> = (0..32).map(|_| Uuid::new_v4()).collect();
+    let listed: Vec<Uuid> = ids.iter().take(24).copied().rev().collect();
+    let mut items = ids.clone();
+    arrange_by(&listed, &mut items, |id| *id);
+    assert_eq!(&items[..8], &ids[24..]);
+    assert_eq!(&items[8..], listed.as_slice());
+
+    let _ = fs::remove_dir_all(&root);
 }

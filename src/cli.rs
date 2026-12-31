@@ -597,31 +597,33 @@ pub(crate) fn scan_native_cli_sessions(project: &Path, limit: usize) -> CliSessi
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return CliSessionScan::default();
     };
-    let scans = [
-        scan_codex_cli_sessions_in(
-            &home.join(".codex").join("sessions"),
-            &home.join(".codex").join("session_index.jsonl"),
-            project,
-            limit,
-        ),
-        scan_claude_cli_sessions_in(
-            &home
-                .join(CLAUDE_STORE_DIRECTORY)
-                .join(CLAUDE_PROJECTS_DIRECTORY),
-            project,
-            limit,
-        ),
-        scan_gemini_cli_sessions_in(
-            &home
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("history.jsonl"),
-            project,
-            limit,
-        ),
-        scan_opencode_cli_sessions_in(&opencode_database_path(&home), project, limit),
-        scan_grok_cli_sessions_in(&grok_config_root(&home).join("sessions"), project, limit),
-    ];
+    let codex_dir = home.join(".codex").join("sessions");
+    let codex_index = home.join(".codex").join("session_index.jsonl");
+    let claude_dir = home
+        .join(CLAUDE_STORE_DIRECTORY)
+        .join(CLAUDE_PROJECTS_DIRECTORY);
+    let gemini_history = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("history.jsonl");
+    let opencode_db = opencode_database_path(&home);
+    let grok_dir = grok_config_root(&home).join("sessions");
+    let scans = std::thread::scope(|scope| {
+        let h_codex =
+            scope.spawn(|| scan_codex_cli_sessions_in(&codex_dir, &codex_index, project, limit));
+        let h_claude = scope.spawn(|| scan_claude_cli_sessions_in(&claude_dir, project, limit));
+        let h_gemini = scope.spawn(|| scan_gemini_cli_sessions_in(&gemini_history, project, limit));
+        let h_opencode =
+            scope.spawn(|| scan_opencode_cli_sessions_in(&opencode_db, project, limit));
+        let h_grok = scope.spawn(|| scan_grok_cli_sessions_in(&grok_dir, project, limit));
+        [
+            h_codex.join().unwrap_or_default(),
+            h_claude.join().unwrap_or_default(),
+            h_gemini.join().unwrap_or_default(),
+            h_opencode.join().unwrap_or_default(),
+            h_grok.join().unwrap_or_default(),
+        ]
+    });
     let mut sessions = Vec::new();
     let mut truncated = false;
     let mut unreadable_entries = 0;
@@ -922,11 +924,37 @@ pub(crate) enum TranscriptResumeReadiness {
 /// or leave the file completely empty. If an incomplete trailing line is detected following
 /// at least one valid record, it is trimmed and backed up so the CLI parser does not crash.
 pub(crate) fn check_transcript_resume_readiness(path: &Path) -> TranscriptResumeReadiness {
+    const TAIL_PROBE_BYTES: u64 = 64 * 1024;
     let Ok(metadata) = fs::metadata(path) else {
         return TranscriptResumeReadiness::EmptyOrMissing;
     };
-    if !metadata.is_file() || metadata.len() == 0 {
+    let file_len = metadata.len();
+    if !metadata.is_file() || file_len == 0 {
         return TranscriptResumeReadiness::EmptyOrMissing;
+    }
+    if file_len > TAIL_PROBE_BYTES {
+        use std::io::{Seek, SeekFrom};
+        if let Ok(mut file) = fs::File::open(path) {
+            if file
+                .seek(SeekFrom::Start(file_len - TAIL_PROBE_BYTES))
+                .is_ok()
+            {
+                let mut tail = Vec::with_capacity(TAIL_PROBE_BYTES as usize);
+                if file.read_to_end(&mut tail).is_ok() {
+                    if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
+                        let suffix = &tail[nl + 1..];
+                        let tail_text = std::str::from_utf8(suffix).ok();
+                        if let Some(last_line) =
+                            tail_text.and_then(|t| t.lines().rfind(|l| !l.trim().is_empty()))
+                        {
+                            if serde_json::from_str::<serde::de::IgnoredAny>(last_line).is_ok() {
+                                return TranscriptResumeReadiness::Ready(path.to_path_buf());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     let Ok(content) = fs::read(path) else {
         return TranscriptResumeReadiness::EmptyOrMissing;
@@ -2650,6 +2678,19 @@ fn parse_codex_cli_session_limited_with_matcher(
                 .and_then(|value| value.as_str())
                 .map(PathBuf::from)
                 .or(cwd);
+            if let Some(found_cwd) = cwd.as_deref() {
+                if !matches_cwd(found_cwd) {
+                    let bytes_read = read_limit.saturating_sub(reader.get_ref().limit());
+                    return CliSessionFileScan {
+                        session: None,
+                        started_at,
+                        bytes_read,
+                        lines_read,
+                        truncated: false,
+                        unreadable: false,
+                    };
+                }
+            }
         }
         if value.get("type").and_then(|value| value.as_str()) == Some("event_msg") {
             if let Some(goal) = payload
@@ -3537,6 +3578,22 @@ pub(crate) fn search_transcript_hit_limited(
                 unreadable = true;
                 break;
             }
+        }
+        let want_title = title.is_none() && line.contains("\"ai-title\"");
+        let may_match = if hit_snippet.is_some() || words.is_empty() {
+            false
+        } else {
+            let line_lower = line.to_ascii_lowercase();
+            words.iter().any(|word| {
+                if word.is_ascii() {
+                    line_lower.contains(word.as_str())
+                } else {
+                    true
+                }
+            })
+        };
+        if !want_title && !may_match {
+            continue;
         }
         let value = match serde_json::from_str::<serde_json::Value>(&line) {
             Ok(value) => value,

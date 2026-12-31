@@ -77,14 +77,42 @@ pub(crate) fn on_path(fresh: Command, path: &std::ffi::OsStr) -> Command {
     if program.components().count() != 1 {
         return fresh;
     }
-    std::env::split_paths(path)
-        .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(program))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
-        })
-        .map_or(fresh, Command::new)
+    let Some(program_key) = program.to_str() else {
+        return fresh;
+    };
+    type PathCache = (std::ffi::OsString, HashMap<String, Option<PathBuf>>);
+    static PATH_CACHE: std::sync::LazyLock<Mutex<PathCache>> =
+        std::sync::LazyLock::new(|| Mutex::new((std::ffi::OsString::new(), HashMap::new())));
+    let cached = PATH_CACHE.lock().ok().and_then(|guard| {
+        if guard.0 == path {
+            guard.1.get(program_key).cloned()
+        } else {
+            None
+        }
+    });
+    let resolved = if let Some(found) = cached {
+        found
+    } else {
+        let resolved = std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(program))
+            .find(|candidate| {
+                fs::metadata(candidate)
+                    .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+            });
+        if let Ok(mut guard) = PATH_CACHE.lock() {
+            if guard.0 != path {
+                guard.0 = path.to_os_string();
+                guard.1.clear();
+            }
+            if guard.1.len() >= 128 {
+                guard.1.clear();
+            }
+            guard.1.insert(program_key.to_owned(), resolved.clone());
+        }
+        resolved
+    };
+    resolved.map_or(fresh, Command::new)
 }
 
 fn apply_runtime_command_path(command: &mut Command) {
@@ -303,7 +331,7 @@ pub(crate) fn complete_output(limited: LimitedCommandOutput) -> Result<Output> {
 /// Runs `command` feeding `input` on stdin with a hard timeout, killing the
 /// child if it stalls (used for passing secrets to macOS `security -i` via
 /// stdin so they never appear in process arguments).
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 pub(crate) fn run_command_with_stdin_timeout(
     command: &mut Command,
     input: &[u8],

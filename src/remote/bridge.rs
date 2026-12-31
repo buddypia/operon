@@ -104,6 +104,9 @@ pub(crate) trait RemoteTargetHost {
     fn send_input(&mut self, tmux_name: &str, input: &[TerminalInput]) -> Result<()>;
     fn resize(&mut self, tmux_name: &str, size: (u16, u16)) -> Result<()>;
     fn capture_with_cursor(&mut self, tmux_name: &str) -> Result<TerminalCapture>;
+    fn capture_with_cursor_shallow(&mut self, tmux_name: &str) -> Result<TerminalCapture> {
+        self.capture_with_cursor(tmux_name)
+    }
     fn diff_summary(&mut self, folder: &Path) -> Option<String>;
     fn read_remote_file(
         &mut self,
@@ -141,6 +144,10 @@ impl RemoteTargetHost for LiveRemoteTargetHost {
 
     fn capture_with_cursor(&mut self, tmux_name: &str) -> Result<TerminalCapture> {
         tmux_capture_with_cursor(tmux_name)
+    }
+
+    fn capture_with_cursor_shallow(&mut self, tmux_name: &str) -> Result<TerminalCapture> {
+        tmux_capture_with_cursor_lines(tmux_name, 250)
     }
 
     fn diff_summary(&mut self, folder: &Path) -> Option<String> {
@@ -265,6 +272,17 @@ struct EstablishedPeer {
     last_terminal_fingerprints: HashMap<Uuid, u64>,
 }
 
+struct RawCaptureCacheEntry {
+    raw_hash: u64,
+    fp: u64,
+    prepared: PreparedTerminalOutput,
+    cursor: Option<(u16, u16)>,
+    alternate_screen: bool,
+    state: String,
+    digest: Option<crate::remote::agent_view::AgentDigestDto>,
+    captured_at: Instant,
+}
+
 struct BridgeRuntime {
     data_file: PathBuf,
     identity: HostIdentity,
@@ -273,11 +291,30 @@ struct BridgeRuntime {
     layout: RemoteLayout,
     active_offer: Option<PairingOffer>,
     peers: HashMap<String, PeerState>,
+    last_raw_captures: HashMap<Uuid, RawCaptureCacheEntry>,
     last_status: RemoteBridgeStatus,
     last_error: Option<String>,
 }
 
 impl BridgeRuntime {
+    fn evict_pending_pair_peers(&mut self, mut ws: Option<&mut RelaySocket>) {
+        let stale: Vec<String> = self
+            .peers
+            .iter()
+            .filter_map(|(peer_id, peer)| match peer {
+                PeerState::Pending { handshake, .. } if handshake.mode == HandshakeMode::Pair => {
+                    Some(peer_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for peer_id in stale {
+            self.peers.remove(&peer_id);
+            if let Some(socket) = ws.as_deref_mut() {
+                let _ = send_relay_frame(socket, &RelayFrame::DisconnectPeer { peer_id });
+            }
+        }
+    }
     fn build_policy(&self, now_secs: u64) -> RelayFrame {
         let active_offer = self.active_offer.as_ref().filter(|o| o.is_active(now_secs));
         let allowed_client_hashes = self
@@ -355,6 +392,7 @@ fn run_bridge_loop(
         layout: RemoteLayout::default(),
         active_offer: None,
         peers: HashMap::new(),
+        last_raw_captures: HashMap::new(),
         last_status: RemoteBridgeStatus::default(),
         last_error: None,
     };
@@ -515,11 +553,13 @@ fn apply_disconnected_control(
         // The client that asked is gone with the connection.
         BridgeControl::NotifyWaiting(_) | BridgeControl::WorkspaceReply { .. } => {}
         BridgeControl::StartPairing => {
+            rt.evict_pending_pair_peers(None);
             if rt.settings.enabled && validate_relay_url(&rt.settings.relay_url).is_ok() {
                 rt.active_offer = Some(PairingOffer::new(crate::now()));
             }
         }
         BridgeControl::CancelPairing => {
+            rt.evict_pending_pair_peers(None);
             rt.active_offer = None;
         }
         BridgeControl::RevokeDevice(client_id) => {
@@ -642,12 +682,14 @@ fn run_connected_session(
                     }
                 }
                 BridgeControl::StartPairing => {
+                    rt.evict_pending_pair_peers(Some(ws));
                     let now_secs = crate::now();
                     rt.active_offer = Some(PairingOffer::new(now_secs));
                     let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
                     rt.emit_status(true, event_tx, now_secs);
                 }
                 BridgeControl::CancelPairing => {
+                    rt.evict_pending_pair_peers(Some(ws));
                     rt.active_offer = None;
                     let now_secs = crate::now();
                     let _ = send_relay_frame(ws, &rt.build_policy(now_secs));
@@ -926,10 +968,50 @@ fn handle_peer_frame(
             let mode = pending.mode;
             let client_id = pending.client_id;
             let client_pub_b64 = pending.client_pub_b64.clone();
+            let pending_pair_code = pending.pairing_code().copied();
             match pending.finish(&env) {
                 Ok((mut session, device_name)) => {
                     let now_secs = crate::now();
                     if mode == HandshakeMode::Pair {
+                        let existing_client = rt
+                            .settings
+                            .paired_devices
+                            .iter()
+                            .any(|d| d.client_id == client_id);
+                        let code_matches = {
+                            use subtle::ConstantTimeEq;
+                            match (rt.active_offer.as_ref(), pending_pair_code.as_ref()) {
+                                (Some(offer), Some(pending_code)) if offer.is_active(now_secs) => {
+                                    bool::from(offer.pairing_code.ct_eq(pending_code))
+                                }
+                                _ => false,
+                            }
+                        };
+                        if existing_client || !code_matches {
+                            let _ = send_relay_frame(
+                                ws,
+                                &RelayFrame::DisconnectPeer {
+                                    peer_id: peer_id.to_owned(),
+                                },
+                            );
+                            rt.record_audit(
+                                event_tx,
+                                AuditEntry {
+                                    timestamp: now_secs,
+                                    client_id: client_id.to_string(),
+                                    device_name: device_name.clone(),
+                                    action: "pair_device".to_owned(),
+                                    target_session: None,
+                                    allowed: false,
+                                    detail: if existing_client {
+                                        "Rejected re-pairing existing client_id".to_owned()
+                                    } else {
+                                        "Rejected stale or replaced pairing offer".to_owned()
+                                    },
+                                },
+                            );
+                            return;
+                        }
                         let consumed = rt.active_offer.as_mut().is_some_and(PairingOffer::consume);
                         if !consumed {
                             let _ = send_relay_frame(
@@ -941,6 +1023,7 @@ fn handle_peer_frame(
                             return;
                         }
                         rt.active_offer = None;
+                        rt.evict_pending_pair_peers(Some(ws));
                         let device = PairedDevice {
                             client_id,
                             name: device_name.clone(),
@@ -1499,11 +1582,74 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
+            if !mode.allows_full_control() {
+                if is_plain_terminal(&entry.agent) {
+                    return (
+                        vec![RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: false,
+                            code: Some("PERMISSION_DENIED".to_owned()),
+                            message: Some(
+                                tr("フル操作が有効でないため、ターミナルには送信できません。")
+                                    .to_owned(),
+                            ),
+                            created_id: None,
+                        }],
+                        Some(AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_owned(),
+                            device_name: device_name.to_owned(),
+                            action: "send_prompt".to_owned(),
+                            target_session: Some(session_id.to_string()),
+                            allowed: false,
+                            detail: "Denied send_prompt on plain terminal without full_control"
+                                .to_owned(),
+                        }),
+                    );
+                }
+                let has_forbidden_control = trimmed
+                    .bytes()
+                    .any(|b| matches!(b, 0x00..=0x08 | 0x0b..=0x0c | 0x0d..=0x1f | 0x7f));
+                if has_forbidden_control {
+                    return (
+                        vec![RemoteEvent::CommandResult {
+                            request_id: request_id.clone(),
+                            ok: false,
+                            code: Some("INVALID_INPUT".to_owned()),
+                            message: Some(
+                                "Control characters are not allowed in chat_and_approve mode"
+                                    .to_owned(),
+                            ),
+                            created_id: None,
+                        }],
+                        Some(AuditEntry {
+                            timestamp: crate::now(),
+                            client_id: client_id.to_owned(),
+                            device_name: device_name.to_owned(),
+                            action: "send_prompt".to_owned(),
+                            target_session: Some(session_id.to_string()),
+                            allowed: false,
+                            detail: "Rejected control characters in chat_and_approve send_prompt"
+                                .to_owned(),
+                        }),
+                    );
+                }
+            }
             let result = target_host
                 .capture_with_cursor(&entry.target())
                 .and_then(|screen| {
                     reply_inputs(&entry.agent, &screen.output, &entry.state, trimmed)
                         .map_err(|reason| anyhow!(reason))
+                })
+                .map(|mut inputs| {
+                    if !mode.allows_full_control() && trimmed.contains('\n') {
+                        for input in &mut inputs {
+                            if let TerminalInput::Text(t) = input {
+                                *input = TerminalInput::Paste(strip_paste_end(t));
+                            }
+                        }
+                    }
+                    inputs
                 })
                 .and_then(|inputs| target_host.send_input(&entry.target(), &inputs));
             command_outcome_with_audit(
@@ -1750,6 +1896,27 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
+            if entry.project_id == UNSORTED_PROJECT_ID {
+                let (code, message) = forbidden_remote_path_err();
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some(code.to_owned()),
+                        message: Some(message),
+                        created_id: None,
+                    }],
+                    Some(AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "read_remote_file".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: false,
+                        detail: "Denied remote file read for unsorted session".to_owned(),
+                    }),
+                );
+            }
             let req = RemoteFileReadRequest {
                 request_id,
                 session_id: *session_id,
@@ -1809,6 +1976,27 @@ pub(crate) fn execute_remote_command_with_redaction(
                     device_name,
                 );
             };
+            if entry.project_id == UNSORTED_PROJECT_ID {
+                let (code, message) = forbidden_remote_path_err();
+                return (
+                    vec![RemoteEvent::CommandResult {
+                        request_id: request_id.clone(),
+                        ok: false,
+                        code: Some(code.to_owned()),
+                        message: Some(message),
+                        created_id: None,
+                    }],
+                    Some(AuditEntry {
+                        timestamp: crate::now(),
+                        client_id: client_id.to_owned(),
+                        device_name: device_name.to_owned(),
+                        action: "list_session_files".to_owned(),
+                        target_session: Some(session_id.to_string()),
+                        allowed: false,
+                        detail: "Denied session file listing for unsorted session".to_owned(),
+                    }),
+                );
+            }
             match target_host.list_session_files(
                 request_id,
                 *session_id,
@@ -1915,6 +2103,25 @@ fn command_outcome_with_audit(
     }
 }
 
+pub(crate) fn raw_capture_cache_hash(
+    output: &str,
+    state: &str,
+    agent: &str,
+    alternate_screen: bool,
+    cursor: Option<(u16, u16)>,
+    redact_secrets: bool,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    output.hash(&mut hasher);
+    state.hash(&mut hasher);
+    agent.hash(&mut hasher);
+    alternate_screen.hash(&mut hasher);
+    cursor.hash(&mut hasher);
+    redact_secrets.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn poll_subscribed_terminals(
     rt: &mut BridgeRuntime,
     ws: &mut RelaySocket,
@@ -1927,60 +2134,80 @@ fn poll_subscribed_terminals(
         }
     }
     if subscriptions.is_empty() {
+        rt.last_raw_captures
+            .retain(|_, v| v.captured_at.elapsed() < Duration::from_secs(5));
         return;
     }
-    type CachedTerminalFrame = (
-        u64,
-        PreparedTerminalOutput,
-        Option<(u16, u16)>,
-        bool,
-        Option<crate::remote::agent_view::AgentDigestDto>,
-    );
-    let mut frames: HashMap<Uuid, CachedTerminalFrame> = HashMap::new();
-    for session_id in subscriptions {
-        let Some(entry) = resolve_session_tmux(&rt.snapshot, session_id) else {
+    rt.last_raw_captures.retain(|id, v| {
+        subscriptions.contains(id) || v.captured_at.elapsed() < Duration::from_secs(5)
+    });
+    let mut changed_sessions: Vec<Uuid> = Vec::new();
+    for session_id in &subscriptions {
+        let Some(entry) = resolve_session_tmux(&rt.snapshot, *session_id) else {
             continue;
         };
-        let Ok(cap) = target_host.capture_with_cursor(&entry.target()) else {
+        let Ok(cap) = target_host.capture_with_cursor_shallow(&entry.target()) else {
             continue;
         };
+        let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
+        let cursor = cap.cursor.map(|c| (c.x, c.y));
+        let raw_hash = raw_capture_cache_hash(
+            &cap.output,
+            &entry.state,
+            &entry.agent,
+            alternate_screen,
+            cursor,
+            rt.settings.redact_secrets,
+        );
+        if let Some(existing) = rt.last_raw_captures.get_mut(session_id) {
+            if existing.raw_hash == raw_hash {
+                existing.captured_at = Instant::now();
+                changed_sessions.push(*session_id);
+                continue;
+            }
+        }
         let sanitized = maybe_redact(&cap.output, rt.settings.redact_secrets);
         let prepared = prepare_sanitized_terminal_output_with_meta(&sanitized);
-        let alternate_screen = cap.cursor.is_some_and(|c| c.mouse.alternate);
         let fp = terminal_frame_fingerprint(&prepared.output, alternate_screen, &entry.state);
         let digest =
             extract_agent_digest(&entry.agent, &entry.state, digest_input_slice(&sanitized));
-        frames.insert(
-            session_id,
-            (
+        rt.last_raw_captures.insert(
+            *session_id,
+            RawCaptureCacheEntry {
+                raw_hash,
                 fp,
                 prepared,
-                cap.cursor.map(|c| (c.x, c.y)),
+                cursor,
                 alternate_screen,
+                state: entry.state.clone(),
                 digest,
-            ),
+                captured_at: Instant::now(),
+            },
         );
+        changed_sessions.push(*session_id);
     }
     for (peer_id, peer) in &mut rt.peers {
         let PeerState::Established(est) = peer else {
             continue;
         };
-        for &session_id in &est.subscribed_sessions {
-            let Some((fp, prepared, cursor, alternate_screen, digest)) = frames.get(&session_id)
-            else {
-                continue;
-            };
-            if est.last_terminal_fingerprints.get(&session_id) == Some(fp) {
+        for &session_id in &changed_sessions {
+            if !est.subscribed_sessions.contains(&session_id) {
                 continue;
             }
-            est.last_terminal_fingerprints.insert(session_id, *fp);
+            let Some(cached) = rt.last_raw_captures.get(&session_id) else {
+                continue;
+            };
+            if est.last_terminal_fingerprints.get(&session_id) == Some(&cached.fp) {
+                continue;
+            }
+            est.last_terminal_fingerprints.insert(session_id, cached.fp);
             let ev = build_terminal_frame_event(
                 session_id,
-                *fp,
-                prepared.clone(),
-                *cursor,
-                digest.clone(),
-                *alternate_screen,
+                cached.fp,
+                cached.prepared.clone(),
+                cached.cursor,
+                cached.digest.clone(),
+                cached.alternate_screen,
             );
             send_encrypted_event(ws, &mut rt.last_error, peer_id, &mut est.session, &ev);
         }
@@ -2001,6 +2228,16 @@ pub(crate) fn build_waiting_inbox(
     redact_secrets: bool,
     target_host: &mut dyn RemoteTargetHost,
 ) -> Vec<WaitingInboxItemDto> {
+    build_waiting_inbox_with_cache(snapshot, layout, redact_secrets, target_host, None)
+}
+
+fn build_waiting_inbox_with_cache(
+    snapshot: &AgentSnapshot,
+    layout: &RemoteLayout,
+    redact_secrets: bool,
+    target_host: &mut dyn RemoteTargetHost,
+    cache: Option<&HashMap<Uuid, RawCaptureCacheEntry>>,
+) -> Vec<WaitingInboxItemDto> {
     let mut items = Vec::new();
     for entry in &snapshot.sessions {
         if layout.archived_sessions.contains(&entry.id) {
@@ -2017,12 +2254,22 @@ pub(crate) fn build_waiting_inbox(
             .find(|p| p.id == entry.project_id)
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Workspace".to_owned());
-        let digest = target_host
-            .capture_with_cursor(&entry.target())
-            .ok()
-            .and_then(|cap| {
-                let sanitized = maybe_redact(&cap.output, redact_secrets);
-                extract_agent_digest(&entry.agent, &entry.state, digest_input_slice(&sanitized))
+        let digest = cache
+            .and_then(|map| map.get(&entry.id))
+            .filter(|c| c.captured_at.elapsed() < Duration::from_secs(2) && c.state == entry.state)
+            .map(|c| c.digest.clone())
+            .unwrap_or_else(|| {
+                target_host
+                    .capture_with_cursor_shallow(&entry.target())
+                    .ok()
+                    .and_then(|cap| {
+                        let sanitized = maybe_redact(&cap.output, redact_secrets);
+                        extract_agent_digest(
+                            &entry.agent,
+                            &entry.state,
+                            digest_input_slice(&sanitized),
+                        )
+                    })
             });
         let (summary, pending_prompt) = match digest {
             Some(d) => (d.waiting_summary, d.pending_prompt),
@@ -2054,11 +2301,12 @@ fn broadcast_waiting_inbox(
     if !has_established {
         return;
     }
-    let items = build_waiting_inbox(
+    let items = build_waiting_inbox_with_cache(
         &rt.snapshot,
         &rt.layout,
         rt.settings.redact_secrets,
         target_host,
+        Some(&rt.last_raw_captures),
     );
     let ev = RemoteEvent::WaitingInbox {
         request_id: None,
@@ -2338,8 +2586,26 @@ fn fit_snapshot_sessions(
         .collect()
 }
 
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn json_len<T: Serialize>(value: &T) -> usize {
-    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+    let mut counter = ByteCounter(0);
+    if serde_json::to_writer(&mut counter, value).is_ok() {
+        counter.0
+    } else {
+        usize::MAX
+    }
 }
 
 /// Sends `event` to one client. What could not be sent is left in `last_error`
@@ -2937,10 +3203,38 @@ fn is_sensitive_component(name: &str) -> bool {
             | ".npmrc"
             | ".pypirc"
             | ".netrc"
+            | ".git-credentials"
+            | ".htpasswd"
+            | ".pgpass"
+            | ".my.cnf"
+            | ".credentials"
+            | ".zsh_history"
+            | ".bash_history"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.json"
+            | "application_default_credentials.json"
+            | "auth.json"
+            | "oauth_creds.json"
+            | "identity.json"
     ) || lower.starts_with(".env.")
+        || lower.starts_with(".credentials.")
         || lower.starts_with("id_rsa")
         || lower.starts_with("id_ed25519")
+        || lower.starts_with("id_ecdsa")
+        || lower.starts_with("id_dsa")
         || lower.starts_with("credentials")
+        || lower.contains(".tfstate.")
+        || lower.ends_with(".tfstate")
+        || lower.ends_with(".tfvars")
+        || lower.ends_with(".kdbx")
+        || lower.ends_with(".jks")
+        || lower.ends_with(".keystore")
+        || lower.ends_with(".keychain")
+        || lower.ends_with(".keychain-db")
+        || lower.ends_with(".sqlite")
+        || lower.ends_with(".sqlite3")
+        || lower.ends_with(".db")
         || lower.ends_with(".pem")
         || lower.ends_with(".key")
         || lower.ends_with(".p12")
@@ -3150,7 +3444,11 @@ fn resolve_session_remote_file(
             "File not found in session workspace".to_owned(),
         )
     })?;
-    if !resolved.starts_with(canonical_root) {
+    if !resolved.starts_with(canonical_root) || is_blocked_remote_project_path(&resolved) {
+        return Err(forbidden_remote_path_err());
+    }
+    let root_in_protected = is_in_protected_folder(canonical_root, home.as_deref());
+    if is_in_protected_folder(&resolved, home.as_deref()) && !root_in_protected {
         return Err(forbidden_remote_path_err());
     }
 
@@ -3183,6 +3481,41 @@ fn resolve_session_remote_file(
     Ok((resolved, rel_path))
 }
 
+pub(crate) fn open_regular_file_nofollow(
+    resolved: &Path,
+    canonical_root: &Path,
+) -> std::result::Result<(fs::File, u64), (&'static str, String)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(resolved)
+        .map_err(|err| ("EXECUTION_FAILED", format!("Failed to open file: {err}")))?;
+    let meta = file.metadata().map_err(|_| {
+        (
+            "NOT_FOUND",
+            "File not found in session workspace".to_owned(),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(("INVALID_INPUT", "Target is not a regular file".to_owned()));
+    }
+    let rechecked = fs::canonicalize(resolved).map_err(|_| {
+        (
+            "NOT_FOUND",
+            "File not found in session workspace".to_owned(),
+        )
+    })?;
+    if !rechecked.starts_with(canonical_root) || rechecked != resolved {
+        return Err(forbidden_remote_path_err());
+    }
+    Ok((file, meta.len()))
+}
+
 fn read_session_remote_file(
     req: &RemoteFileReadRequest<'_>,
 ) -> std::result::Result<RemoteEvent, (&'static str, String)> {
@@ -3198,13 +3531,7 @@ fn read_session_remote_file(
         .to_owned();
     let (mut file_kind, mut mime_type, is_text_kind) = classify_remote_file(&resolved);
 
-    let meta = fs::metadata(&resolved).map_err(|_| {
-        (
-            "NOT_FOUND",
-            "File not found in session workspace".to_owned(),
-        )
-    })?;
-    let file_len = meta.len();
+    let (mut file, file_len) = open_regular_file_nofollow(&resolved, &canonical_root)?;
 
     let chunk_limit = req.max_bytes.map_or(REMOTE_FILE_CHUNK_BYTES, |m| {
         (m as usize).clamp(1, REMOTE_FILE_CHUNK_BYTES)
@@ -3217,8 +3544,16 @@ fn read_session_remote_file(
                 format!("Text file exceeds {REMOTE_FILE_TEXT_MAX_BYTES} byte limit"),
             ));
         }
-        let bytes = fs::read(&resolved)
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        file.take(REMOTE_FILE_TEXT_MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
             .map_err(|err| ("EXECUTION_FAILED", format!("Failed to read file: {err}")))?;
+        if bytes.len() as u64 > REMOTE_FILE_TEXT_MAX_BYTES {
+            return Err((
+                "FILE_TOO_LARGE",
+                format!("Text file exceeds {REMOTE_FILE_TEXT_MAX_BYTES} byte limit"),
+            ));
+        }
         let raw_text = String::from_utf8_lossy(&bytes);
         return build_text_file_chunk(
             req,
@@ -3232,22 +3567,28 @@ fn read_session_remote_file(
         && !is_known_binary_extension(&resolved)
         && file_len <= REMOTE_FILE_TEXT_MAX_BYTES
     {
-        if let Ok(bytes) = fs::read(&resolved) {
-            if !bytes.contains(&0) {
-                if let Ok(raw_str) = std::str::from_utf8(&bytes) {
-                    file_kind = "code";
-                    mime_type = "text/plain; charset=utf-8";
-                    return build_text_file_chunk(
-                        req,
-                        &rel_display,
-                        &name,
-                        (file_kind, mime_type),
-                        raw_str,
-                        chunk_limit,
-                    );
-                }
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        if std::io::Read::by_ref(&mut file)
+            .take(REMOTE_FILE_TEXT_MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() as u64 <= REMOTE_FILE_TEXT_MAX_BYTES
+            && !bytes.contains(&0)
+        {
+            if let Ok(raw_str) = std::str::from_utf8(&bytes) {
+                file_kind = "code";
+                mime_type = "text/plain; charset=utf-8";
+                return build_text_file_chunk(
+                    req,
+                    &rel_display,
+                    &name,
+                    (file_kind, mime_type),
+                    raw_str,
+                    chunk_limit,
+                );
             }
         }
+        file.seek(SeekFrom::Start(0)).ok();
     }
 
     if file_len > REMOTE_FILE_BINARY_MAX_BYTES {
@@ -3260,8 +3601,6 @@ fn read_session_remote_file(
         return Err(("INVALID_INPUT", "Offset exceeds file size".to_owned()));
     }
 
-    let mut file = fs::File::open(&resolved)
-        .map_err(|err| ("EXECUTION_FAILED", format!("Failed to open file: {err}")))?;
     file.seek(SeekFrom::Start(req.offset))
         .map_err(|err| ("EXECUTION_FAILED", format!("Failed to seek file: {err}")))?;
     let mut buf = Vec::with_capacity(chunk_limit.min((file_len - req.offset) as usize));

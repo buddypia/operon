@@ -228,4 +228,39 @@ test("parsePairingUri accepts fragment URI and rejects non-fragment/insecure rel
   assert.throws(() =>
     parsePairingUri(`https://evil.example.com/#pair=${toBase64Url(TE.encode(JSON.stringify(badHttp)))}`),
   );
+
+  // Explicit expectedOrigin enforces same-origin relay matching.
+  assert.equal(parsePairingUri(uri, "https://relay.example.workers.dev").relay, "https://relay.example.workers.dev");
+  assert.throws(() => parsePairingUri(uri, "https://other.example.workers.dev"));
+});
+
+test("parallel encryptBytes allocates unique monotonic seq and decryptBytes serializes and bounds MAX_SAFE_INTEGER", async () => {
+  const channelId = "12".repeat(32);
+  const kH2c = new Uint8Array(32).fill(0x31);
+  const kC2h = new Uint8Array(32).fill(0x42);
+  const tx = await E2eeSession.createHost({ channelId, kH2c, kC2h, nextRxSeq: 0 });
+  const rx = await E2eeSession.createClient({ channelId, kH2c, kC2h, txSeq: 0 });
+
+  const envs = await Promise.all(
+    Array.from({ length: 16 }, (_, i) => tx.encryptBytes(TE.encode(`msg-${i}`))),
+  );
+  assert.deepEqual(
+    envs.map((env) => env.seq),
+    Array.from({ length: 16 }, (_, i) => i),
+  );
+
+  const decrypted = await Promise.all(envs.map((env) => rx.decryptBytes(env)));
+  assert.deepEqual(
+    decrypted.map((bytes) => new TextDecoder().decode(bytes)),
+    Array.from({ length: 16 }, (_, i) => `msg-${i}`),
+  );
+
+  // Non-integer and MAX_SAFE_INTEGER sequences are rejected before advancing replay state.
+  await assert.rejects(() => rx.decryptBytes({ type: "enc", seq: 16.5, ct: envs[0].ct }));
+  await assert.rejects(() =>
+    rx.decryptBytes({ type: "enc", seq: Number.MAX_SAFE_INTEGER, ct: envs[0].ct }),
+  );
+  await assert.rejects(() =>
+    rx.decryptBytes({ type: "enc", seq: Number.MAX_SAFE_INTEGER + 1, ct: envs[0].ct }),
+  );
 });

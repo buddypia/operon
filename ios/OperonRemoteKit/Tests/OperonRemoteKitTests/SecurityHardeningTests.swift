@@ -148,4 +148,21 @@ final class SecurityHardeningTests: XCTestCase {
         XCTAssertEqual(RelayAuthError.rateLimited(retryAfterSec: 30).errorDescription(locale: en), "Too many attempts. Try again in 30 s.")
         XCTAssertEqual(RelayAuthError.rateLimited(retryAfterSec: 30).errorDescription(locale: ko), "시도가 너무 많습니다. 30초 후에 다시 시도하세요.")
     }
+
+    func testE2eeSessionRejectsSequenceOverflowAtUInt64Max() {
+        let ch = String(repeating: "ab", count: 32)
+        let kH2c = Data(repeating: 0x11, count: 32)
+        let kC2h = Data(repeating: 0x22, count: 32)
+
+        let txAtMax = E2eeSession.createClient(channelId: ch, kH2c: kH2c, kC2h: kC2h, txSeq: UInt64.max)
+        XCTAssertThrowsError(try txAtMax.encryptData(Data("hi".utf8))) { error in
+            XCTAssertEqual(error as? RemoteCryptoError, .sequenceOverflow)
+        }
+
+        let rx = E2eeSession.createHost(channelId: ch, kH2c: kH2c, kC2h: kC2h, nextRxSeq: 0)
+        let maxEnv = EncryptedEnvelope(seq: UInt64.max, ct: Data(repeating: 0, count: 16).base64UrlEncodedString())
+        XCTAssertThrowsError(try rx.decryptData(maxEnv)) { error in
+            XCTAssertEqual(error as? RemoteCryptoError, .sequenceOverflow)
+        }
+    }
 }

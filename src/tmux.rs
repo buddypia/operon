@@ -1535,11 +1535,15 @@ pub(crate) fn start_tmux_agent_session_with_unset(
     // agent that fails on its first line is exactly the case worth reporting,
     // so hold the window open with a placeholder that cannot exit, configure
     // the session, and only then hand the pane to the agent command.
+    let (secret_env, public_env): (Vec<_>, Vec<_>) = environment
+        .iter()
+        .cloned()
+        .partition(|(key, _)| SUPPORTED_API_KEY_ENVS.contains(key));
     let mut tmux = tmux_command();
     tmux.args(["new-session", "-d", "-s", name, "-c"])
         .arg(cwd)
         .args(
-            environment
+            public_env
                 .iter()
                 .flat_map(|(key, value)| ["-e".to_owned(), format!("{key}={value}")]),
         )
@@ -1559,11 +1563,70 @@ pub(crate) fn start_tmux_agent_session_with_unset(
                 run_tmux_steps(&unset_steps)
             }
         })
+        .and_then(|()| {
+            if secret_env.is_empty() {
+                Ok(())
+            } else {
+                apply_tmux_secret_environment(name, &secret_env)
+            }
+        })
         .and_then(|()| retire_tmux_placeholder(name))
         .and_then(|()| respawn_tmux_pane(name, cwd, command))
     {
         kill_tmux_session(name);
         return Err(error);
+    }
+    Ok(())
+}
+
+/// Format a `tmux source-file -` script setting environment variables without
+/// placing secret values in any process argv.
+pub(crate) fn tmux_set_environment_script(
+    name: &str,
+    vars: &[(&'static str, String)],
+) -> Result<String> {
+    fn tmux_single_quote(value: &str) -> Result<String> {
+        if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+            return Err(anyhow!("control character rejected in tmux environment"));
+        }
+        let mut out = String::with_capacity(value.len() + 2);
+        out.push('\'');
+        for ch in value.chars() {
+            if ch == '\'' {
+                out.push_str("'\"'\"'");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('\'');
+        Ok(out)
+    }
+
+    let quoted_name = tmux_single_quote(name)?;
+    let mut script = String::new();
+    for (key, value) in vars {
+        let quoted_key = tmux_single_quote(key)?;
+        let quoted_value = tmux_single_quote(value)?;
+        script.push_str("set-environment -t ");
+        script.push_str(&quoted_name);
+        script.push(' ');
+        script.push_str(&quoted_key);
+        script.push(' ');
+        script.push_str(&quoted_value);
+        script.push('\n');
+    }
+    Ok(script)
+}
+
+fn apply_tmux_secret_environment(name: &str, vars: &[(&'static str, String)]) -> Result<()> {
+    let script = tmux_set_environment_script(name, vars)?;
+    let mut tmux = tmux_command();
+    tmux.args(["source-file", "-"]);
+    let status = run_command_with_stdin_timeout(&mut tmux, script.as_bytes(), TMUX_PATIENCE)?;
+    if !status.success() {
+        return Err(anyhow!(
+            "failed to apply secret session environment via tmux source-file"
+        ));
     }
     Ok(())
 }
@@ -1850,7 +1913,7 @@ pub(crate) const PANE_IDENTITY_ENV_KEYS: [&str; 5] = [
     HOOK_EXECUTABLE_ENV,
 ];
 
-pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 11] = [
+pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 18] = [
     HOOK_SESSION_ENV,
     HOOK_LAUNCH_ENV,
     HOOK_ENDPOINT_ENV,
@@ -1862,6 +1925,13 @@ pub(crate) const MANAGED_TMUX_ENV_KEYS: [&str; 11] = [
     OPENCODE_CONFIG_ENV,
     OPENCODE_DATA_ENV,
     OPENCODE_STATE_ENV,
+    CLAUDE_API_KEY_ENV,
+    CODEX_API_KEY_ENV,
+    GEMINI_API_KEY_ENV,
+    GROK_API_KEY_ENV,
+    OPENROUTER_API_KEY_ENV,
+    GOOGLE_API_KEY_ENV,
+    AZURE_OPENAI_API_KEY_ENV,
 ];
 
 /// The pane identity `environment` does not give a session (change 383, #60).
@@ -2069,7 +2139,11 @@ pub(crate) fn parse_tmux_capture_with_cursor(raw: &str) -> TerminalCapture {
 }
 
 pub(crate) fn tmux_capture_with_cursor(name: &str) -> Result<TerminalCapture> {
-    let scrollback = format!("-{TERMINAL_SCROLLBACK_LINES}");
+    tmux_capture_with_cursor_lines(name, TERMINAL_SCROLLBACK_LINES)
+}
+
+pub(crate) fn tmux_capture_with_cursor_lines(name: &str, lines: usize) -> Result<TerminalCapture> {
+    let scrollback = format!("-{lines}");
     let marker_arg = format!(
         "{OPERON_CURSOR_MARKER}#{{cursor_x}},#{{cursor_y}},#{{pane_height}},#{{alternate_on}},#{{mouse_any_flag}},#{{mouse_sgr_flag}}"
     );
@@ -2965,7 +3039,7 @@ pub(crate) fn tmux_send_input_arguments(name: &str, input: &[TerminalInput]) -> 
             }
             TerminalInput::Key(key) => {
                 arguments.extend(["send-keys", "-t", name].map(str::to_owned));
-                arguments.push(key.clone());
+                arguments.push(tmux_literal_argument(key).into_owned());
             }
             TerminalInput::Paste(text) => {
                 // A buffer of the session's own, deleted by the paste (`-d`);

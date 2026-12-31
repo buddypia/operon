@@ -1,7 +1,13 @@
 use crate::*;
 
 pub(crate) fn list_files(root: &Path, limit: usize) -> FileScanSnapshot {
-    visit(root, limit, |path| path.is_file())
+    visit_with_limits_typed(
+        root,
+        limit,
+        FILE_SCAN_VISIT_LIMIT,
+        DIRECTORY_ENTRY_BUFFER_LIMIT,
+        |_, file_type| file_type.is_file(),
+    )
 }
 
 /// Fold the flat list of paths a scan returns back into the tree they came
@@ -812,6 +818,27 @@ pub(crate) fn visit_with_limits(
     directory_entry_limit: usize,
     accept: impl Fn(&Path) -> bool + Copy,
 ) -> FileScanSnapshot {
+    visit_with_limits_typed(
+        root,
+        limit,
+        visit_limit,
+        directory_entry_limit,
+        |path, _| accept(path),
+    )
+}
+fn is_excluded_scan_dir(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(".git" | "node_modules" | "target" | ".next")
+    )
+}
+pub(crate) fn visit_with_limits_typed(
+    root: &Path,
+    limit: usize,
+    visit_limit: usize,
+    directory_entry_limit: usize,
+    accept: impl Fn(&Path, &fs::FileType) -> bool + Copy,
+) -> FileScanSnapshot {
     let mut scan = FileScanSnapshot::default();
     let mut directories = VecDeque::from([root.to_path_buf()]);
     let mut visited = 0;
@@ -858,17 +885,12 @@ pub(crate) fn visit_with_limits(
             if file_type.is_symlink() {
                 continue;
             }
-            let path = entry.path();
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            if relative.components().any(|part| {
-                matches!(
-                    part.as_os_str().to_str(),
-                    Some(".git" | "node_modules" | "target" | ".next")
-                )
-            }) {
+            if is_excluded_scan_dir(&entry.file_name()) {
                 continue;
             }
-            if accept(&path) {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if accept(&path, &file_type) {
                 scan.paths.push(relative.to_path_buf());
             }
             if file_type.is_dir() {

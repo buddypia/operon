@@ -252,12 +252,28 @@ pub(crate) fn save_workspace_layout(data_file: &Path, layout: &WorkspaceLayout) 
 /// A stable sort keyed by a position lookup, so it allocates nothing and may
 /// run every frame.
 pub(crate) fn arrange_by<T>(listed: &[Uuid], items: &mut [T], id: impl Fn(&T) -> Uuid) {
+    if listed.is_empty() || items.len() <= 1 {
+        return;
+    }
+    if listed.len() <= 16 {
+        items.sort_by_key(|item| {
+            let item_id = id(item);
+            listed
+                .iter()
+                .position(|entry| *entry == item_id)
+                .map_or((false, 0), |at| (true, at))
+        });
+        return;
+    }
+    let positions: HashMap<Uuid, usize> = listed
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| (*entry, idx))
+        .collect();
     items.sort_by_key(|item| {
-        let id = id(item);
-        listed
-            .iter()
-            .position(|listed| *listed == id)
-            .map_or((false, 0), |at| (true, at))
+        positions
+            .get(&id(item))
+            .map_or((false, 0), |&at| (true, at))
     });
 }
 
@@ -314,7 +330,30 @@ pub(crate) fn sort_workspace_sessions<S: std::borrow::Borrow<Session>>(
     sessions: &mut [S],
     arrangement: &SessionArrangement,
 ) {
-    sessions.sort_by_key(|session| workspace_session_rank(session.borrow(), arrangement));
+    if sessions.len() <= 1 {
+        return;
+    }
+    if arrangement.sessions.len() <= 16 && arrangement.pinned.len() <= 16 {
+        sessions.sort_by_key(|session| workspace_session_rank(session.borrow(), arrangement));
+        return;
+    }
+    let positions: HashMap<Uuid, usize> = arrangement
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| (*id, idx))
+        .collect();
+    let pinned: HashSet<Uuid> = arrangement.pinned.iter().copied().collect();
+    sessions.sort_by_key(|session| {
+        let s = session.borrow();
+        let listed = positions.get(&s.id).copied();
+        (
+            !pinned.contains(&s.id),
+            listed.is_none(),
+            listed.unwrap_or(0),
+            if listed.is_some() { 0 } else { s.created_at },
+        )
+    });
 }
 
 /// Writes `sequence`'s members of `order` into the slots they hold there, in
@@ -2229,6 +2268,7 @@ impl OperonApp {
             ));
         }
 
+        let mut row_cache = std::mem::take(&mut self.file_tree_row_cache);
         let badges = if is_worktree {
             let marks = self.worktree_badge_cache.get(&root);
             marks.map_or_else(Cow::default, Cow::Borrowed)
@@ -2315,18 +2355,26 @@ impl OperonApp {
                     );
                     return;
                 }
-                file_tree_rows_for_root(
+                let visible_fp = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = FastHasher::new();
+                    root.hash(&mut h);
+                    file_tree_fingerprint(visible).hash(&mut h);
+                    h.finish()
+                };
+                file_tree_rows_cached_rooted(
                     ui,
                     visible,
+                    Some(visible_fp),
                     project_id,
                     &self.expanded_directories,
                     &badges,
                     active_doc,
                     false,
-                    0,
                     !is_worktree,
                     palette,
                     &mut actions,
+                    Some(&mut row_cache),
                 );
                 if !hidden.is_empty() {
                     let caret = if self.session_hidden_expanded {
@@ -2366,6 +2414,7 @@ impl OperonApp {
                     }
                 }
             });
+        self.file_tree_row_cache = row_cache;
         if let Some(warning) = scan_warning {
             ui.add_space(SPACE_XS);
             ui.label(

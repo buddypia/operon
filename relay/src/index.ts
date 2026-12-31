@@ -31,6 +31,16 @@ const PUBLIC_ASSETS = new Set([
   "/icon-512.png",
   "/apple-touch-icon.png",
 ]);
+const STATIC_AUTH_BYPASS_ASSETS = new Set([
+  "/styles.css",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
+  "/manifest.webmanifest",
+  "/sw.js",
+]);
+const JTI_CACHE_TTL_MS = 5_000;
+const jtiRevokedCache = new Map<string, { revoked: boolean; expiresAtMs: number }>();
 
 function securityHeaders(url?: URL): HeadersInit {
   const connectSrc = url
@@ -39,6 +49,8 @@ function securityHeaders(url?: URL): HeadersInit {
   return {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -183,6 +195,7 @@ async function callAuthRateDo(
 }
 
 async function revokeSessionJti(env: Env, jti: string, expiresAt: number): Promise<void> {
+  jtiRevokedCache.set(jti, { revoked: true, expiresAtMs: Date.now() + JTI_CACHE_TTL_MS });
   const stub = env.CHANNELS.get(env.CHANNELS.idFromName(AUTH_GATE_DO_NAME));
   await stub.fetch(
     new Request("https://relay.internal/auth/session-revoke", {
@@ -194,6 +207,11 @@ async function revokeSessionJti(env: Env, jti: string, expiresAt: number): Promi
 }
 
 async function isSessionJtiRevoked(env: Env, jti: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = jtiRevokedCache.get(jti);
+  if (cached && cached.expiresAtMs > now) {
+    return cached.revoked;
+  }
   const stub = env.CHANNELS.get(env.CHANNELS.idFromName(AUTH_GATE_DO_NAME));
   const res = await stub.fetch(
     new Request("https://relay.internal/auth/session-check", {
@@ -203,7 +221,17 @@ async function isSessionJtiRevoked(env: Env, jti: string): Promise<boolean> {
     }),
   );
   const data = (await res.json()) as { revoked?: boolean };
-  return data.revoked === true;
+  const revoked = data.revoked === true;
+  if (jtiRevokedCache.size > 512) {
+    for (const [k, v] of jtiRevokedCache) {
+      if (v.expiresAtMs <= now) jtiRevokedCache.delete(k);
+    }
+    if (jtiRevokedCache.size > 512) {
+      jtiRevokedCache.clear();
+    }
+  }
+  jtiRevokedCache.set(jti, { revoked, expiresAtMs: now + JTI_CACHE_TTL_MS });
+  return revoked;
 }
 
 async function isRequestAuthenticated(
@@ -211,6 +239,7 @@ async function isRequestAuthenticated(
   url: URL,
   env: Env,
   sessionSecret: string,
+  skipRevocationCheck = false,
 ): Promise<boolean> {
   const token = extractSessionToken(request, url);
   if (!token) {
@@ -219,6 +248,9 @@ async function isRequestAuthenticated(
   const check = await verifySessionToken(token, sessionSecret);
   if (!check.valid || !check.jti) {
     return false;
+  }
+  if (skipRevocationCheck) {
+    return true;
   }
   return !(await isSessionJtiRevoked(env, check.jti));
 }
@@ -267,7 +299,15 @@ export default {
       if (authState.mode === "open") {
         return jsonResponse({ authRequired: false, authenticated: true }, 200, {}, url);
       }
-      const authenticated = await isRequestAuthenticated(request, url, env, authState.sessionSecret);
+      const skipRevocation =
+        request.method === "GET" && STATIC_AUTH_BYPASS_ASSETS.has(url.pathname);
+      const authenticated = await isRequestAuthenticated(
+        request,
+        url,
+        env,
+        authState.sessionSecret,
+        skipRevocation,
+      );
       return jsonResponse({ authRequired: true, authenticated }, 200, {}, url);
     }
 
@@ -387,7 +427,15 @@ export default {
         return jsonError("Static asset unavailable", 404, url);
       }
 
-      const authenticated = await isRequestAuthenticated(request, url, env, authState.sessionSecret);
+      const skipRevocation =
+        request.method === "GET" && STATIC_AUTH_BYPASS_ASSETS.has(url.pathname);
+      const authenticated = await isRequestAuthenticated(
+        request,
+        url,
+        env,
+        authState.sessionSecret,
+        skipRevocation,
+      );
       if (!authenticated) {
         if ((url.pathname === "/" || url.pathname === "/login") && request.method === "GET") {
           return htmlResponse(renderLoginHtml(pageLanguage(request)), 200, url);

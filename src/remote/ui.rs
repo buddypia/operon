@@ -1140,15 +1140,38 @@ pub(crate) fn is_blocked_remote_project_path(path: &Path) -> bool {
 }
 
 pub(crate) fn is_blocked_remote_project_path_with_home(path: &Path, home: Option<&Path>) -> bool {
-    fn is_single_candidate_blocked(candidate: &Path, homes: &[PathBuf]) -> bool {
-        if candidate == Path::new("/") {
+    fn fold_path(path: &Path) -> String {
+        let mut s = path.to_string_lossy().to_ascii_lowercase();
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    }
+
+    fn starts_with_folded(candidate: &str, prefix: &str) -> bool {
+        if prefix == "/" {
+            return candidate == "/";
+        }
+        let clean = prefix.trim_end_matches('/');
+        candidate == clean
+            || (candidate.starts_with(clean)
+                && candidate.as_bytes().get(clean.len()) == Some(&b'/'))
+    }
+
+    fn is_single_candidate_blocked(
+        candidate: &Path,
+        homes: &[String],
+        app_dirs: &[String],
+    ) -> bool {
+        let folded = fold_path(candidate);
+        if folded == "/" {
             return true;
         }
         const BLOCKED_SYSTEM_PREFIXES: &[&str] = &[
             "/etc",
             "/private/etc",
-            "/System",
-            "/Library",
+            "/system",
+            "/library",
             "/dev",
             "/bin",
             "/sbin",
@@ -1157,15 +1180,18 @@ pub(crate) fn is_blocked_remote_project_path_with_home(path: &Path, home: Option
         ];
         if BLOCKED_SYSTEM_PREFIXES
             .iter()
-            .any(|prefix| candidate.starts_with(prefix))
+            .any(|prefix| starts_with_folded(&folded, prefix))
         {
             return true;
         }
         // Block /var and /private/var except macOS DARWIN_USER_TEMP_DIR (/var/folders).
-        if (candidate.starts_with("/var") || candidate.starts_with("/private/var"))
-            && !(candidate.starts_with("/var/folders")
-                || candidate.starts_with("/private/var/folders"))
+        if (starts_with_folded(&folded, "/var") || starts_with_folded(&folded, "/private/var"))
+            && !(starts_with_folded(&folded, "/var/folders")
+                || starts_with_folded(&folded, "/private/var/folders"))
         {
+            return true;
+        }
+        if app_dirs.iter().any(|dir| starts_with_folded(&folded, dir)) {
             return true;
         }
         const BLOCKED_HOME_SUBDIRS: &[&str] = &[
@@ -1174,15 +1200,18 @@ pub(crate) fn is_blocked_remote_project_path_with_home(path: &Path, home: Option
             ".aws",
             ".kube",
             ".docker",
-            ".config/gcloud",
-            ".config/gh",
-            "Library/Keychains",
+            ".config",
+            ".local/share/keyrings",
+            "library",
         ];
         for home_dir in homes {
-            if BLOCKED_HOME_SUBDIRS
-                .iter()
-                .any(|sub| candidate.starts_with(home_dir.join(sub)))
-            {
+            if folded == *home_dir {
+                return true;
+            }
+            if BLOCKED_HOME_SUBDIRS.iter().any(|sub| {
+                let target = format!("{home_dir}/{sub}");
+                starts_with_folded(&folded, &target)
+            }) {
                 return true;
             }
         }
@@ -1191,19 +1220,37 @@ pub(crate) fn is_blocked_remote_project_path_with_home(path: &Path, home: Option
 
     let mut homes = Vec::new();
     if let Some(home_dir) = home {
-        homes.push(home_dir.to_path_buf());
+        let f = fold_path(home_dir);
+        if !f.is_empty() && f != "/" {
+            homes.push(f);
+        }
         if let Ok(canon_home) = fs::canonicalize(home_dir) {
-            if canon_home != home_dir {
-                homes.push(canon_home);
+            let fc = fold_path(&canon_home);
+            if !fc.is_empty() && fc != "/" && !homes.contains(&fc) {
+                homes.push(fc);
             }
         }
     }
 
-    if is_single_candidate_blocked(path, &homes) {
+    let mut app_dirs = Vec::new();
+    for dir in [app_data_directory(), legacy_brand_data_directory()] {
+        let fd = fold_path(&dir);
+        if !fd.is_empty() && fd != "/" && !app_dirs.contains(&fd) {
+            app_dirs.push(fd);
+        }
+        if let Ok(canon_dir) = fs::canonicalize(&dir) {
+            let fcd = fold_path(&canon_dir);
+            if !fcd.is_empty() && fcd != "/" && !app_dirs.contains(&fcd) {
+                app_dirs.push(fcd);
+            }
+        }
+    }
+
+    if is_single_candidate_blocked(path, &homes, &app_dirs) {
         return true;
     }
     if let Ok(canon) = fs::canonicalize(path) {
-        if is_single_candidate_blocked(&canon, &homes) {
+        if is_single_candidate_blocked(&canon, &homes, &app_dirs) {
             return true;
         }
     }

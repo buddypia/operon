@@ -198,112 +198,360 @@ fn json_to_node(
     Some(node)
 }
 
-fn yaml_scalar_key(val: &yaml_rust::Yaml) -> String {
-    match val {
-        yaml_rust::Yaml::String(s) => s.clone(),
-        yaml_rust::Yaml::Integer(i) => i.to_string(),
-        yaml_rust::Yaml::Real(r) => r.clone(),
-        yaml_rust::Yaml::Boolean(b) => b.to_string(),
-        yaml_rust::Yaml::Null => String::from("null"),
-        _ => String::from("(complex key)"),
+enum YamlFrame {
+    Seq(StructuredNode),
+    Map {
+        node: StructuredNode,
+        pending_key: Option<String>,
+    },
+}
+
+struct BoundedYamlReceiver {
+    roots: Vec<StructuredNode>,
+    stack: Vec<YamlFrame>,
+    budget: BuildBudget,
+    overflow_depth: usize,
+    doc_count: usize,
+    in_doc: bool,
+    current_doc_root: Option<StructuredNode>,
+}
+
+impl BoundedYamlReceiver {
+    fn new() -> Self {
+        Self {
+            roots: Vec::new(),
+            stack: Vec::new(),
+            budget: BuildBudget::new(),
+            overflow_depth: 0,
+            doc_count: 0,
+            in_doc: false,
+            current_doc_root: None,
+        }
+    }
+
+    fn next_key(&mut self) -> String {
+        match self.stack.last_mut() {
+            Some(YamlFrame::Seq(seq)) => format!("[{}]", seq.children.len()),
+            Some(YamlFrame::Map { pending_key, .. }) => pending_key
+                .take()
+                .unwrap_or_else(|| String::from("(complex key)")),
+            None => format!("document[{}]", self.doc_count),
+        }
+    }
+
+    fn attach_node(&mut self, node: StructuredNode) {
+        if let Some(frame) = self.stack.last_mut() {
+            match frame {
+                YamlFrame::Seq(seq) => seq.children.push(node),
+                YamlFrame::Map {
+                    node: map,
+                    pending_key,
+                } => {
+                    if pending_key.is_none() {
+                        let key_text = if node.kind == StructuredNodeKind::String {
+                            node.value_preview.trim_matches('"').to_owned()
+                        } else {
+                            node.value_preview.clone()
+                        };
+                        *pending_key = Some(key_text);
+                    } else {
+                        let mut valued = node;
+                        valued.key = pending_key.take().unwrap_or_default();
+                        map.children.push(valued);
+                    }
+                }
+            }
+        } else {
+            self.current_doc_root = Some(node);
+        }
+    }
+
+    fn push_container(&mut self, kind: StructuredNodeKind) {
+        if self.overflow_depth > 0 || self.budget.truncated {
+            self.overflow_depth += 1;
+            return;
+        }
+        if self.stack.len() >= MAX_STRUCTURED_DEPTH {
+            self.budget.truncated = true;
+            let key = self.next_key();
+            self.attach_node(StructuredNode {
+                key,
+                value_preview: String::from("… (max depth)"),
+                kind,
+                children: Vec::new(),
+            });
+            self.overflow_depth = 1;
+            return;
+        }
+        if !self.budget.try_consume() {
+            self.overflow_depth = 1;
+            return;
+        }
+        let key = self.next_key();
+        let node = StructuredNode {
+            key,
+            value_preview: String::new(),
+            kind,
+            children: Vec::new(),
+        };
+        let frame = match kind {
+            StructuredNodeKind::Array => YamlFrame::Seq(node),
+            _ => YamlFrame::Map {
+                node,
+                pending_key: None,
+            },
+        };
+        self.stack.push(frame);
+    }
+
+    fn pop_container(&mut self) {
+        if self.overflow_depth > 0 {
+            self.overflow_depth -= 1;
+            return;
+        }
+        let Some(frame) = self.stack.pop() else {
+            return;
+        };
+        let mut node = match frame {
+            YamlFrame::Seq(mut seq) => {
+                seq.value_preview = format!("[{}]", seq.children.len());
+                seq
+            }
+            YamlFrame::Map { mut node, .. } => {
+                node.value_preview = format!("{{{}}}", node.children.len());
+                node
+            }
+        };
+        if let Some(YamlFrame::Map {
+            pending_key: None, ..
+        }) = self.stack.last()
+        {
+            node.value_preview = String::from("(complex key)");
+        }
+        self.attach_node(node);
     }
 }
 
-fn yaml_to_node(
-    key: String,
-    val: &yaml_rust::Yaml,
-    depth: usize,
-    budget: &mut BuildBudget,
-) -> Option<StructuredNode> {
-    if !budget.try_consume() {
-        return None;
+fn classify_yaml_scalar(
+    raw: String,
+    style: yaml_rust::scanner::TScalarStyle,
+) -> (StructuredNodeKind, String) {
+    if style != yaml_rust::scanner::TScalarStyle::Plain {
+        return (
+            StructuredNodeKind::String,
+            format!("\"{}\"", preview_scalar(&raw)),
+        );
     }
-    if depth >= MAX_STRUCTURED_DEPTH
-        && matches!(val, yaml_rust::Yaml::Hash(_) | yaml_rust::Yaml::Array(_))
-    {
-        budget.truncated = true;
-        return Some(StructuredNode {
-            key,
-            value_preview: String::from("… (max depth)"),
-            kind: match val {
-                yaml_rust::Yaml::Hash(_) => StructuredNodeKind::Object,
-                _ => StructuredNodeKind::Array,
-            },
-            children: Vec::new(),
-        });
+    match raw.as_str() {
+        "null" | "Null" | "NULL" | "~" | "" => (StructuredNodeKind::Null, String::from("null")),
+        "true" | "True" | "TRUE" | "false" | "False" | "FALSE" => {
+            (StructuredNodeKind::Bool, raw.to_ascii_lowercase())
+        }
+        _ => {
+            if raw.parse::<i64>().is_ok() || raw.parse::<f64>().is_ok() {
+                (StructuredNodeKind::Number, raw)
+            } else {
+                (
+                    StructuredNodeKind::String,
+                    format!("\"{}\"", preview_scalar(&raw)),
+                )
+            }
+        }
     }
+}
 
-    let node = match val {
-        yaml_rust::Yaml::Null | yaml_rust::Yaml::BadValue => StructuredNode {
-            key,
-            value_preview: String::from("null"),
-            kind: StructuredNodeKind::Null,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::Boolean(b) => StructuredNode {
-            key,
-            value_preview: b.to_string(),
-            kind: StructuredNodeKind::Bool,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::Integer(i) => StructuredNode {
-            key,
-            value_preview: i.to_string(),
-            kind: StructuredNodeKind::Number,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::Real(r) => StructuredNode {
-            key,
-            value_preview: r.clone(),
-            kind: StructuredNodeKind::Number,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::String(s) => StructuredNode {
-            key,
-            value_preview: format!("\"{}\"", preview_scalar(s)),
-            kind: StructuredNodeKind::String,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::Alias(id) => StructuredNode {
-            key,
-            value_preview: format!("*alias_{id}"),
-            kind: StructuredNodeKind::String,
-            children: Vec::new(),
-        },
-        yaml_rust::Yaml::Array(items) => {
-            let mut children = Vec::with_capacity(items.len().min(256));
-            for (idx, item) in items.iter().enumerate() {
-                if let Some(child) = yaml_to_node(format!("[{idx}]"), item, depth + 1, budget) {
-                    children.push(child);
+impl yaml_rust::parser::MarkedEventReceiver for BoundedYamlReceiver {
+    fn on_event(&mut self, ev: yaml_rust::parser::Event, _mark: yaml_rust::scanner::Marker) {
+        use yaml_rust::parser::Event;
+        match ev {
+            Event::DocumentStart => {
+                self.in_doc = true;
+                self.stack.clear();
+                self.overflow_depth = 0;
+                self.current_doc_root = None;
+            }
+            Event::DocumentEnd => {
+                if let Some(mut root) = self.current_doc_root.take() {
+                    root.key = format!("document[{}]", self.doc_count);
+                    self.roots.push(root);
+                }
+                self.doc_count += 1;
+                self.in_doc = false;
+            }
+            Event::SequenceStart(_) => self.push_container(StructuredNodeKind::Array),
+            Event::SequenceEnd | Event::MappingEnd => self.pop_container(),
+            Event::MappingStart(_) => self.push_container(StructuredNodeKind::Object),
+            Event::Scalar(val, style, _, _) => {
+                if self.overflow_depth > 0 || self.budget.truncated {
+                    return;
+                }
+                if !self.budget.try_consume() {
+                    return;
+                }
+                let is_map_key = matches!(
+                    self.stack.last(),
+                    Some(YamlFrame::Map {
+                        pending_key: None,
+                        ..
+                    })
+                );
+                let (kind, preview) = classify_yaml_scalar(val, style);
+                if is_map_key {
+                    if let Some(YamlFrame::Map { pending_key, .. }) = self.stack.last_mut() {
+                        let key_str = if kind == StructuredNodeKind::String {
+                            preview.trim_matches('"').to_owned()
+                        } else {
+                            preview
+                        };
+                        *pending_key = Some(key_str);
+                    }
                 } else {
-                    break;
+                    let key = self.next_key();
+                    self.attach_node(StructuredNode {
+                        key,
+                        value_preview: preview,
+                        kind,
+                        children: Vec::new(),
+                    });
                 }
             }
-            StructuredNode {
-                key,
-                value_preview: format!("[{}]", items.len()),
-                kind: StructuredNodeKind::Array,
-                children,
-            }
-        }
-        yaml_rust::Yaml::Hash(map) => {
-            let mut children = Vec::with_capacity(map.len().min(256));
-            for (k, v) in map {
-                if let Some(child) = yaml_to_node(yaml_scalar_key(k), v, depth + 1, budget) {
-                    children.push(child);
+            Event::Alias(id) => {
+                if self.overflow_depth > 0 || self.budget.truncated {
+                    return;
+                }
+                if !self.budget.try_consume() {
+                    return;
+                }
+                let is_map_key = matches!(
+                    self.stack.last(),
+                    Some(YamlFrame::Map {
+                        pending_key: None,
+                        ..
+                    })
+                );
+                let preview = format!("*alias_{id}");
+                if is_map_key {
+                    if let Some(YamlFrame::Map { pending_key, .. }) = self.stack.last_mut() {
+                        *pending_key = Some(preview);
+                    }
                 } else {
-                    break;
+                    let key = self.next_key();
+                    self.attach_node(StructuredNode {
+                        key,
+                        value_preview: preview,
+                        kind: StructuredNodeKind::String,
+                        children: Vec::new(),
+                    });
                 }
             }
-            StructuredNode {
-                key,
-                value_preview: format!("{{{}}}", map.len()),
-                kind: StructuredNodeKind::Object,
-                children,
-            }
+            Event::StreamStart | Event::StreamEnd | Event::Nothing => {}
         }
-    };
-    Some(node)
+    }
+}
+
+fn parse_yaml_streaming(
+    input: &str,
+) -> (Vec<StructuredNode>, Option<StructuredError>, usize, bool) {
+    let mut receiver = BoundedYamlReceiver::new();
+    let mut parser = yaml_rust::parser::Parser::new(input.chars());
+    match parser.load(&mut receiver, true) {
+        Ok(()) => {
+            if receiver.roots.len() == 1 {
+                receiver.roots[0].key = String::from("root");
+            }
+            (
+                receiver.roots,
+                None,
+                receiver.budget.node_count,
+                receiver.budget.truncated,
+            )
+        }
+        Err(err) => {
+            let marker = err.marker();
+            (
+                Vec::new(),
+                Some(StructuredError {
+                    line: marker.line(),
+                    column: marker.col() + 1,
+                    message: err.to_string(),
+                }),
+                0,
+                false,
+            )
+        }
+    }
+}
+
+fn write_yaml_node_pretty(
+    node: &StructuredNode,
+    indent: usize,
+    out: &mut String,
+    limit: usize,
+) -> bool {
+    if out.len() >= limit {
+        return false;
+    }
+    match node.kind {
+        StructuredNodeKind::Object => {
+            for (idx, child) in node.children.iter().enumerate() {
+                if idx > 0 || indent > 0 {
+                    out.push('\n');
+                }
+                for _ in 0..indent {
+                    out.push(' ');
+                }
+                out.push_str(&child.key);
+                out.push(':');
+                if matches!(
+                    child.kind,
+                    StructuredNodeKind::Object | StructuredNodeKind::Array
+                ) && !child.children.is_empty()
+                {
+                    if !write_yaml_node_pretty(child, indent + 2, out, limit) {
+                        return false;
+                    }
+                } else {
+                    out.push(' ');
+                    out.push_str(&child.value_preview);
+                }
+                if out.len() >= limit {
+                    return false;
+                }
+            }
+            true
+        }
+        StructuredNodeKind::Array => {
+            for (idx, child) in node.children.iter().enumerate() {
+                if idx > 0 || indent > 0 {
+                    out.push('\n');
+                }
+                for _ in 0..indent {
+                    out.push(' ');
+                }
+                out.push('-');
+                if matches!(
+                    child.kind,
+                    StructuredNodeKind::Object | StructuredNodeKind::Array
+                ) && !child.children.is_empty()
+                {
+                    if !write_yaml_node_pretty(child, indent + 2, out, limit) {
+                        return false;
+                    }
+                } else {
+                    out.push(' ');
+                    out.push_str(&child.value_preview);
+                }
+                if out.len() >= limit {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => {
+            out.push_str(&node.value_preview);
+            out.len() < limit
+        }
+    }
 }
 
 fn toml_to_node(
@@ -634,31 +882,17 @@ pub(crate) fn parse_structured(format: StructuredFormat, text: &str) -> Structur
                 node_count: budget.node_count,
             }
         }
-        StructuredFormat::Yaml => match yaml_rust::YamlLoader::load_from_str(trimmed_bom) {
-            Ok(docs) => {
-                let mut roots = Vec::new();
-                for (idx, doc) in docs.iter().enumerate() {
-                    let key = if docs.len() == 1 {
-                        String::from("root")
-                    } else {
-                        format!("document[{idx}]")
-                    };
-                    if let Some(node) = yaml_to_node(key, doc, 0, &mut budget) {
-                        roots.push(node);
-                    } else {
-                        break;
-                    }
-                }
-                let pretty = if !budget.truncated && budget.node_count <= 20_000 && docs.len() <= 8
-                {
+        StructuredFormat::Yaml => {
+            let (roots, error, node_count, truncated) = parse_yaml_streaming(trimmed_bom);
+            let pretty =
+                if error.is_none() && !truncated && node_count <= 20_000 && roots.len() <= 8 {
                     let mut out = String::new();
                     let mut ok = true;
-                    for (idx, doc) in docs.iter().enumerate() {
+                    for (idx, root) in roots.iter().enumerate() {
                         if idx > 0 {
                             out.push_str("\n---\n");
                         }
-                        let mut emitter = yaml_rust::YamlEmitter::new(&mut out);
-                        if emitter.dump(doc).is_err() || out.len() > STRUCTURED_MAX_BYTES {
+                        if !write_yaml_node_pretty(root, 0, &mut out, STRUCTURED_MAX_BYTES) {
                             ok = false;
                             break;
                         }
@@ -667,31 +901,15 @@ pub(crate) fn parse_structured(format: StructuredFormat, text: &str) -> Structur
                 } else {
                     None
                 };
-                StructuredDocument {
-                    format,
-                    roots,
-                    pretty,
-                    error: None,
-                    truncated: budget.truncated,
-                    node_count: budget.node_count,
-                }
+            StructuredDocument {
+                format,
+                roots,
+                pretty,
+                error,
+                truncated,
+                node_count,
             }
-            Err(err) => {
-                let marker = err.marker();
-                StructuredDocument {
-                    format,
-                    roots: Vec::new(),
-                    pretty: None,
-                    error: Some(StructuredError {
-                        line: marker.line(),
-                        column: marker.col() + 1,
-                        message: err.to_string(),
-                    }),
-                    truncated: false,
-                    node_count: 0,
-                }
-            }
-        },
+        }
         StructuredFormat::Toml => match toml::from_str::<toml::Value>(trimmed_bom) {
             Ok(val) => {
                 let roots = toml_to_node(String::from("root"), &val, 0, &mut budget)

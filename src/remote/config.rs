@@ -1,4 +1,5 @@
 use crate::*;
+use std::fmt;
 
 const REMOTE_DIR_NAME: &str = "remote";
 const REMOTE_SETTINGS_FILE: &str = "settings.json";
@@ -66,7 +67,7 @@ pub(crate) struct PairedDevice {
     pub(crate) revoked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RemoteSettings {
     #[serde(default = "remote_settings_schema_version")]
     pub(crate) schema_version: u32,
@@ -82,6 +83,27 @@ pub(crate) struct RemoteSettings {
     pub(crate) paired_devices: Vec<PairedDevice>,
     #[serde(default = "default_redact_secrets")]
     pub(crate) redact_secrets: bool,
+}
+
+impl fmt::Debug for RemoteSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteSettings")
+            .field("schema_version", &self.schema_version)
+            .field("enabled", &self.enabled)
+            .field("relay_url", &self.relay_url)
+            .field(
+                "relay_deploy_token",
+                if self.relay_deploy_token.is_empty() {
+                    &""
+                } else {
+                    &"[REDACTED]"
+                },
+            )
+            .field("permission_mode", &self.permission_mode)
+            .field("paired_devices", &self.paired_devices)
+            .field("redact_secrets", &self.redact_secrets)
+            .finish()
+    }
 }
 
 fn default_redact_secrets() -> bool {
@@ -106,13 +128,33 @@ impl Default for RemoteSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HostIdentity {
     pub(crate) host_id: Uuid,
     pub(crate) channel_id: String,
     pub(crate) host_token: String,
     pub(crate) signing_key_b64: String,
     pub(crate) public_key_b64: String,
+}
+
+impl fmt::Debug for HostIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostIdentity")
+            .field("host_id", &self.host_id)
+            .field("channel_id", &self.channel_id)
+            .field("host_token", &"[REDACTED]")
+            .field("signing_key_b64", &"[REDACTED]")
+            .field("public_key_b64", &self.public_key_b64)
+            .finish()
+    }
+}
+
+impl Drop for HostIdentity {
+    fn drop(&mut self) {
+        use p256::elliptic_curve::zeroize::Zeroize;
+        self.host_token.zeroize();
+        self.signing_key_b64.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

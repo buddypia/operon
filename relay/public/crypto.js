@@ -79,7 +79,7 @@ export function validateRelayOrigin(raw) {
   return url.origin;
 }
 
-export function parsePairingUri(uri) {
+export function parsePairingUri(uri, expectedOrigin = typeof location !== "undefined" ? location.origin : null) {
   const hashIdx = uri.indexOf("#");
   if (hashIdx === -1) throw new Error("Pairing link is missing #pair= fragment");
   const fragment = uri.slice(hashIdx + 1);
@@ -90,6 +90,9 @@ export function parsePairingUri(uri) {
     throw new Error(`Unsupported protocol version ${payload.v}`);
   }
   payload.relay = validateRelayOrigin(payload.relay);
+  if (expectedOrigin && expectedOrigin !== "null" && payload.relay !== expectedOrigin) {
+    throw new Error("Pairing link relay origin does not match current origin");
+  }
   if (!/^[0-9a-f]{64}$/i.test(payload.ch || "")) {
     throw new Error("Invalid channel ID in pairing link");
   }
@@ -145,22 +148,26 @@ export async function computePairProof(pairingCode32, t1) {
 }
 
 export async function deriveSessionKeys(t1, sharedSecret32, pairingCode32 = null) {
-  const ikm = pairingCode32 ? concatBytes([sharedSecret32, pairingCode32]) : sharedSecret32;
-  const baseKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-  const h2cBits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: t1, info: TE.encode("operon-h2c-v1") },
-    baseKey,
-    256,
-  );
-  const c2hBits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: t1, info: TE.encode("operon-c2h-v1") },
-    baseKey,
-    256,
-  );
-  return {
-    kH2c: new Uint8Array(h2cBits),
-    kC2h: new Uint8Array(c2hBits),
-  };
+  const ikm = pairingCode32 ? concatBytes([sharedSecret32, pairingCode32]) : new Uint8Array(sharedSecret32);
+  try {
+    const baseKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+    const h2cBits = await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: t1, info: TE.encode("operon-h2c-v1") },
+      baseKey,
+      256,
+    );
+    const c2hBits = await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: t1, info: TE.encode("operon-c2h-v1") },
+      baseKey,
+      256,
+    );
+    return {
+      kH2c: new Uint8Array(h2cBits),
+      kC2h: new Uint8Array(c2hBits),
+    };
+  } finally {
+    ikm.fill(0);
+  }
 }
 
 function buildNonce(dirTag, seq) {
@@ -184,6 +191,8 @@ export class E2eeSession {
     this.rxDir = rxDir;
     this.txSeq = txSeq;
     this.nextRxSeq = nextRxSeq;
+    this._txChain = Promise.resolve();
+    this._rxChain = Promise.resolve();
   }
 
   static async createClient({ channelId, kH2c, kC2h, txSeq = 0 }) {
@@ -214,37 +223,60 @@ export class E2eeSession {
     });
   }
 
-  async encryptBytes(plaintext) {
+  encryptBytes(plaintext) {
+    if (!Number.isSafeInteger(this.txSeq) || this.txSeq < 0 || this.txSeq >= Number.MAX_SAFE_INTEGER) {
+      return Promise.reject(new Error("TX sequence counter overflow"));
+    }
+    // Allocate the nonce sequence synchronously before any await so concurrent
+    // callers can never share an AES-GCM nonce.
     const seq = this.txSeq;
+    this.txSeq += 1;
     const iv = buildNonce(this.txDir.tag, seq);
     const additionalData = buildAad(this.channelId, this.txDir.label, seq);
-    const ct = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData, tagLength: 128 },
-      this.txKey,
-      plaintext,
-    );
-    this.txSeq += 1;
-    return { type: "enc", seq, ct: toBase64Url(new Uint8Array(ct)) };
+    const run = async () => {
+      const ct = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData, tagLength: 128 },
+        this.txKey,
+        plaintext,
+      );
+      return { type: "enc", seq, ct: toBase64Url(new Uint8Array(ct)) };
+    };
+    const next = this._txChain.then(run, run);
+    this._txChain = next.catch(() => {});
+    return next;
   }
 
   async encryptJson(obj) {
     return this.encryptBytes(TE.encode(JSON.stringify(obj)));
   }
 
-  async decryptBytes(env) {
-    if (!env || env.type !== "enc" || typeof env.seq !== "number" || env.seq < this.nextRxSeq) {
-      throw new Error("Replay or out-of-order frame");
-    }
-    const iv = buildNonce(this.rxDir.tag, env.seq);
-    const additionalData = buildAad(this.channelId, this.rxDir.label, env.seq);
-    const ct = fromBase64Url(env.ct);
-    const pt = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, additionalData, tagLength: 128 },
-      this.rxKey,
-      ct,
-    );
-    this.nextRxSeq = env.seq + 1;
-    return new Uint8Array(pt);
+  decryptBytes(env) {
+    const run = async () => {
+      if (
+        !env ||
+        env.type !== "enc" ||
+        typeof env.seq !== "number" ||
+        !Number.isSafeInteger(env.seq) ||
+        env.seq < 0 ||
+        env.seq >= Number.MAX_SAFE_INTEGER ||
+        env.seq < this.nextRxSeq
+      ) {
+        throw new Error("Replay or out-of-order frame");
+      }
+      const iv = buildNonce(this.rxDir.tag, env.seq);
+      const additionalData = buildAad(this.channelId, this.rxDir.label, env.seq);
+      const ct = fromBase64Url(env.ct);
+      const pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData, tagLength: 128 },
+        this.rxKey,
+        ct,
+      );
+      this.nextRxSeq = env.seq + 1;
+      return new Uint8Array(pt);
+    };
+    const next = this._rxChain.then(run, run);
+    this._rxChain = next.catch(() => {});
+    return next;
   }
 
   async decryptJson(env) {
@@ -346,18 +378,32 @@ export async function startClientHandshake({
         false,
         [],
       );
-      const sharedBits = await crypto.subtle.deriveBits(
-        { name: "ECDH", public: hostEphPubKey },
-        eph.privateKey,
-        256,
+      const sharedBytes = new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: "ECDH", public: hostEphPubKey },
+          eph.privateKey,
+          256,
+        ),
       );
-      const { kH2c, kC2h } = await deriveSessionKeys(
-        t1,
-        new Uint8Array(sharedBits),
-        mode === "pair" ? pairingCode32 : null,
-      );
+      let kH2c;
+      let kC2h;
+      try {
+        ({ kH2c, kC2h } = await deriveSessionKeys(
+          t1,
+          sharedBytes,
+          mode === "pair" ? pairingCode32 : null,
+        ));
+      } finally {
+        sharedBytes.fill(0);
+      }
 
-      const session = await E2eeSession.createClient({ channelId, kH2c, kC2h, txSeq: 0 });
+      let session;
+      try {
+        session = await E2eeSession.createClient({ channelId, kH2c, kC2h, txSeq: 0 });
+      } finally {
+        kH2c.fill(0);
+        kC2h.fill(0);
+      }
       const finishMsg = await computeClientFinishMessage(t1);
       const clientSigBuf = await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },

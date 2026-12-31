@@ -12,9 +12,24 @@ pub(crate) fn open_path(path: &Path) -> Result<()> {
     command.arg(path);
     run_system_command(&mut command).with_context(|| format!("opening {}", path.display()))
 }
+pub(crate) fn is_allowed_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 pub(crate) fn open_url(url: &str) -> Result<()> {
+    if !is_allowed_external_url(url) {
+        return Err(anyhow!("blocked unsupported external URL scheme"));
+    }
     let mut command = Command::new("open");
-    command.arg(url);
+    command.arg(url.trim());
     run_system_command(&mut command).with_context(|| format!("opening {url}"))
 }
 use anyhow::bail;
@@ -730,19 +745,22 @@ unsafe fn dispatch_macos_notification_native_impl(
             sel_registerName(c"requestAuthorizationWithOptions:completionHandler:".as_ptr());
         let msg_send_2: MsgSend2 = std::mem::transmute(objc_msgSend as *const ());
 
-        let auth_block = Box::leak(Box::new(BlockLiteral {
-            isa: &raw const _NSConcreteGlobalBlock,
-            flags: (1 << 28) | (1 << 29),
-            reserved: 0,
-            invoke: auth_completion_invoke,
-            descriptor: &BLOCK_DESCRIPTOR,
-        }));
+        static AUTH_BLOCK_PTR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let auth_block_ptr = *AUTH_BLOCK_PTR.get_or_init(|| {
+            Box::into_raw(Box::new(BlockLiteral {
+                isa: &raw const _NSConcreteGlobalBlock,
+                flags: 1 << 28,
+                reserved: 0,
+                invoke: auth_completion_invoke,
+                descriptor: &BLOCK_DESCRIPTOR,
+            })) as usize
+        });
         let options: usize = 7; // Alert | Sound | Badge
         msg_send_2(
             center,
             sel_request_auth,
             options as *mut c_void,
-            auth_block as *mut _ as *mut c_void,
+            auth_block_ptr as *mut c_void,
         );
 
         match action {
@@ -1422,6 +1440,16 @@ pub(crate) fn pdf_search_text(path: &Path, query: &str) -> Result<Vec<usize>> {
         },
     ))?;
     out.unwrap_or_else(|| Err(anyhow!("PDFKit search bridge unavailable")))
+}
+
+pub(crate) fn webview_set_local_preview(tab_id: Uuid, local_preview: bool) {
+    if let Ok(mut set) = LOCAL_PREVIEW_TABS.lock() {
+        if local_preview {
+            set.insert(tab_id);
+        } else {
+            set.remove(&tab_id);
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -2165,8 +2193,12 @@ struct WebViewSlot {
     snapshot: WebViewSnapshot,
     visible: bool,
     find_open: bool,
+    local_preview: bool,
     last_rect: Option<egui::Rect>,
 }
+
+static LOCAL_PREVIEW_TABS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Uuid>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 std::thread_local! {
     static WEBVIEW_SLOTS: std::cell::RefCell<HashMap<Uuid, WebViewSlot>> =
@@ -2182,7 +2214,7 @@ struct WebFindBlock {
     isa: *const c_void,
     flags: libc::c_int,
     reserved: libc::c_int,
-    invoke: unsafe extern "C" fn(*mut BlockLiteral, *mut c_void, *mut c_void),
+    invoke: unsafe extern "C" fn(*mut BlockLiteral, *mut c_void),
     descriptor: *const BlockDescriptor,
 }
 
@@ -2193,7 +2225,7 @@ unsafe impl Sync for WebFindBlock {}
 
 static WEB_FIND_BLOCK: WebFindBlock = WebFindBlock {
     isa: &raw const _NSConcreteGlobalBlock,
-    flags: (1 << 28) | (1 << 29),
+    flags: 1 << 28,
     reserved: 0,
     invoke: web_find_completion_ptr_invoke,
     descriptor: &BLOCK_DESCRIPTOR,
@@ -2202,7 +2234,6 @@ static WEB_FIND_BLOCK: WebFindBlock = WebFindBlock {
 unsafe extern "C" fn web_find_completion_ptr_invoke(
     _block: *mut BlockLiteral,
     result_obj: *mut c_void,
-    _error: *mut c_void,
 ) {
     if !result_obj.is_null() {
         let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
@@ -2237,7 +2268,14 @@ struct DecisionBlockLiteral {
 }
 
 fn is_allowed_browser_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("file://")
@@ -2245,14 +2283,47 @@ fn is_allowed_browser_url(url: &str) -> bool {
         || lower.starts_with("about:blank#")
 }
 
+pub(crate) fn is_allowed_webview_navigation(
+    abs_url: &str,
+    current_url: &str,
+    local_preview: bool,
+) -> bool {
+    let trimmed = abs_url.trim();
+    if trimmed.is_empty() || !is_allowed_browser_url(trimmed) {
+        return false;
+    }
+    let next_lower = trimmed.to_ascii_lowercase();
+    let cur_lower = current_url.trim().to_ascii_lowercase();
+    let next_is_http = next_lower.starts_with("http://") || next_lower.starts_with("https://");
+    let cur_is_http = cur_lower.starts_with("http://") || cur_lower.starts_with("https://");
+    if local_preview && next_is_http {
+        return false;
+    }
+    if cur_is_http && next_lower.starts_with("file://") {
+        return false;
+    }
+    true
+}
+
 unsafe extern "C" fn webview_decide_policy(
     _self: *mut c_void,
     _sel: *mut c_void,
-    _webview: *mut c_void,
+    webview: *mut c_void,
     action: *mut c_void,
     decision_handler: *mut c_void,
 ) {
-    let mut allowed = true;
+    let mut allowed = false;
+    let (current_url, local_preview) = WEBVIEW_SLOTS
+        .try_with(|cell| {
+            cell.try_borrow().ok().and_then(|map| {
+                map.values()
+                    .find(|s| s.webview == webview)
+                    .map(|s| (s.snapshot.current_url.clone(), s.local_preview))
+            })
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     if !action.is_null() {
         let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
         let request = msg_send_0(action, sel_registerName(c"request".as_ptr()));
@@ -2263,9 +2334,7 @@ unsafe extern "C" fn webview_decide_policy(
                     url,
                     sel_registerName(c"absoluteString".as_ptr()),
                 ));
-                if !abs.is_empty() && !is_allowed_browser_url(&abs) {
-                    allowed = false;
-                }
+                allowed = is_allowed_webview_navigation(&abs, &current_url, local_preview);
             }
         }
     }
@@ -2376,11 +2445,31 @@ unsafe extern "C" fn webview_create_new(
     _features: *mut c_void,
 ) -> *mut c_void {
     if !webview.is_null() && !action.is_null() {
+        let (current_url, local_preview) = WEBVIEW_SLOTS
+            .try_with(|cell| {
+                cell.try_borrow().ok().and_then(|map| {
+                    map.values()
+                        .find(|s| s.webview == webview)
+                        .map(|s| (s.snapshot.current_url.clone(), s.local_preview))
+                })
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
         let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
         let request = msg_send_0(action, sel_registerName(c"request".as_ptr()));
         if !request.is_null() {
-            msg_send_1(webview, sel_registerName(c"loadRequest:".as_ptr()), request);
+            let url = msg_send_0(request, sel_registerName(c"URL".as_ptr()));
+            if !url.is_null() {
+                let abs = nsstring_to_string(msg_send_0(
+                    url,
+                    sel_registerName(c"absoluteString".as_ptr()),
+                ));
+                if is_allowed_webview_navigation(&abs, &current_url, local_preview) {
+                    msg_send_1(webview, sel_registerName(c"loadRequest:".as_ptr()), request);
+                }
+            }
         }
     }
     std::ptr::null_mut()
@@ -2471,6 +2560,38 @@ unsafe fn ensure_webview_slot(tab_id: Uuid, ctx: &egui::Context) -> Option<()> {
     if cfg.is_null() {
         return None;
     }
+    let local_preview = LOCAL_PREVIEW_TABS
+        .lock()
+        .is_ok_and(|set| set.contains(&tab_id));
+    if local_preview {
+        let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+        let set_bool: MsgSendSetBool = std::mem::transmute(objc_msgSend as *const ());
+        let cls_ds = objc_getClass(c"WKWebsiteDataStore".as_ptr());
+        if !cls_ds.is_null() {
+            let ds = msg_send_0(cls_ds, sel_registerName(c"nonPersistentDataStore".as_ptr()));
+            if !ds.is_null() {
+                void1(cfg, sel_registerName(c"setWebsiteDataStore:".as_ptr()), ds);
+            }
+        }
+        let sel_prefs = sel_registerName(c"defaultWebpagePreferences".as_ptr());
+        let sel_set_js = sel_registerName(c"setAllowsContentJavaScript:".as_ptr());
+        if responds(
+            cfg,
+            sel_registerName(c"respondsToSelector:".as_ptr()),
+            sel_prefs,
+        ) {
+            let prefs = msg_send_0(cfg, sel_prefs);
+            if !prefs.is_null()
+                && responds(
+                    prefs,
+                    sel_registerName(c"respondsToSelector:".as_ptr()),
+                    sel_set_js,
+                )
+            {
+                set_bool(prefs, sel_set_js, false);
+            }
+        }
+    }
     let initial_frame = CGRect {
         origin: CGPoint { x: 0.0, y: 0.0 },
         size: CGSize {
@@ -2534,6 +2655,7 @@ unsafe fn ensure_webview_slot(tab_id: Uuid, ctx: &egui::Context) -> Option<()> {
                     snapshot: WebViewSnapshot::default(),
                     visible: false,
                     find_open: false,
+                    local_preview,
                     last_rect: None,
                 },
             );
@@ -2666,14 +2788,12 @@ unsafe fn webview_sync_impl(
                     }
                     WebViewCommand::LoadFile(path) => {
                         let ns_url = nsurl_for_path(path);
-                        let parent = path.parent().unwrap_or(path);
-                        let access_url = nsurl_for_path(parent);
-                        if !ns_url.is_null() && !access_url.is_null() {
+                        if !ns_url.is_null() {
                             msg_send_2(
                                 wv,
                                 sel_registerName(c"loadFileURL:allowingReadAccessToURL:".as_ptr()),
                                 ns_url,
-                                access_url,
+                                ns_url,
                             );
                             slot.snapshot.is_loading = true;
                         }
@@ -2840,6 +2960,9 @@ unsafe fn webview_hide_all_impl() {
 }
 
 unsafe fn webview_destroy_impl(tab_id: Uuid) {
+    if let Ok(mut set) = LOCAL_PREVIEW_TABS.lock() {
+        set.remove(&tab_id);
+    }
     let parent_info = find_parent_winit_window();
     let _ = WEBVIEW_SLOTS.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {

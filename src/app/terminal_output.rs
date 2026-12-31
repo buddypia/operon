@@ -1713,20 +1713,20 @@ impl OperonApp {
         let id = egui::Id::unique(("terminal-search-stamp", session_id));
         let now = ctx.input(|input| input.time);
         let last = ctx.data(|data| data.get_temp::<((u64, u64), f64)>(id));
-        if let Some(wait) = last.map(|(_, at)| at + EVERY - now).filter(|w| *w > 0.0) {
-            // So that the last of a burst of output is still looked at.
-            ctx.request_repaint_after(Duration::from_secs_f64(wait));
-            return;
-        }
         let Some(stamp) = self.pty_terminals.with_engine(session_id, |engine| {
             (engine.id(), engine.content_generation())
         }) else {
             return;
         };
-        ctx.data_mut(|data| data.insert_temp(id, (stamp, now)));
         if last.is_some_and(|(seen, _)| seen == stamp) {
             return;
         }
+        if let Some(wait) = last.map(|(_, at)| at + EVERY - now).filter(|w| *w > 0.0) {
+            // So that the last of a burst of output is still looked at.
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+            return;
+        }
+        ctx.data_mut(|data| data.insert_temp(id, (stamp, now)));
         self.refresh_terminal_search(session_id);
     }
 
@@ -3016,16 +3016,21 @@ impl OperonApp {
         let Some(turns) = self.session_prompt_turns.get_mut(&session_id) else {
             return;
         };
+        let existing_keys: Vec<String> = turns
+            .iter()
+            .map(|turn| normalize_prompt_key(&original_task_from_session_goal(&turn.prompt)))
+            .collect();
         let mut cursor = turns.len();
         for (prompt, line) in extracted.iter().rev() {
             let h_key = normalize_prompt_key(prompt);
             if h_key.is_empty() {
                 continue;
             }
-            if let Some(pos) = turns[..cursor].iter().rposition(|turn| {
-                let e_key = normalize_prompt_key(&original_task_from_session_goal(&turn.prompt));
-                e_key == h_key || (h_key.chars().count() >= 12 && e_key.starts_with(&h_key))
-            }) {
+            let h_len = h_key.chars().count();
+            if let Some(pos) = existing_keys[..cursor]
+                .iter()
+                .rposition(|e_key| e_key == &h_key || (h_len >= 12 && e_key.starts_with(&h_key)))
+            {
                 turns[pos].line = *line;
                 cursor = pos;
             }
@@ -3070,15 +3075,25 @@ impl OperonApp {
             return;
         }
 
-        let matches_turn = |existing_turn: &PromptTurn, incoming_prompt: &str| -> bool {
-            let e_key =
-                normalize_prompt_key(&original_task_from_session_goal(&existing_turn.prompt));
-            let h_key = normalize_prompt_key(incoming_prompt);
+        let existing_keys: Vec<String> = existing
+            .iter()
+            .map(|turn| normalize_prompt_key(&original_task_from_session_goal(&turn.prompt)))
+            .collect();
+        let incoming_keys: Vec<(String, usize)> = incoming
+            .iter()
+            .map(|turn| {
+                let k = normalize_prompt_key(&turn.prompt);
+                let len = if from_screen { k.chars().count() } else { 0 };
+                (k, len)
+            })
+            .collect();
+        let matches_turn = |j: usize, i: usize| -> bool {
+            let e_key = &existing_keys[j];
+            let (h_key, h_len) = &incoming_keys[i];
             if e_key.is_empty() || h_key.is_empty() {
                 return false;
             }
-            e_key == h_key
-                || (from_screen && h_key.chars().count() >= 12 && e_key.starts_with(&h_key))
+            e_key == h_key || (from_screen && *h_len >= 12 && e_key.starts_with(h_key.as_str()))
         };
 
         let m = incoming.len();
@@ -3086,7 +3101,7 @@ impl OperonApp {
         let mut dp = vec![vec![0usize; n + 1]; m + 1];
         for i in (0..m).rev() {
             for j in (0..n).rev() {
-                dp[i][j] = if matches_turn(&existing[j], &incoming[i].prompt) {
+                dp[i][j] = if matches_turn(j, i) {
                     1 + dp[i + 1][j + 1]
                 } else {
                     dp[i + 1][j].max(dp[i][j + 1])
@@ -3101,11 +3116,11 @@ impl OperonApp {
         let mut i = 0;
         let mut j = 0;
         while i < m && j < n {
-            let Some(ex_ref) = existing_iter[j].as_ref() else {
+            let Some(_) = existing_iter[j].as_ref() else {
                 j += 1;
                 continue;
             };
-            let is_match = matches_turn(ex_ref, &incoming[i].prompt);
+            let is_match = matches_turn(j, i);
             if is_match && dp[i][j] == 1 + dp[i + 1][j + 1] && dp[i + 1][j] < dp[i][j] {
                 if let Some(mut turn) = existing_iter[j].take() {
                     let has_scaffolding =

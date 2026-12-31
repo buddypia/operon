@@ -97,12 +97,50 @@ pub(crate) fn git_output_allowing_limited(
 
 /// What `git status` says about the working tree at `path`.
 pub(crate) fn read_git_changes(path: &Path) -> UiResult<GitChangesSnapshot> {
-    let read = |arguments: &[&str]| git_output(path, arguments).map_err(|error| error.to_string());
-    let status = read(&["status", "--short", "--branch"])?;
-    let porcelain = read(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let porcelain = git_output(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    let mut short_lines = Vec::new();
+    let mut entries = porcelain.split('\0');
+    let mut file_parts = String::new();
+    while let Some(entry) = entries.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.starts_with("## ") {
+            short_lines.push(entry.to_owned());
+            continue;
+        }
+        if entry.len() >= 4
+            && (entry.as_bytes()[0] == b'R'
+                || entry.as_bytes()[0] == b'C'
+                || entry.as_bytes()[1] == b'R'
+                || entry.as_bytes()[1] == b'C')
+        {
+            if let Some(old_path) = entries.next() {
+                short_lines.push(format!("{} {old_path} -> {}", &entry[..2], &entry[3..]));
+                file_parts.push_str(entry);
+                file_parts.push('\0');
+                file_parts.push_str(old_path);
+                file_parts.push('\0');
+                continue;
+            }
+        }
+        short_lines.push(entry.to_owned());
+        file_parts.push_str(entry);
+        file_parts.push('\0');
+    }
     Ok(GitChangesSnapshot {
-        status,
-        files: parse_porcelain_changed_files(&porcelain),
+        status: short_lines.join("\n"),
+        files: parse_porcelain_changed_files(&file_parts),
     })
 }
 
@@ -909,20 +947,7 @@ pub(crate) fn git_working_tree_diff(path: &Path, file: Option<&str>) -> Result<S
             break;
         }
         let remaining = GIT_DIFF_MAX_BYTES.saturating_sub(result.len());
-        let (diff, output_truncated) = git_output_allowing_limited(
-            path,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-index",
-                "--unified=3",
-                "--",
-                "/dev/null",
-                &untracked_file,
-            ],
-            &[1],
-            remaining,
-        )?;
+        let (diff, output_truncated) = synthesize_untracked_diff(path, &untracked_file, remaining);
         truncated = output_truncated || append_diff_section(&mut result, &diff, GIT_DIFF_MAX_BYTES);
     }
     if truncated {
@@ -932,6 +957,65 @@ pub(crate) fn git_working_tree_diff(path: &Path, file: Option<&str>) -> Result<S
         ));
     }
     Ok(result)
+}
+
+fn synthesize_untracked_diff(root: &Path, rel: &str, max_bytes: usize) -> (String, bool) {
+    if max_bytes == 0 {
+        return (String::new(), true);
+    }
+    let full = root.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&full) else {
+        return (String::new(), false);
+    };
+    if !meta.file_type().is_file() {
+        return (String::new(), false);
+    }
+    let read_cap = max_bytes.min(GIT_DIFF_MAX_BYTES);
+    let Ok(file) = fs::File::open(&full) else {
+        return (String::new(), false);
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(read_cap as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return (String::new(), false);
+    }
+    let mut truncated = bytes.len() > read_cap;
+    if truncated {
+        bytes.truncate(read_cap);
+    }
+    let header = format!("diff --git a/{rel} b/{rel}\nnew file mode 100644\n");
+    if bytes.contains(&0) {
+        let bin = format!("{header}Binary files /dev/null and b/{rel} differ\n");
+        return (bin, false);
+    }
+    if bytes.is_empty() {
+        return (header, false);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let has_trailing_nl = text.ends_with('\n');
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(header.len() + text.len() + lines.len() + 64);
+    out.push_str(&header);
+    out.push_str(&format!(
+        "--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    ));
+    for line in lines {
+        if out.len() + line.len() + 2 > max_bytes {
+            truncated = true;
+            break;
+        }
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !truncated && !has_trailing_nl {
+        out.push_str("\\ No newline at end of file\n");
+    }
+    (out, truncated)
 }
 
 pub(crate) fn append_diff_section(result: &mut String, section: &str, max_bytes: usize) -> bool {
@@ -1052,7 +1136,7 @@ pub(crate) fn read_file_for_editing_with_limits(
                 p1 = EDITOR_IMAGE_MAX_BYTES / (1024 * 1024)
             )));
         }
-        return match image::load_from_memory(&bytes) {
+        return match decode_image_bounded(&bytes) {
             Ok(img) => Ok(FileOpenOutcome::Image {
                 bytes,
                 width: img.width(),
@@ -1373,9 +1457,44 @@ pub(crate) fn write_project_file_atomically(
 }
 
 pub(crate) fn git_branch(path: &Path) -> Result<String> {
+    if let Some(branch) = read_git_branch_direct(path) {
+        return Ok(branch);
+    }
     git_output(path, &["rev-parse", "--abbrev-ref", "HEAD"]).map(|branch| branch.trim().to_owned())
 }
+
+fn read_git_branch_direct(path: &Path) -> Option<String> {
+    let dot_git = path.join(".git");
+    let head_path = if dot_git.is_dir() {
+        dot_git.join("HEAD")
+    } else if dot_git.is_file() {
+        let ptr = fs::read_to_string(&dot_git).ok()?;
+        let gitdir = ptr.trim().strip_prefix("gitdir:")?.trim();
+        let dir = Path::new(gitdir);
+        let resolved = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            path.join(dir)
+        };
+        resolved.join("HEAD")
+    } else {
+        return None;
+    };
+    let head = fs::read_to_string(head_path).ok()?;
+    let trimmed = head.trim();
+    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+        if !branch.is_empty() {
+            return Some(branch.to_owned());
+        }
+    } else if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(String::from("HEAD"));
+    }
+    None
+}
 pub(crate) fn is_valid_branch_name(branch: &str) -> bool {
+    if branch.is_empty() || branch.starts_with('-') {
+        return false;
+    }
     // A question about a string, not a repository, so it is asked from a
     // directory that is never one.
     let mut command = git_command(Path::new("/"));
@@ -1651,7 +1770,7 @@ pub(crate) fn create_worktree_from_mainline(
     project: &Path,
     name: &str,
 ) -> std::result::Result<CreatedWorktree, String> {
-    if !is_valid_branch_name(name) {
+    if !is_safe_ref_name(name) || !is_valid_branch_name(name) {
         return Err(tr("有効な Git ブランチ名ではありません。").into());
     }
     let Some(base) = detect_worktree_base(project) else {
@@ -2208,13 +2327,19 @@ pub(crate) fn git_upstream_state(path: &Path) -> Result<UpstreamState> {
         return Ok(unpushed);
     };
     let upstream = upstream.trim().to_owned();
-    if upstream.is_empty() {
+    if upstream.is_empty() || upstream.starts_with('-') {
         return Ok(unpushed);
     }
     let range = format!("{upstream}...HEAD");
     let counts = command_output_in_dir(
         "git",
-        ["rev-list", "--left-right", "--count", range.as_str()],
+        [
+            "rev-list",
+            "--left-right",
+            "--count",
+            "--end-of-options",
+            range.as_str(),
+        ],
         path,
     )?;
     let mut parts = counts.split_whitespace();
@@ -2455,10 +2580,14 @@ pub(crate) fn git_push(path: &Path, state: &UpstreamState, branch: &str) -> Resu
             "リモートが進んでいます。先に pull してください。"
         )));
     }
+    if state.upstream.is_none() && !is_safe_ref_name(branch) {
+        return Err(anyhow!(tr("有効な Git ブランチ名ではありません。")));
+    }
     let mut command = git_command(path);
     command.args(["-C"]).arg(path).arg("push");
     if state.upstream.is_none() {
-        command.args(["--set-upstream", "origin", branch]);
+        let refspec = format!("refs/heads/{branch}");
+        command.args(["--set-upstream", "--", "origin", &refspec]);
     }
     let output = run_command_with_timeout(&mut command, Duration::from_secs(120))?;
     if output.status.success() {
@@ -2554,6 +2683,9 @@ pub(crate) fn clean_generated_commit_message(raw: &str) -> String {
 
 /// Strip ANSI escape codes so errors and outputs are clean for model prompts.
 pub(crate) fn strip_ansi_codes(input: &str) -> String {
+    if !input.as_bytes().contains(&0x1b) {
+        return input.to_owned();
+    }
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -3038,16 +3170,17 @@ pub(crate) fn git_create_checkpoint(
         .take(200)
         .collect();
 
-    let temp_index_path =
-        std::env::temp_dir().join(format!("operon_checkpoint_idx_{}", Uuid::new_v4()));
+    let temp_dir = std::env::temp_dir().join(format!("operon_checkpoint_{}", Uuid::new_v4()));
+    create_private_directory(&temp_dir)?;
+    let temp_index_path = temp_dir.join("index");
 
     struct TempIndexGuard<'a>(&'a Path);
     impl<'a> Drop for TempIndexGuard<'a> {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(self.0);
+            let _ = std::fs::remove_dir_all(self.0);
         }
     }
-    let _guard = TempIndexGuard(&temp_index_path);
+    let _guard = TempIndexGuard(&temp_dir);
 
     let mut add_cmd = git_command(worktree);
     add_cmd.env("GIT_INDEX_FILE", &temp_index_path);
@@ -3285,12 +3418,38 @@ pub(crate) fn list_prompt_templates(project_path: Option<&Path>) -> Vec<PromptTe
 
     if let Some(project) = project_path {
         let custom_dir = project.join(PROMPT_TEMPLATES_RELATIVE_DIR);
-        if let Ok(entries) = std::fs::read_dir(custom_dir) {
+        if let Ok(entries) = std::fs::read_dir(&custom_dir) {
+            const MAX_PROMPT_TEMPLATE_BYTES: u64 = 64 * 1024;
             let mut custom = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().is_some_and(|ext| ext == "md") {
-                    if let Ok(content) = std::fs::read_to_string(&path) {
+                    let Some(file_name) = path.file_name() else {
+                        continue;
+                    };
+                    let rel = Path::new(PROMPT_TEMPLATES_RELATIVE_DIR).join(file_name);
+                    let Ok(resolved) = resolve_project_file(project, &rel) else {
+                        continue;
+                    };
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.custom_flags(libc::O_NONBLOCK);
+                    }
+                    let Ok(file) = opts.open(&resolved) else {
+                        continue;
+                    };
+                    if !file.metadata().is_ok_and(|m| m.is_file()) {
+                        continue;
+                    }
+                    let mut content = String::new();
+                    if file
+                        .take(MAX_PROMPT_TEMPLATE_BYTES)
+                        .read_to_string(&mut content)
+                        .is_ok()
+                    {
                         let file_stem = path
                             .file_stem()
                             .and_then(|s| s.to_str())

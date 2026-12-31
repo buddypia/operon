@@ -67,6 +67,7 @@ struct RootView: View {
             }
         }
         .onAppear {
+            RemoteFileTempStorage.purgeAll()
             if !manager.biometricLockEnabled {
                 isUnlocked = true
                 manager.startupIfNeeded()
@@ -75,9 +76,12 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background && manager.biometricLockEnabled {
-                isUnlocked = false
-                manager.pauseForLock()
+            if newPhase == .background {
+                RemoteFileTempStorage.purgeAll()
+                if manager.biometricLockEnabled {
+                    isUnlocked = false
+                    manager.pauseForLock()
+                }
             } else if newPhase == .active {
                 if !manager.biometricLockEnabled || isUnlocked {
                     manager.startupIfNeeded()

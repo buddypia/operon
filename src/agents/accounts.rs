@@ -336,11 +336,11 @@ pub(crate) fn managed_account_dir(data_file: &Path, agent: &str, id: Uuid) -> Pa
 /// Creates a managed Plan profile directory on disk (including XDG subdirs for OpenCode).
 pub(crate) fn prepare_managed_plan_dir(data_file: &Path, agent: &str, id: Uuid) -> Result<PathBuf> {
     let dir = managed_account_dir(data_file, agent, id);
-    fs::create_dir_all(&dir)?;
+    create_private_directory(&dir)?;
     if agent == "opencode" {
-        fs::create_dir_all(dir.join("config"))?;
-        fs::create_dir_all(dir.join("data"))?;
-        fs::create_dir_all(dir.join("state"))?;
+        create_private_directory(&dir.join("config"))?;
+        create_private_directory(&dir.join("data"))?;
+        create_private_directory(&dir.join("state"))?;
     }
     Ok(dir)
 }
@@ -501,33 +501,95 @@ fn account_directory_variables(account: &AgentAccount) -> Vec<(&'static str, Str
     }
 }
 
+/// Resolve the `KEY=VALUE` pairs a launch under this account adds, failing
+/// closed with a user-facing reason when an API account's key cannot be loaded.
+pub(crate) fn resolve_account_variables_with(
+    accounts: &AgentAccounts,
+    account: Option<Uuid>,
+    key_loader: &dyn Fn(Uuid, &str) -> Result<String>,
+    env_loader: &dyn Fn(&str) -> Option<String>,
+) -> std::result::Result<Vec<(&'static str, String)>, String> {
+    let Some(account_id) = account else {
+        return Ok(Vec::new());
+    };
+    let Some(account) = accounts.get(account_id) else {
+        return Err(tr("選んだアカウントが見つかりません。").into());
+    };
+    let mut vars = account_directory_variables(account);
+    if account.is_api() {
+        let Some(target_env) = account.effective_api_key_env() else {
+            return Err(tf!(
+                "アカウント「{name}」の API キー環境変数が不正です。",
+                name = account.name.clone()
+            ));
+        };
+        let secret_value = if account.use_keychain {
+            match key_loader(account.id, &account.agent) {
+                Ok(v) if !v.trim().is_empty() => v,
+                Ok(_) => {
+                    return Err(tf!(
+                        "アカウント「{name}」の API キーが Keychain に空で保存されています。",
+                        name = account.name.clone()
+                    ));
+                }
+                Err(_) => {
+                    return Err(tf!(
+                        "アカウント「{name}」の API キーを Keychain から読み込めませんでした。",
+                        name = account.name.clone()
+                    ));
+                }
+            }
+        } else {
+            let env_name = if !account.source_env.trim().is_empty() {
+                account.source_env.trim()
+            } else {
+                target_env
+            };
+            match env_loader(env_name).filter(|v| !v.is_empty()) {
+                Some(v) => v,
+                None => {
+                    return Err(tf!(
+                        "アカウント「{name}」の環境変数 {env} が設定されていません。",
+                        name = account.name.clone(),
+                        env = env_name
+                    ));
+                }
+            }
+        };
+        if secret_value.contains('\n') || secret_value.contains('\r') || secret_value.contains('\0')
+        {
+            return Err(tf!(
+                "アカウント「{name}」の API キーに制御文字を含められません。",
+                name = account.name.clone()
+            ));
+        }
+        vars.push((target_env, secret_value));
+    }
+    Ok(vars)
+}
+
+pub(crate) fn resolve_account_variables(
+    accounts: &AgentAccounts,
+    account: Option<Uuid>,
+) -> std::result::Result<Vec<(&'static str, String)>, String> {
+    resolve_account_variables_with(accounts, account, &load_account_api_key, &|name| {
+        std::env::var(name).ok()
+    })
+}
+
 /// The `KEY=VALUE` pairs a launch under this account adds to the ones the hook
 /// environment already carries. Empty for the machine's own login.
+#[cfg(test)]
 pub(crate) fn account_variables(
     accounts: &AgentAccounts,
     account: Option<Uuid>,
 ) -> Vec<(&'static str, String)> {
-    let Some(account) = account.and_then(|id| accounts.get(id)) else {
-        return Vec::new();
-    };
-    let mut vars = account_directory_variables(account);
-    if account.is_api() {
-        if let Some(target_env) = account.effective_api_key_env() {
-            let secret_value = if account.use_keychain {
-                load_account_api_key(account.id, &account.agent).ok()
-            } else if !account.source_env.trim().is_empty() {
-                std::env::var(account.source_env.trim())
-                    .ok()
-                    .filter(|v| !v.is_empty())
-            } else {
-                std::env::var(target_env).ok().filter(|v| !v.is_empty())
-            };
-            if let Some(value) = secret_value {
-                vars.push((target_env, value));
-            }
-        }
-    }
-    vars
+    resolve_account_variables(accounts, account).unwrap_or_else(|_| {
+        account
+            .and_then(|id| accounts.get(id))
+            .map(account_directory_variables)
+            .unwrap_or_default()
+    })
 }
 
 /// Environment variables that must be explicitly unset (`tmux set-environment -u`)

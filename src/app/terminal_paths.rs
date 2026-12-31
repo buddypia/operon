@@ -940,8 +940,8 @@ impl OperonApp {
                 }
             }
             if let Some(current) = self.selected_session {
-                if let Some(cached) = self.terminal_path_caches.get(&current) {
-                    self.resolved_paths = cached.clone();
+                if let Some(cached) = self.terminal_path_caches.remove(&current) {
+                    self.resolved_paths = cached;
                 }
             }
             self.negative_path_probed_at.clear();
@@ -1034,11 +1034,24 @@ impl OperonApp {
                         .insert(candidate.clone(), probed_at);
                 }
             }
-            self.terminal_path_caches
-                .entry(session_id)
-                .or_default()
-                .insert(candidate.clone(), resolved.clone());
+            let session_cache = self.terminal_path_caches.entry(session_id).or_default();
+            const MAX_RESOLVED_PATHS_PER_SESSION: usize = 2_048;
+            if session_cache.len() >= MAX_RESOLVED_PATHS_PER_SESSION
+                && !session_cache.contains_key(&candidate)
+            {
+                if let Some(evict) = session_cache.keys().next().cloned() {
+                    session_cache.remove(&evict);
+                }
+            }
+            session_cache.insert(candidate.clone(), resolved.clone());
             if self.selected_session == Some(session_id) {
+                if self.resolved_paths.len() >= MAX_RESOLVED_PATHS_PER_SESSION
+                    && !self.resolved_paths.contains_key(&candidate)
+                {
+                    if let Some(evict) = self.resolved_paths.keys().next().cloned() {
+                        self.resolved_paths.remove(&evict);
+                    }
+                }
                 self.resolved_paths.insert(candidate, resolved);
                 self.resolved_paths_generation += 1;
             }
@@ -1136,8 +1149,8 @@ impl OperonApp {
                 }
             }
             if let Some(current) = self.selected_session {
-                if let Some(cached) = self.terminal_path_caches.get(&current) {
-                    self.resolved_paths = cached.clone();
+                if let Some(cached) = self.terminal_path_caches.remove(&current) {
+                    self.resolved_paths = cached;
                 }
             }
             self.negative_path_probed_at.clear();

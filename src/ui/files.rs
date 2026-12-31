@@ -367,7 +367,7 @@ impl FileTreeRowCache {
 
 /// Draw the project tree using `cache` on steady frames when provided, or
 /// falling back to direct zero-clone traversal when uncached.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn file_tree_rows(
     ui: &mut egui::Ui,
     nodes: &[FileTreeNode],
@@ -451,9 +451,40 @@ pub(crate) fn file_tree_rows_cached_with_fp(
     actions: &mut Vec<FileTreeAction>,
     cache: Option<&mut FileTreeRowCache>,
 ) {
+    file_tree_rows_cached_rooted(
+        ui, nodes, tree_fp, project, expanded, badges, active, force_open, true, palette, actions,
+        cache,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn file_tree_rows_cached_rooted(
+    ui: &mut egui::Ui,
+    nodes: &[FileTreeNode],
+    tree_fp: Option<u64>,
+    project: Uuid,
+    expanded: &HashSet<(Uuid, PathBuf)>,
+    badges: &HashMap<String, String>,
+    active: Option<&DocumentId>,
+    force_open: bool,
+    project_rooted: bool,
+    palette: &Palette,
+    actions: &mut Vec<FileTreeAction>,
+    cache: Option<&mut FileTreeRowCache>,
+) {
     let Some(cache) = cache else {
-        file_tree_rows(
-            ui, nodes, project, expanded, badges, active, force_open, 0, palette, actions,
+        file_tree_rows_for_root(
+            ui,
+            nodes,
+            project,
+            expanded,
+            badges,
+            active,
+            force_open,
+            0,
+            project_rooted,
+            palette,
+            actions,
         );
         return;
     };
@@ -502,7 +533,7 @@ pub(crate) fn file_tree_rows_cached_with_fp(
                 entry.badge.as_deref(),
                 project,
                 active,
-                true,
+                project_rooted,
                 palette,
                 actions,
             );
@@ -691,7 +722,6 @@ fn paint_file_tree_entry(
             ui.spacing().item_spacing.x + text_width(ui, mark, 11.5)
         });
         let room = (ui.available_width() - badge_room).max(0.0);
-        let whole = 2.0 * ui.spacing().button_padding.x + text_width(ui, name, 12.5) <= room;
         let text = RichText::new(name).size(12.5).color(if selected {
             palette.text_strong
         } else {
@@ -703,7 +733,9 @@ fn paint_file_tree_entry(
                 ui.add(egui::Button::selectable(selected, text).truncate())
             })
             .inner;
-        if !whole {
+        if response.hovered()
+            && 2.0 * ui.spacing().button_padding.x + text_width(ui, name, 12.5) > room
+        {
             response = response.on_hover_text(name);
         }
         if response.clicked() || icon_clicked {

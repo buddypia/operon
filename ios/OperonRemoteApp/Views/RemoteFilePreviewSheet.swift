@@ -39,7 +39,7 @@ enum RemoteFileTempStorage {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let fileName = (sanitized.isEmpty || sanitized == "." || sanitized == "..") ? "file" : sanitized
         let fileURL = dir.appendingPathComponent(fileName, isDirectory: false)
-        try data.write(to: fileURL, options: .atomic)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
         return fileURL
     }
 
@@ -557,9 +557,12 @@ private struct SandboxedHTMLWebView: UIViewRepresentable {
         ) { [weak webView] list, _ in
             DispatchQueue.main.async {
                 guard let webView else { return }
-                if let list {
-                    webView.configuration.userContentController.add(list)
+                guard let list else {
+                    context.coordinator.ruleListReady = false
+                    webView.stopLoading()
+                    return
                 }
+                webView.configuration.userContentController.add(list)
                 context.coordinator.ruleListReady = true
                 let nextHTML = context.coordinator.pendingHTML ?? html
                 context.coordinator.lastLoadedHTML = nextHTML

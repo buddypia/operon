@@ -116,10 +116,13 @@ struct PdfCacheInner {
     pages: HashMap<PdfPageKey, Arc<crate::sys::PdfPagePixels>>,
     errors: HashMap<PdfPageKey, String>,
     in_flight: HashSet<PdfPageKey>,
+    page_texts: HashMap<usize, String>,
+    page_text_in_flight: HashSet<usize>,
     last_search_query: String,
     search_hits: Vec<PdfSearchHit>,
     search_in_flight: bool,
     search_error: Option<String>,
+    search_revision: u64,
 }
 
 impl PdfCacheInner {
@@ -235,6 +238,47 @@ impl PdfRenderCache {
         crate::sys::pdf_extract_page_text(&self.path, page_index)
     }
 
+    pub(crate) fn get_page_text(&self, page_index: usize) -> Option<String> {
+        self.inner.lock().ok()?.page_texts.get(&page_index).cloned()
+    }
+
+    pub(crate) fn request_page_text(&self, page_index: usize, ctx: Option<&egui::Context>) {
+        let should_fetch = if let Ok(mut guard) = self.inner.lock() {
+            if guard.page_texts.contains_key(&page_index) {
+                false
+            } else {
+                guard.page_text_in_flight.insert(page_index)
+            }
+        } else {
+            false
+        };
+        if !should_fetch {
+            return;
+        }
+        let path = self.path.clone();
+        let inner = Arc::clone(&self.inner);
+        let loaded_flag = Arc::clone(&self.loaded_flag);
+        let repaint = ctx.cloned();
+        enqueue_pdf_job(move || {
+            let text = crate::sys::pdf_extract_page_text(&path, page_index).unwrap_or_default();
+            if let Ok(mut guard) = inner.lock() {
+                guard.page_text_in_flight.remove(&page_index);
+                if guard.page_texts.len() >= 32 {
+                    guard.page_texts.clear();
+                }
+                guard.page_texts.insert(page_index, text);
+                loaded_flag.store(true, Ordering::Release);
+            }
+            if let Some(c) = repaint {
+                c.request_repaint();
+            }
+        });
+    }
+
+    pub(crate) fn search_revision(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.search_revision)
+    }
+
     pub(crate) fn search_text(&self, query: &str) -> Result<Vec<PdfSearchHit>> {
         Self::search_text_sync(&self.path, query)
     }
@@ -247,6 +291,7 @@ impl PdfRenderCache {
                 guard.search_hits.clear();
                 guard.search_error = None;
                 guard.search_in_flight = false;
+                guard.search_revision = guard.search_revision.wrapping_add(1);
             }
             return;
         }
@@ -257,6 +302,7 @@ impl PdfRenderCache {
                 guard.last_search_query = trimmed.clone();
                 guard.search_in_flight = true;
                 guard.search_error = None;
+                guard.search_revision = guard.search_revision.wrapping_add(1);
                 true
             }
         } else {
@@ -282,6 +328,7 @@ impl PdfRenderCache {
                             guard.search_error = Some(err.to_string());
                         }
                     }
+                    guard.search_revision = guard.search_revision.wrapping_add(1);
                     loaded_flag.store(true, Ordering::Release);
                 }
             }

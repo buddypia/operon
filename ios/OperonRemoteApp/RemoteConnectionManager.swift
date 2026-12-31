@@ -179,6 +179,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func startupIfNeeded() {
+        RemoteFileTempStorage.purgeAll()
         // Appearing and becoming active both land here; one connect is enough.
         if let pairedHost, wsTask == nil, phase != .checkingAuth {
             connectPairedHost(host: pairedHost)

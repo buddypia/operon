@@ -114,7 +114,7 @@ fn file_open_pool() -> Option<&'static FileOpenPool> {
                         .map_err(|error| format!("{error:#}"));
                     let decoded_image = match &outcome {
                         Ok(FileOpenOutcome::Image { bytes, .. }) => {
-                            image::load_from_memory(bytes).ok().map(|img| {
+                            decode_image_bounded(bytes).ok().map(|img| {
                                 let rgba = img.into_rgba8();
                                 Arc::new(ImagePixels {
                                     width: rgba.width(),
@@ -694,12 +694,7 @@ impl OperonApp {
     ) -> Arc<RenderedMarkdown> {
         let text = &self.open_documents[index].buffer;
         if text.len() <= ASYNC_MARKDOWN_THRESHOLD_BYTES {
-            let rendered = self.markdown_preview_cache.document_for(text, palette);
-            let _ = rendered;
-            // For small docs (`<= 16 KiB`), convert/clone into Arc or use direct path.
-            // Callers needing `markdown_preview_cache` directly can draw right from it when small;
-            // here we only allocate an Arc when async (>16 KiB) OR keep a helper below.
-            return Arc::new(render_markdown(text, palette));
+            return self.markdown_preview_cache.document_arc_for(text, palette);
         }
 
         let hash = hash_text_content(text);

@@ -622,6 +622,18 @@ fn find_inline_math_end(body: &str) -> Option<usize> {
     None
 }
 
+pub(crate) fn is_safe_markdown_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 fn find_closing_paren(text: &str) -> Option<usize> {
     let mut depth = 0usize;
     for (idx, ch) in text.char_indices() {
@@ -712,6 +724,21 @@ pub(crate) fn parse_markdown_spans(text: &str) -> Vec<MarkdownSpan> {
     let bytes = text.as_bytes();
     let mut index = 0;
 
+    // Bitmask of inline opener families already known to have no closing
+    // delimiter anywhere in the remaining suffix, turning pathological
+    // unclosed input like `"*".repeat(50_000)` from O(N^2) into O(N).
+    const NO_STRONG: u16 = 1 << 0;
+    const NO_STRIKE: u16 = 1 << 1;
+    const NO_CODE: u16 = 1 << 2;
+    const NO_DDOLAR: u16 = 1 << 3;
+    const NO_DOLAR: u16 = 1 << 4;
+    const NO_STAR: u16 = 1 << 5;
+    const NO_UNDER: u16 = 1 << 6;
+    const NO_IMAGE: u16 = 1 << 7;
+    const NO_FOOTNOTE: u16 = 1 << 8;
+    const NO_LINK: u16 = 1 << 9;
+    let mut no_more_close = 0u16;
+
     fn flush(plain: &mut String, spans: &mut Vec<MarkdownSpan>) {
         if !plain.is_empty() {
             spans.push(MarkdownSpan::Text(std::mem::take(plain)));
@@ -734,118 +761,157 @@ pub(crate) fn parse_markdown_spans(text: &str) -> Vec<MarkdownSpan> {
                 }
             }
         }
-        if let Some(body) = rest.strip_prefix("**") {
-            if let Some(end) = find_closing_inline_marker(body, "**", false) {
-                flush(&mut plain, &mut spans);
-                spans.push(MarkdownSpan::Strong(body[..end].to_owned()));
-                index += 2 + end + 2;
-                continue;
-            }
-        }
-        if let Some(body) = rest.strip_prefix("~~") {
-            if let Some(end) = find_closing_inline_marker(body, "~~", false) {
-                flush(&mut plain, &mut spans);
-                spans.push(MarkdownSpan::Strike(body[..end].to_owned()));
-                index += 2 + end + 2;
-                continue;
-            }
-        }
-        if let Some(body) = rest.strip_prefix('`') {
-            if let Some(end) = body.find('`') {
-                flush(&mut plain, &mut spans);
-                spans.push(MarkdownSpan::Code(body[..end].to_owned()));
-                index += 1 + end + 1;
-                continue;
-            }
-        }
-        if let Some(body) = rest.strip_prefix("$$") {
-            if let Some(end) = find_double_dollar_end(body) {
-                let inner = body[..end].trim();
-                if !inner.is_empty() {
+        if no_more_close & NO_STRONG == 0 {
+            if let Some(body) = rest.strip_prefix("**") {
+                if let Some(end) = find_closing_inline_marker(body, "**", false) {
                     flush(&mut plain, &mut spans);
-                    spans.push(MarkdownSpan::MathInline(inner.to_owned()));
+                    spans.push(MarkdownSpan::Strong(body[..end].to_owned()));
                     index += 2 + end + 2;
                     continue;
                 }
+                no_more_close |= NO_STRONG;
             }
+        }
+        if no_more_close & NO_STRIKE == 0 {
+            if let Some(body) = rest.strip_prefix("~~") {
+                if let Some(end) = find_closing_inline_marker(body, "~~", false) {
+                    flush(&mut plain, &mut spans);
+                    spans.push(MarkdownSpan::Strike(body[..end].to_owned()));
+                    index += 2 + end + 2;
+                    continue;
+                }
+                no_more_close |= NO_STRIKE;
+            }
+        }
+        if no_more_close & NO_CODE == 0 {
+            if let Some(body) = rest.strip_prefix('`') {
+                if let Some(end) = body.find('`') {
+                    flush(&mut plain, &mut spans);
+                    spans.push(MarkdownSpan::Code(body[..end].to_owned()));
+                    index += 1 + end + 1;
+                    continue;
+                }
+                no_more_close |= NO_CODE;
+            }
+        }
+        if no_more_close & NO_DDOLAR == 0 {
+            if let Some(body) = rest.strip_prefix("$$") {
+                if let Some(end) = find_double_dollar_end(body) {
+                    let inner = body[..end].trim();
+                    if !inner.is_empty() {
+                        flush(&mut plain, &mut spans);
+                        spans.push(MarkdownSpan::MathInline(inner.to_owned()));
+                        index += 2 + end + 2;
+                        continue;
+                    }
+                } else {
+                    no_more_close |= NO_DDOLAR;
+                }
+                plain.push_str("$$");
+                index += 2;
+                continue;
+            }
+        } else if rest.starts_with("$$") {
             plain.push_str("$$");
             index += 2;
             continue;
         }
-        if let Some(body) = rest.strip_prefix('$') {
-            let next_ws = body.chars().next().is_none_or(char::is_whitespace);
-            let prev_digit = prev.is_some_and(|ch| ch.is_ascii_digit());
-            if !next_ws && !prev_digit {
-                if let Some(end) = find_inline_math_end(body) {
-                    flush(&mut plain, &mut spans);
-                    spans.push(MarkdownSpan::MathInline(body[..end].to_owned()));
-                    index += 1 + end + 1;
-                    continue;
+        if no_more_close & NO_DOLAR == 0 {
+            if let Some(body) = rest.strip_prefix('$') {
+                let next_ws = body.chars().next().is_none_or(char::is_whitespace);
+                let prev_digit = prev.is_some_and(|ch| ch.is_ascii_digit());
+                if !next_ws && !prev_digit {
+                    if let Some(end) = find_inline_math_end(body) {
+                        flush(&mut plain, &mut spans);
+                        spans.push(MarkdownSpan::MathInline(body[..end].to_owned()));
+                        index += 1 + end + 1;
+                        continue;
+                    }
+                    // Only cache when there is truly no later `$` at all.
+                    if !body.contains('$') {
+                        no_more_close |= NO_DOLAR;
+                    }
                 }
             }
         }
         if let Some(body) = rest.strip_prefix('*').or_else(|| rest.strip_prefix('_')) {
             let marker = &rest[..1];
+            let bit = if marker == "*" { NO_STAR } else { NO_UNDER };
             let allow_underscore =
                 marker != "_" || !prev.is_some_and(|ch| ch.is_ascii_alphanumeric());
-            if allow_underscore {
+            if allow_underscore && no_more_close & bit == 0 {
                 if let Some(end) = find_closing_inline_marker(body, marker, marker == "_") {
                     flush(&mut plain, &mut spans);
                     spans.push(MarkdownSpan::Emphasis(body[..end].to_owned()));
                     index += 1 + end + 1;
                     continue;
                 }
-            }
-        }
-        if let Some(body) = rest.strip_prefix("![") {
-            if let Some(close) = body.find("](") {
-                if let Some(end) = find_closing_paren(&body[close + 2..]) {
-                    flush(&mut plain, &mut spans);
-                    let raw_target = body[close + 2..close + 2 + end].trim();
-                    let url = raw_target
-                        .split_once(" \"")
-                        .or_else(|| raw_target.split_once(" '"))
-                        .map_or(raw_target, |(u, _)| u.trim());
-                    spans.push(MarkdownSpan::Image {
-                        alt: body[..close].to_owned(),
-                        url: url.to_owned(),
-                    });
-                    index += 2 + close + 2 + end + 1;
-                    continue;
+                if marker == "*" || !body.contains('_') {
+                    no_more_close |= bit;
                 }
             }
         }
-        if let Some(body) = rest.strip_prefix("[^") {
-            if let Some(close) = body.find(']') {
-                let label = &body[..close];
-                let after = &body[close + 1..];
-                if !label.is_empty()
-                    && label.len() <= 64
-                    && !label.chars().any(char::is_whitespace)
-                    && !after.starts_with('(')
-                {
-                    flush(&mut plain, &mut spans);
-                    spans.push(MarkdownSpan::FootnoteRef(label.to_owned()));
-                    index += 2 + close + 1;
-                    continue;
+        if no_more_close & NO_IMAGE == 0 {
+            if let Some(body) = rest.strip_prefix("![") {
+                if let Some(close) = body.find("](") {
+                    if let Some(end) = find_closing_paren(&body[close + 2..]) {
+                        flush(&mut plain, &mut spans);
+                        let raw_target = body[close + 2..close + 2 + end].trim();
+                        let url = raw_target
+                            .split_once(" \"")
+                            .or_else(|| raw_target.split_once(" '"))
+                            .map_or(raw_target, |(u, _)| u.trim());
+                        spans.push(MarkdownSpan::Image {
+                            alt: body[..close].to_owned(),
+                            url: url.to_owned(),
+                        });
+                        index += 2 + close + 2 + end + 1;
+                        continue;
+                    }
+                } else {
+                    no_more_close |= NO_IMAGE;
                 }
             }
         }
-        if let Some(body) = rest.strip_prefix('[') {
-            if let Some(close) = body.find("](") {
-                if let Some(end) = find_closing_paren(&body[close + 2..]) {
-                    flush(&mut plain, &mut spans);
-                    let raw_target = body[close + 2..close + 2 + end].trim();
-                    let url = raw_target
-                        .split_once(" \"")
-                        .or_else(|| raw_target.split_once(" '"))
-                        .map_or(raw_target, |(u, _)| u.trim());
-                    spans.push(MarkdownSpan::Link {
-                        text: body[..close].to_owned(),
-                        url: url.to_owned(),
-                    });
-                    index += 1 + close + 2 + end + 1;
-                    continue;
+        if no_more_close & NO_FOOTNOTE == 0 {
+            if let Some(body) = rest.strip_prefix("[^") {
+                if let Some(close) = body.find(']') {
+                    let label = &body[..close];
+                    let after = &body[close + 1..];
+                    if !label.is_empty()
+                        && label.len() <= 64
+                        && !label.chars().any(char::is_whitespace)
+                        && !after.starts_with('(')
+                    {
+                        flush(&mut plain, &mut spans);
+                        spans.push(MarkdownSpan::FootnoteRef(label.to_owned()));
+                        index += 2 + close + 1;
+                        continue;
+                    }
+                } else {
+                    no_more_close |= NO_FOOTNOTE;
+                }
+            }
+        }
+        if no_more_close & NO_LINK == 0 {
+            if let Some(body) = rest.strip_prefix('[') {
+                if let Some(close) = body.find("](") {
+                    if let Some(end) = find_closing_paren(&body[close + 2..]) {
+                        flush(&mut plain, &mut spans);
+                        let raw_target = body[close + 2..close + 2 + end].trim();
+                        let url = raw_target
+                            .split_once(" \"")
+                            .or_else(|| raw_target.split_once(" '"))
+                            .map_or(raw_target, |(u, _)| u.trim());
+                        spans.push(MarkdownSpan::Link {
+                            text: body[..close].to_owned(),
+                            url: url.to_owned(),
+                        });
+                        index += 1 + close + 2 + end + 1;
+                        continue;
+                    }
+                } else {
+                    no_more_close |= NO_LINK;
                 }
             }
         }

@@ -54,7 +54,7 @@ impl ZoomMode {
 pub(crate) struct PagedTextViewerUiState {
     pub(crate) line_jump_input: String,
     pub(crate) pending_jump_row: Option<usize>,
-    cached_theme: Option<(EditorLanguage, SyntaxColours)>,
+    cached_theme: Option<(EditorLanguage, SyntaxColours, u32)>,
     row_order: VecDeque<usize>,
     row_galleys: HashMap<usize, Arc<egui::Galley>>,
 }
@@ -74,9 +74,10 @@ impl PagedTextViewerUiState {
         palette: &Palette,
     ) -> Arc<egui::Galley> {
         let colours = SyntaxColours::from(palette);
-        if self.cached_theme != Some((language, colours)) {
+        let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+        if self.cached_theme != Some((language, colours, ppp_bits)) {
             self.clear_galleys();
-            self.cached_theme = Some((language, colours));
+            self.cached_theme = Some((language, colours, ppp_bits));
         }
         if let Some(galley) = self.row_galleys.get(&row_idx) {
             return Arc::clone(galley);
@@ -156,6 +157,8 @@ pub(crate) struct ArchiveViewerUiState {
     pub(crate) selected_entry: Option<String>,
     pub(crate) preview: Option<ArchiveEntryPreview>,
     pub(crate) preview_loading: bool,
+    cached_filter: Option<(usize, String)>,
+    filtered_indices: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -176,6 +179,8 @@ pub(crate) struct PdfViewerUiState {
     pub(crate) cache: Arc<PdfRenderCache>,
     pub(crate) extracted_text: Option<(usize, String)>,
     pub(crate) show_page_text: bool,
+    cached_search_rev: Option<u64>,
+    cached_search: (Vec<PdfSearchHit>, bool, Option<String>),
 }
 
 impl PdfViewerUiState {
@@ -188,6 +193,8 @@ impl PdfViewerUiState {
             cache: Arc::new(PdfRenderCache::new(path)),
             extracted_text: None,
             show_page_text: false,
+            cached_search_rev: None,
+            cached_search: (Vec::new(), false, None),
         }
     }
 }
@@ -325,22 +332,44 @@ pub(crate) fn paint_checkerboard(painter: &egui::Painter, rect: egui::Rect, pale
     if cols.saturating_mul(rows) > 16_384 {
         return;
     }
+    let odd_cells = cols.saturating_mul(rows).div_ceil(2);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(odd_cells.saturating_mul(4));
+    mesh.indices.reserve(odd_cells.saturating_mul(6));
+    let color = palette.card;
     for r in 0..rows {
-        for c in 0..cols {
-            if (r + c) % 2 == 0 {
-                continue;
-            }
-            let min = egui::pos2(rect.left() + c as f32 * cell, rect.top() + r as f32 * cell);
-            let max = egui::pos2(
-                (min.x + cell).min(rect.right()),
-                (min.y + cell).min(rect.bottom()),
-            );
-            clipped.rect_filled(
-                egui::Rect::from_min_max(min, max),
-                egui::CornerRadius::ZERO,
-                palette.card,
-            );
+        let y0 = rect.top() + r as f32 * cell;
+        let y1 = (y0 + cell).min(rect.bottom());
+        for c in ((r & 1)..cols).step_by(2) {
+            let x0 = rect.left() + c as f32 * cell;
+            let x1 = (x0 + cell).min(rect.right());
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x0, y0),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x1, y0),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x1, y1),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(x0, y1),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            mesh.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
+    }
+    if !mesh.indices.is_empty() {
+        clipped.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -669,11 +698,15 @@ pub(crate) fn ui_hex_viewer(
         }
         area.show_rows(ui, cell.y, display_rows, |ui, visible| {
             ui.set_min_width(cell.x * 80.0);
+            if !visible.is_empty() {
+                let first_page = (visible.start as u64 * 16) / 4096;
+                let last_page = (visible.end.saturating_sub(1) as u64 * 16) / 4096;
+                for page_idx in first_page..=last_page.saturating_add(1) {
+                    source.request_page(page_idx);
+                }
+            }
             for row_idx in visible {
                 let row_u64 = row_idx as u64;
-                let page_idx = (row_u64 * 16) / 4096;
-                source.request_page(page_idx);
-                source.request_page(page_idx + 1);
                 let selected = state.selected_row == Some(row_u64);
                 if let Some((offset, bytes)) = source.cached_row(row_u64) {
                     let mut line = String::with_capacity(80);
@@ -1311,10 +1344,23 @@ pub(crate) fn ui_archive_viewer(
     let used = ui.cursor().top() - top;
     let remaining = (height - used - SPACE_XS).max(120.0);
     let query = state.filter_query.trim().to_ascii_lowercase();
-    let filtered: Vec<&ArchiveEntry> = archive
-        .entries
+    let cache_key = (archive.entries.len(), query);
+    if state.cached_filter.as_ref() != Some(&cache_key) {
+        let q = cache_key.1.as_str();
+        state.filtered_indices = archive
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                (q.is_empty() || e.path.to_ascii_lowercase().contains(q)).then_some(idx)
+            })
+            .collect();
+        state.cached_filter = Some(cache_key);
+    }
+    let filtered: Vec<&ArchiveEntry> = state
+        .filtered_indices
         .iter()
-        .filter(|e| query.is_empty() || e.path.to_ascii_lowercase().contains(&query))
+        .filter_map(|&idx| archive.entries.get(idx))
         .collect();
 
     if filtered.is_empty() {
@@ -1802,15 +1848,19 @@ pub(crate) fn ui_pdf_viewer(
         }
         if secondary_button(ui, tr("テキスト")).clicked() {
             state.show_page_text = !state.show_page_text;
-            if state.show_page_text
-                && state
-                    .extracted_text
-                    .as_ref()
-                    .is_none_or(|(p, _)| *p != state.current_page)
-            {
-                if let Ok(txt) = state.cache.extract_page_text(state.current_page) {
-                    state.extracted_text = Some((state.current_page, txt));
-                }
+        }
+        if state.show_page_text
+            && state
+                .extracted_text
+                .as_ref()
+                .is_none_or(|(p, _)| *p != state.current_page)
+        {
+            if let Some(txt) = state.cache.get_page_text(state.current_page) {
+                state.extracted_text = Some((state.current_page, txt));
+            } else {
+                state
+                    .cache
+                    .request_page_text(state.current_page, Some(ui.ctx()));
             }
         }
     });
@@ -1828,7 +1878,12 @@ pub(crate) fn ui_pdf_viewer(
                 .cache
                 .request_search(&state.search_query, Some(ui.ctx()));
         }
-        let (hits, in_flight, search_err) = state.cache.search_snapshot();
+        let rev = state.cache.search_revision();
+        if state.cached_search_rev != Some(rev) {
+            state.cached_search = state.cache.search_snapshot();
+            state.cached_search_rev = Some(rev);
+        }
+        let (ref hits, in_flight, ref search_err) = state.cached_search;
         if in_flight {
             ui.label(
                 RichText::new(tr("検索中…"))

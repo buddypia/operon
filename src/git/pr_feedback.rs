@@ -750,38 +750,68 @@ fn gh_command_output(
     }
 }
 
-fn fetch_inline_comments(project: &Path, pr_number: u64) -> Result<Vec<PrFeedbackItem>> {
-    if let Ok((repo_json, _)) = gh_command_output(
+fn parse_github_owner_repo(remote_url: &str) -> Option<(String, String)> {
+    let trimmed = remote_url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts
+        .next()?
+        .trim()
+        .strip_suffix(".git")
+        .unwrap_or_else(|| rest.split('/').nth(1).unwrap_or("").trim());
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((owner.to_owned(), repo.to_owned()))
+}
+
+fn resolve_repo_owner_name(project: &Path) -> Option<(String, String)> {
+    if let Ok(remote) = git_output(project, &["remote", "get-url", "origin"]) {
+        if let Some(parsed) = parse_github_owner_repo(&remote) {
+            return Some(parsed);
+        }
+    }
+    let (repo_json, _) = gh_command_output(
         project,
         &["repo", "view", "--json", "owner,name"],
         GH_QUERY_TIMEOUT,
         None,
-    ) {
-        if let Ok(repo) = serde_json::from_str::<RepoViewJson>(&repo_json) {
-            let owner_arg = format!("owner={}", repo.owner.login);
-            let name_arg = format!("name={}", repo.name);
-            let number_arg = format!("number={pr_number}");
-            let query_arg = format!("query={REVIEW_THREADS_GRAPHQL_QUERY}");
-            if let Ok((gql_json, _)) = gh_command_output(
-                project,
-                &[
-                    "api",
-                    "graphql",
-                    "--raw-field",
-                    &owner_arg,
-                    "--raw-field",
-                    &name_arg,
-                    "-F",
-                    &number_arg,
-                    "--raw-field",
-                    &query_arg,
-                ],
-                GH_QUERY_TIMEOUT,
-                None,
-            ) {
-                if let Ok(items) = parse_pr_review_threads_graphql(&gql_json) {
-                    return Ok(items);
-                }
+    )
+    .ok()?;
+    let repo = serde_json::from_str::<RepoViewJson>(&repo_json).ok()?;
+    Some((repo.owner.login, repo.name))
+}
+
+fn fetch_inline_comments(project: &Path, pr_number: u64) -> Result<Vec<PrFeedbackItem>> {
+    if let Some((owner, name)) = resolve_repo_owner_name(project) {
+        let owner_arg = format!("owner={owner}");
+        let name_arg = format!("name={name}");
+        let number_arg = format!("number={pr_number}");
+        let query_arg = format!("query={REVIEW_THREADS_GRAPHQL_QUERY}");
+        if let Ok((gql_json, _)) = gh_command_output(
+            project,
+            &[
+                "api",
+                "graphql",
+                "--raw-field",
+                &owner_arg,
+                "--raw-field",
+                &name_arg,
+                "-F",
+                &number_arg,
+                "--raw-field",
+                &query_arg,
+            ],
+            GH_QUERY_TIMEOUT,
+            None,
+        ) {
+            if let Ok(items) = parse_pr_review_threads_graphql(&gql_json) {
+                return Ok(items);
             }
         }
     }
@@ -821,54 +851,75 @@ pub(crate) fn fetch_pr_feedback(project: &Path, pr_number: u64) -> Result<PrFeed
         bundle.pr_number = pr_number;
     }
 
-    let mut log_cache: HashMap<(String, Option<String>), Result<String, ()>> = HashMap::new();
+    let mut unique_keys: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen_keys: HashSet<(String, Option<String>)> = HashSet::new();
     let mut had_log_warning = false;
-    for run_ref in run_refs {
+    for run_ref in &run_refs {
         let cache_key = (run_ref.run_id.clone(), run_ref.job_id.clone());
-        let cached = if let Some(existing) = log_cache.get(&cache_key) {
-            existing.clone()
-        } else if log_cache.len() >= PR_CI_LOG_FETCH_MAX_CHECKS {
+        if seen_keys.contains(&cache_key) {
+            continue;
+        }
+        if unique_keys.len() >= PR_CI_LOG_FETCH_MAX_CHECKS {
             had_log_warning = true;
             continue;
-        } else {
-            let result = match &run_ref.job_id {
-                Some(job_id) => gh_command_output(
-                    project,
-                    &[
-                        "run",
-                        "view",
-                        &run_ref.run_id,
-                        "--job",
-                        job_id,
-                        "--log-failed",
-                    ],
-                    GH_LOG_TIMEOUT,
-                    Some(PR_CI_LOG_TAIL_CAPTURE_BYTES),
-                ),
-                None => gh_command_output(
-                    project,
-                    &["run", "view", &run_ref.run_id, "--log-failed"],
-                    GH_LOG_TIMEOUT,
-                    Some(PR_CI_LOG_TAIL_CAPTURE_BYTES),
-                ),
-            };
-            let entry = match result {
-                Ok((text, capture_truncated)) => Ok(truncate_log_tail(
-                    &text,
-                    PR_CI_LOG_MAX_LINES,
-                    PR_CI_LOG_MAX_CHARS,
-                    capture_truncated,
-                )),
-                Err(_) => {
-                    had_log_warning = true;
-                    Err(())
-                }
-            };
-            log_cache.insert(cache_key, entry.clone());
-            entry
-        };
+        }
+        seen_keys.insert(cache_key.clone());
+        unique_keys.push(cache_key);
+    }
 
-        if let Ok(excerpt) = cached {
+    let (fetched_logs, inline_result) = std::thread::scope(|scope| {
+        let inline_handle = scope.spawn(|| fetch_inline_comments(project, pr_number));
+        let log_handles: Vec<_> = unique_keys
+            .iter()
+            .map(|(run_id, job_id)| {
+                scope.spawn(move || {
+                    let result = match job_id {
+                        Some(job_id) => gh_command_output(
+                            project,
+                            &["run", "view", run_id, "--job", job_id, "--log-failed"],
+                            GH_LOG_TIMEOUT,
+                            Some(PR_CI_LOG_TAIL_CAPTURE_BYTES),
+                        ),
+                        None => gh_command_output(
+                            project,
+                            &["run", "view", run_id, "--log-failed"],
+                            GH_LOG_TIMEOUT,
+                            Some(PR_CI_LOG_TAIL_CAPTURE_BYTES),
+                        ),
+                    };
+                    let entry = match result {
+                        Ok((text, capture_truncated)) => Ok(truncate_log_tail(
+                            &text,
+                            PR_CI_LOG_MAX_LINES,
+                            PR_CI_LOG_MAX_CHARS,
+                            capture_truncated,
+                        )),
+                        Err(_) => Err(()),
+                    };
+                    ((run_id.clone(), job_id.clone()), entry)
+                })
+            })
+            .collect();
+        let mut log_cache: HashMap<(String, Option<String>), Result<String, ()>> = HashMap::new();
+        for handle in log_handles {
+            if let Ok((key, entry)) = handle.join() {
+                log_cache.insert(key, entry);
+            }
+        }
+        let inline_res = inline_handle
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("inline comments worker panicked")));
+        (log_cache, inline_res)
+    });
+
+    for entry in fetched_logs.values() {
+        if entry.is_err() {
+            had_log_warning = true;
+        }
+    }
+    for run_ref in run_refs {
+        let cache_key = (run_ref.run_id, run_ref.job_id);
+        if let Some(Ok(excerpt)) = fetched_logs.get(&cache_key) {
             if !excerpt.is_empty() {
                 if let Some(item) = bundle.items.get_mut(run_ref.item_index) {
                     let combined = if item.body.is_empty() {
@@ -883,7 +934,7 @@ pub(crate) fn fetch_pr_feedback(project: &Path, pr_number: u64) -> Result<PrFeed
     }
 
     let mut had_comments_warning = false;
-    match fetch_inline_comments(project, pr_number) {
+    match inline_result {
         Ok(inline_comments) => {
             let mut seen: HashSet<String> =
                 bundle.items.iter().map(|item| item.id.clone()).collect();

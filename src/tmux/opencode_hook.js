@@ -6,7 +6,8 @@
 // what OpenCode itself draws from, rather than passing events on: a state that
 // was missed is put right by the next one, and it is said again every
 // REPEAT_MS, so an Operon that was started again knows it too.
-import { readFileSync } from "node:fs"
+import { lstatSync, readFileSync } from "node:fs"
+import { dirname } from "node:path"
 import { request } from "node:http"
 
 // A turn that a subagent's result wakes begins right after that subagent ends.
@@ -36,16 +37,37 @@ export function report({ data, ui }) {
   let queue = Promise.resolve()
 
   const socket = () => {
+    if (!endpoint.endsWith("/agent-hooks/endpoint.env")) return ""
+    const uid = typeof process.getuid === "function" ? process.getuid() : null
+    const dirStat = lstatSync(dirname(endpoint))
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return ""
+    if (uid !== null && dirStat.uid !== uid) return ""
+    if ((dirStat.mode & 0o077) !== 0) return ""
+    const fileStat = lstatSync(endpoint)
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return ""
+    if (uid !== null && fileStat.uid !== uid) return ""
+    if (fileStat.size > 4096) return ""
     const value = /^OPERON_HOOK_SOCKET=(.*)$/m.exec(readFileSync(endpoint, "utf8"))?.[1] ?? ""
     return value.replace(/^'|'$/g, "").replaceAll("'\\''", "'")
   }
 
   const post = (body) =>
     new Promise((done) => {
+      let sock = ""
+      try {
+        sock = socket()
+      } catch {
+        done()
+        return
+      }
+      if (!sock) {
+        done()
+        return
+      }
       const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body) }
       // Operon closes the connection behind its answer: each post has its own.
       const once = { method: "POST", agent: false, timeout: POST_MS }
-      const options = { socketPath: socket(), path: "/hook", headers, ...once }
+      const options = { socketPath: sock, path: "/hook", headers, ...once }
       const call = request(options, (answer) => answer.resume().on("close", done).on("error", done))
       call.on("error", done).on("close", done)
       call.on("timeout", () => call.destroy())

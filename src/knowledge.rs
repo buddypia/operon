@@ -269,6 +269,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     vector BLOB,
     PRIMARY KEY (provider, session_id)
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_state ON sessions(state);
+CREATE INDEX IF NOT EXISTS idx_sessions_vector ON sessions(provider, session_id) WHERE vector IS NOT NULL;
 CREATE TABLE IF NOT EXISTS judge_calls (day INTEGER PRIMARY KEY, count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS layout (
     entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
@@ -372,7 +374,13 @@ impl KnowledgeDatabase {
             .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
             .map_err(sql_error)?;
         connection
-            .execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
+            .execute_batch(
+                "PRAGMA synchronous=NORMAL;
+                 PRAGMA foreign_keys=ON;
+                 PRAGMA temp_store=MEMORY;
+                 PRAGMA cache_size=-16000;
+                 PRAGMA mmap_size=67108864;",
+            )
             .map_err(sql_error)?;
         connection
             .execute_batch(KNOWLEDGE_SCHEMA)
@@ -1214,14 +1222,49 @@ impl KnowledgeDatabase {
     /// least fresh unpinned ones while more than `KNOWLEDGE_MAX_ENTRIES`
     /// remain. Returns how many went.
     pub(crate) fn prune(&self, now: u64) -> Result<usize> {
-        let entries = self.entries()?;
-        // From the same read as the list below, so another connection's delete
-        // between two queries cannot make `total - removed` wrap.
-        let total = entries.len();
-        let mut unpinned: Vec<(i64, f64)> = entries
+        // From one query without bodies, vectors, or source joins so prune stays
+        // lightweight and another connection's delete cannot make `total - removed` wrap.
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT id, created_at, reinforced_at, referenced_at,
+                        reference_count, recurrences, pinned
+                 FROM entries",
+            )
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as u64,
+                    row.get::<_, i64>(2)?.max(0) as u64,
+                    row.get::<_, i64>(3)?.max(0) as u64,
+                    row.get::<_, i64>(4)?.max(0) as u32,
+                    row.get::<_, i64>(5)?.max(0) as u32,
+                    row.get::<_, bool>(6)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_error)?;
+        let total = rows.len();
+        let mut unpinned: Vec<(i64, f64)> = rows
             .into_iter()
-            .filter(|entry| !entry.pinned)
-            .map(|entry| (entry.id, entry.freshness(now)))
+            .filter(|(_, _, _, _, _, _, pinned)| !*pinned)
+            .map(
+                |(
+                    id,
+                    created_at,
+                    reinforced_at,
+                    referenced_at,
+                    reference_count,
+                    recurrences,
+                    _,
+                )| {
+                    let last_used = created_at.max(reinforced_at).max(referenced_at);
+                    (id, freshness(last_used, reference_count, recurrences, now))
+                },
+            )
             .collect();
         unpinned.sort_by(|left, right| left.1.total_cmp(&right.1));
         let mut removed = 0;
@@ -1515,6 +1558,7 @@ pub(crate) const DROP_EXEMPLARS: [&str; 10] = [
 ];
 
 /// The exemplars' vectors, embedded once per run.
+#[derive(Clone)]
 pub(crate) struct Exemplars {
     keep: Vec<Vec<f32>>,
     drop: Vec<Vec<f32>>,
@@ -2235,6 +2279,11 @@ fn process_conversation(
             rankable_texts.push(text);
         }
     }
+    if exemplars.is_none() && !rankable_exchanges.is_empty() {
+        if let Some(cached) = embedder.cached_exemplars() {
+            *exemplars = Some(cached);
+        }
+    }
     let exemplar_cost = if exemplars.is_none() && !rankable_exchanges.is_empty() {
         Exemplars::count()
     } else {
@@ -2244,7 +2293,9 @@ fn process_conversation(
         return Ok(Processed::OutOfBudget);
     }
     if exemplar_cost > 0 {
-        *exemplars = Some(Exemplars::embed(embedder)?);
+        let embedded = Exemplars::embed(embedder)?;
+        embedder.store_exemplars(&embedded);
+        *exemplars = Some(embedded);
     }
     let index = match (needs_index, index_text) {
         (true, Some(text)) => embedder

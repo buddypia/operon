@@ -203,11 +203,12 @@ impl OperonApp {
         let Some(meter) = self.meter.by_session.get(&session.id) else {
             return;
         };
-        let tooltip = session_meter_tooltip(meter);
         for (text, ink) in meter_facts(meter, palette) {
             meta_separator(ui, palette);
             ui.label(RichText::new(text).size(11.5).color(ink))
-                .on_hover_text(&tooltip);
+                .on_hover_ui(|ui| {
+                    ui.label(session_meter_tooltip(meter));
+                });
         }
     }
 

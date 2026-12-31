@@ -1072,8 +1072,22 @@ fn report_mouse(
                 .any(|rect| rect.contains(pos))
     };
     let (events, now, window_focused, any_down, primary_down) = ui.input(|input| {
+        let relevant = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerButton { .. }
+                    | egui::Event::PointerGone
+                    | egui::Event::MouseWheel { .. }
+                    | egui::Event::WindowFocused(_)
+            )
+        });
         (
-            input.events.clone(),
+            if relevant {
+                input.events.clone()
+            } else {
+                Vec::new()
+            },
             input.time,
             input.focused,
             input.pointer.any_down(),

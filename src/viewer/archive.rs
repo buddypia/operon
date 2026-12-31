@@ -2,7 +2,7 @@
 
 use crate::*;
 use anyhow::bail;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek};
 use std::os::unix::fs::FileExt;
 
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
@@ -459,14 +459,43 @@ fn read_bounded<R: Read>(reader: &mut R, len: u64, cap: usize) -> Result<Vec<u8>
 }
 
 fn inspect_tar_stream<R: Read>(reader: &mut R) -> Result<(Vec<ArchiveEntry>, bool)> {
+    inspect_tar_inner(reader, |r, bytes| skip_exact(r, bytes), None)
+}
+
+fn inspect_tar_file(file: &mut fs::File, file_len: u64) -> Result<(Vec<ArchiveEntry>, bool)> {
+    let mut reader = BufReader::new(file);
+    inspect_tar_inner(
+        &mut reader,
+        |r, bytes| {
+            let cur = r.stream_position()?;
+            if cur >= file_len {
+                return Ok(());
+            }
+            let target = cur.saturating_add(bytes).min(file_len);
+            let _ = r.seek(std::io::SeekFrom::Start(target))?;
+            Ok(())
+        },
+        Some(file_len),
+    )
+}
+
+fn inspect_tar_inner<R: Read>(
+    reader: &mut R,
+    mut skip_fn: impl FnMut(&mut R, u64) -> Result<()>,
+    file_len: Option<u64>,
+) -> Result<(Vec<ArchiveEntry>, bool)> {
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut header = [0u8; 512];
     let mut zero_blocks = 0usize;
     let mut next_long_name: Option<String> = None;
     let mut pax = PaxOverrides::default();
+    let mut logical_offset = 0u64;
 
     loop {
+        if file_len.is_some_and(|len| logical_offset >= len) {
+            break;
+        }
         let mut filled = 0usize;
         while filled < 512 {
             let n = reader.read(&mut header[filled..])?;
@@ -478,6 +507,7 @@ fn inspect_tar_stream<R: Read>(reader: &mut R) -> Result<(Vec<ArchiveEntry>, boo
         if filled < 512 {
             break;
         }
+        logical_offset = logical_offset.saturating_add(512);
         if header.iter().all(|&b| b == 0) {
             zero_blocks += 1;
             if zero_blocks >= 2 {
@@ -493,7 +523,8 @@ fn inspect_tar_stream<R: Read>(reader: &mut R) -> Result<(Vec<ArchiveEntry>, boo
         if typeflag == b'L' {
             let raw_name = read_bounded(reader, raw_size, 16 * 1024)?;
             let pad = (512 - (raw_size % 512)) % 512;
-            skip_exact(reader, pad)?;
+            skip_fn(reader, pad)?;
+            logical_offset = logical_offset.saturating_add(raw_size.saturating_add(pad));
             next_long_name = Some(
                 String::from_utf8_lossy(&raw_name)
                     .trim_end_matches('\0')
@@ -505,7 +536,8 @@ fn inspect_tar_stream<R: Read>(reader: &mut R) -> Result<(Vec<ArchiveEntry>, boo
         if typeflag == b'x' || typeflag == b'g' {
             let raw_pax = read_bounded(reader, raw_size, MAX_PAX_HEADER_BYTES as usize)?;
             let pad = (512 - (raw_size % 512)) % 512;
-            skip_exact(reader, pad)?;
+            skip_fn(reader, pad)?;
+            logical_offset = logical_offset.saturating_add(raw_size.saturating_add(pad));
             parse_pax_records(&raw_pax, typeflag == b'g', &mut pax);
             continue;
         }
@@ -554,7 +586,8 @@ fn inspect_tar_stream<R: Read>(reader: &mut R) -> Result<(Vec<ArchiveEntry>, boo
         }
 
         let padded = size.div_ceil(512).saturating_mul(512);
-        skip_exact(reader, padded)?;
+        skip_fn(reader, padded)?;
+        logical_offset = logical_offset.saturating_add(padded);
     }
 
     Ok((entries, truncated))
@@ -596,9 +629,9 @@ pub(crate) fn inspect_archive(path: &Path, stamp: FileStamp) -> ArchiveDocumentS
             },
         },
         ArchiveKind::Tar => match fs::File::open(path) {
-            Ok(file) => {
-                let mut reader = BufReader::new(file);
-                match inspect_tar_stream(&mut reader) {
+            Ok(mut file) => {
+                let file_len = file.metadata().map(|m| m.len()).unwrap_or(stamp.len);
+                match inspect_tar_file(&mut file, file_len) {
                     Ok((entries, truncated)) => ArchiveDocumentState {
                         path: path.to_path_buf(),
                         stamp,
@@ -739,7 +772,7 @@ fn build_preview_from_bytes(entry_path: &str, bytes: Vec<u8>) -> ArchiveEntryPre
                 | FileMagicKind::Ico
         );
     if looks_image {
-        if let Ok(img) = image::load_from_memory(&bytes) {
+        if let Ok(img) = decode_image_bounded(&bytes) {
             return ArchiveEntryPreview {
                 path: entry_path.to_owned(),
                 text: None,

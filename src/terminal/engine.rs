@@ -1214,6 +1214,38 @@ impl TerminalEngine {
 
     /// Returns all lines from oldest scrollback row through bottom screen row,
     /// trimming trailing completely empty screen rows.
+    pub(crate) fn for_each_plain_line(&self, mut visit: impl FnMut(&str)) {
+        let grid = self.term.grid();
+        let start = grid.topmost_line().0;
+        let end = grid.bottommost_line().0;
+        let mut buf = String::new();
+        for raw_line in start..=end {
+            buf.clear();
+            let row = &grid[Line(raw_line)];
+            let max_col = row.len();
+            let mut last_non_ws = 0usize;
+            for col in 0..max_col {
+                let cell = &row[Column(col)];
+                let ch = cell.c;
+                if ch == '\0' {
+                    buf.push(' ');
+                } else {
+                    buf.push(ch);
+                }
+                if let Some(zero_width) = cell.zerowidth() {
+                    for zw in zero_width {
+                        buf.push(*zw);
+                    }
+                }
+                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) && ch != ' ' && ch != '\0' {
+                    last_non_ws = buf.len();
+                }
+            }
+            buf.truncate(last_non_ws);
+            visit(&buf);
+        }
+    }
+
     pub(crate) fn plain_lines(&self) -> Vec<String> {
         let grid = self.term.grid();
         let start = grid.topmost_line().0;

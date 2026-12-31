@@ -575,6 +575,13 @@ pub(crate) fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<Writ
     )
 }
 
+/// Write a derived cache/snapshot file atomically with `0600` mode and `0700`
+/// parent directory, skipping fsync so frequent background updates do not stall
+/// on disk flushes.
+pub(crate) fn write_file_atomically_no_sync(path: &Path, contents: &[u8]) -> Result<WriteOutcome> {
+    write_file_atomically_with_sync(path, contents, |_| Ok(()), |_| Ok(()))
+}
+
 pub(crate) fn write_file_atomically_with_sync(
     path: &Path,
     contents: &[u8],
@@ -584,7 +591,7 @@ pub(crate) fn write_file_atomically_with_sync(
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!(tf!("データファイルに親ディレクトリがありません")))?;
-    fs::create_dir_all(parent)?;
+    create_private_directory(parent)?;
     let temporary = parent.join(format!(
         ".{}.tmp-{}",
         path.file_name()
@@ -593,10 +600,14 @@ pub(crate) fn write_file_atomically_with_sync(
         Uuid::new_v4()
     ));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         file.write_all(contents)?;
         sync_file(&file)?;
         drop(file);

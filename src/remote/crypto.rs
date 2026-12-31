@@ -1,5 +1,6 @@
 use crate::prelude::*;
 use crate::remote::config::*;
+use std::fmt;
 
 use aes_gcm::{
     aead::{Aead, Payload},
@@ -14,7 +15,7 @@ use p256::{
         signature::{Signer, Verifier},
         Signature, SigningKey, VerifyingKey,
     },
-    elliptic_curve::{sec1::ToSec1Point, Generate},
+    elliptic_curve::{sec1::ToSec1Point, zeroize::Zeroize, Generate},
     PublicKey, SecretKey,
 };
 use rand_core::{OsRng, RngCore};
@@ -89,8 +90,11 @@ impl HostIdentity {
     }
 
     pub(crate) fn signing_key(&self) -> Result<SigningKey> {
-        let raw = decode_b64url(&self.signing_key_b64)?;
-        SigningKey::from_slice(&raw).map_err(|error| anyhow!("invalid host signing key: {error}"))
+        let mut raw = decode_b64url(&self.signing_key_b64)?;
+        let res = SigningKey::from_slice(&raw)
+            .map_err(|error| anyhow!("invalid host signing key: {error}"));
+        raw.zeroize();
+        res
     }
 
     pub(crate) fn public_key_bytes(&self) -> Result<Vec<u8>> {
@@ -102,11 +106,27 @@ impl HostIdentity {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct PairingOffer {
     pub(crate) pairing_code: [u8; 32],
     pub(crate) expires_at: u64,
     pub(crate) consumed: bool,
+}
+
+impl fmt::Debug for PairingOffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingOffer")
+            .field("pairing_code", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .field("consumed", &self.consumed)
+            .finish()
+    }
+}
+
+impl Drop for PairingOffer {
+    fn drop(&mut self) {
+        self.pairing_code.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -148,6 +168,7 @@ impl PairingOffer {
             return false;
         }
         self.consumed = true;
+        self.pairing_code.zeroize();
         true
     }
 
@@ -342,6 +363,7 @@ pub(crate) fn derive_session_keys(
         .map_err(|_| anyhow!("hkdf expand h2c failed"))?;
     hk.expand(HKDF_INFO_C2H, &mut k_c2h)
         .map_err(|_| anyhow!("hkdf expand c2h failed"))?;
+    ikm.zeroize();
     Ok((k_h2c, k_c2h))
 }
 
@@ -379,23 +401,40 @@ pub(crate) struct E2eeSession {
     channel_id: String,
     tx_key: [u8; 32],
     rx_key: [u8; 32],
+    tx_cipher: Aes256Gcm,
+    rx_cipher: Aes256Gcm,
     tx_dir: Direction,
     rx_dir: Direction,
     tx_seq: u64,
     next_rx_seq: u64,
 }
 
+impl Drop for E2eeSession {
+    fn drop(&mut self) {
+        self.tx_key.zeroize();
+        self.rx_key.zeroize();
+    }
+}
+
 impl E2eeSession {
+    fn build_cipher(key: &[u8; 32]) -> Aes256Gcm {
+        Aes256Gcm::new_from_slice(key).expect("32-byte key is valid for AES-256-GCM")
+    }
+
     pub(crate) fn new_host(
         channel_id: String,
         k_h2c: [u8; 32],
         k_c2h: [u8; 32],
         next_rx_seq: u64,
     ) -> Self {
+        let tx_cipher = Self::build_cipher(&k_h2c);
+        let rx_cipher = Self::build_cipher(&k_c2h);
         Self {
             channel_id,
             tx_key: k_h2c,
             rx_key: k_c2h,
+            tx_cipher,
+            rx_cipher,
             tx_dir: Direction::HostToClient,
             rx_dir: Direction::ClientToHost,
             tx_seq: 0,
@@ -410,10 +449,14 @@ impl E2eeSession {
         k_c2h: [u8; 32],
         tx_seq: u64,
     ) -> Self {
+        let tx_cipher = Self::build_cipher(&k_c2h);
+        let rx_cipher = Self::build_cipher(&k_h2c);
         Self {
             channel_id,
             tx_key: k_c2h,
             rx_key: k_h2c,
+            tx_cipher,
+            rx_cipher,
             tx_dir: Direction::ClientToHost,
             rx_dir: Direction::HostToClient,
             tx_seq,
@@ -421,13 +464,17 @@ impl E2eeSession {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn key_bytes_are_zero(&self) -> bool {
+        self.tx_key.iter().all(|&b| b == 0) && self.rx_key.iter().all(|&b| b == 0)
+    }
+
     pub(crate) fn encrypt_bytes(&mut self, plaintext: &[u8]) -> Result<EncryptedEnvelope> {
         let seq = self.tx_seq;
         let nonce_bytes = build_nonce(self.tx_dir, seq);
         let aad = build_aad(&self.channel_id, self.tx_dir, seq);
-        let cipher = Aes256Gcm::new_from_slice(&self.tx_key)
-            .map_err(|_| anyhow!("invalid AES-256-GCM key"))?;
-        let ct = cipher
+        let ct = self
+            .tx_cipher
             .encrypt(
                 &Nonce::from(nonce_bytes),
                 Payload {
@@ -466,9 +513,8 @@ impl E2eeSession {
         let ct = decode_b64url(&env.ct)?;
         let nonce_bytes = build_nonce(self.rx_dir, env.seq);
         let aad = build_aad(&self.channel_id, self.rx_dir, env.seq);
-        let cipher = Aes256Gcm::new_from_slice(&self.rx_key)
-            .map_err(|_| anyhow!("invalid AES-256-GCM key"))?;
-        let plaintext = cipher
+        let plaintext = self
+            .rx_cipher
             .decrypt(
                 &Nonce::from(nonce_bytes),
                 Payload {
@@ -502,10 +548,22 @@ pub(crate) struct PendingHostHandshake {
     pub(crate) device_name: String,
     t1: [u8; 32],
     pairing_code: Option<[u8; 32]>,
-    session: E2eeSession,
+    session: Option<E2eeSession>,
+}
+
+impl Drop for PendingHostHandshake {
+    fn drop(&mut self) {
+        self.t1.zeroize();
+        if let Some(code) = &mut self.pairing_code {
+            code.zeroize();
+        }
+    }
 }
 
 impl PendingHostHandshake {
+    pub(crate) fn pairing_code(&self) -> Option<&[u8; 32]> {
+        self.pairing_code.as_ref()
+    }
     pub(crate) fn accept_client_hello(
         identity: &HostIdentity,
         hello: &ClientHelloMsg,
@@ -589,7 +647,7 @@ impl PendingHostHandshake {
             host_eph_secret.to_nonzero_scalar(),
             client_eph_pub.as_affine(),
         );
-        let (k_h2c, k_c2h) =
+        let (mut k_h2c, mut k_c2h) =
             derive_session_keys(&t1, &shared.raw_secret_bytes()[..], pairing_code.as_ref())?;
 
         let device_name = hello
@@ -609,6 +667,8 @@ impl PendingHostHandshake {
             host_sig: encode_b64url(&host_sig.to_bytes()),
         };
         let session = E2eeSession::new_host(identity.channel_id.clone(), k_h2c, k_c2h, 0);
+        k_h2c.zeroize();
+        k_c2h.zeroize();
         let pending = Self {
             mode: hello.mode,
             client_id: hello.client_id,
@@ -617,7 +677,7 @@ impl PendingHostHandshake {
             device_name,
             t1,
             pairing_code,
-            session,
+            session: Some(session),
         };
         Ok((server_hello, pending))
     }
@@ -626,7 +686,11 @@ impl PendingHostHandshake {
         if env.seq != 0 {
             return Err(anyhow!("client finish must use seq 0"));
         }
-        let plaintext = self.session.decrypt_bytes(env)?;
+        let mut session = self
+            .session
+            .take()
+            .ok_or_else(|| anyhow!("missing handshake session"))?;
+        let plaintext = session.decrypt_bytes(env)?;
         let finish: ClientFinishPayload = serde_json::from_slice(&plaintext)?;
         let client_vk = VerifyingKey::from_sec1_bytes(&self.client_pub65)
             .map_err(|error| anyhow!("invalid client verifying key: {error}"))?;
@@ -659,8 +723,8 @@ impl PendingHostHandshake {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(64).collect())
-            .unwrap_or(self.device_name);
-        Ok((self.session, name))
+            .unwrap_or_else(|| std::mem::take(&mut self.device_name));
+        Ok((session, name))
     }
 }
 

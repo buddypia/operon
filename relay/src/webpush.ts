@@ -35,53 +35,68 @@ function utf8ToBase64Url(text: string): string {
   return bytesToBase64Url(new TextEncoder().encode(text));
 }
 
+const vapidKeyCache = new Map<string, CryptoKey>();
+
 async function importVapidSigningKey(
   publicKeyB64Url: string,
   privateKeyRawOrJwk: string,
 ): Promise<CryptoKey> {
   const trimmed = privateKeyRawOrJwk.trim();
+  const cacheKey = `${publicKeyB64Url.trim()}\0${trimmed}`;
+  const cached = vapidKeyCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  let key: CryptoKey;
   if (trimmed.startsWith("{")) {
     const jwk = JSON.parse(trimmed) as JsonWebKey;
-    return crypto.subtle.importKey(
+    key = await crypto.subtle.importKey(
       "jwk",
       { ...jwk, kty: "EC", crv: "P-256", key_ops: ["sign"] },
       { name: "ECDSA", namedCurve: "P-256" },
       false,
       ["sign"],
     );
-  }
-
-  const privBytes = base64UrlToBytes(trimmed);
-  if (privBytes.length === 32) {
-    const pubBytes = base64UrlToBytes(publicKeyB64Url.trim());
-    if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
-      throw new Error("VAPID_PUBLIC_KEY must be an uncompressed 65-byte P-256 point");
+  } else {
+    const privBytes = base64UrlToBytes(trimmed);
+    if (privBytes.length === 32) {
+      const pubBytes = base64UrlToBytes(publicKeyB64Url.trim());
+      if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
+        throw new Error("VAPID_PUBLIC_KEY must be an uncompressed 65-byte P-256 point");
+      }
+      const jwk: JsonWebKey = {
+        kty: "EC",
+        crv: "P-256",
+        x: bytesToBase64Url(pubBytes.slice(1, 33)),
+        y: bytesToBase64Url(pubBytes.slice(33, 65)),
+        d: bytesToBase64Url(privBytes),
+        ext: false,
+        key_ops: ["sign"],
+      };
+      key = await crypto.subtle.importKey(
+        "jwk",
+        jwk,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["sign"],
+      );
+      privBytes.fill(0);
+    } else {
+      key = await crypto.subtle.importKey(
+        "pkcs8",
+        new Uint8Array(privBytes),
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["sign"],
+      );
+      privBytes.fill(0);
     }
-    const jwk: JsonWebKey = {
-      kty: "EC",
-      crv: "P-256",
-      x: bytesToBase64Url(pubBytes.slice(1, 33)),
-      y: bytesToBase64Url(pubBytes.slice(33, 65)),
-      d: bytesToBase64Url(privBytes),
-      ext: false,
-      key_ops: ["sign"],
-    };
-    return crypto.subtle.importKey(
-      "jwk",
-      jwk,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
   }
-
-  return crypto.subtle.importKey(
-    "pkcs8",
-    new Uint8Array(privBytes),
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
+  if (vapidKeyCache.size >= 8) {
+    vapidKeyCache.clear();
+  }
+  vapidKeyCache.set(cacheKey, key);
+  return key;
 }
 
 export async function createVapidJwt(

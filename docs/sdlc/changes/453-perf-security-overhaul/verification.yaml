@@ -1,0 +1,7 @@
+digest: "357452b173c79382"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked sec_453_
+  - F2 empirical-test :: cargo test --locked perf_453_
+  - I1 formal-model :: cargo test --locked model_check_453_
+  - I2 empirical-mutation :: python3 docs/sdlc/changes/453-perf-security-overhaul/mutations.py
