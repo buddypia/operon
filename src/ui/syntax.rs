@@ -972,10 +972,56 @@ fn syntax_for(syntax_set: &SyntaxSet, language: EditorLanguage) -> Option<&Synta
         EditorLanguage::Dockerfile => &["Dockerfile", "docker", "sh", "Shell Script"],
         EditorLanguage::Makefile => &["Makefile", "make", "sh", "Shell Script"],
         EditorLanguage::Lua => &["lua", "Lua"],
+        EditorLanguage::Diff => &["diff", "patch", "Diff"],
+        EditorLanguage::Extension(ext) => {
+            if let Some(found) = syntax_set
+                .find_syntax_by_extension(ext)
+                .or_else(|| syntax_set.find_syntax_by_token(ext))
+            {
+                return Some(found);
+            }
+            fallback_tokens_for_extension(ext)
+        }
     };
-    tokens
-        .iter()
-        .find_map(|token| syntax_set.find_syntax_by_token(token))
+    tokens.iter().find_map(|token| {
+        syntax_set
+            .find_syntax_by_extension(token)
+            .or_else(|| syntax_set.find_syntax_by_token(token))
+    })
+}
+
+fn fallback_tokens_for_extension(ext: &str) -> &'static [&'static str] {
+    match ext.to_ascii_lowercase().as_str() {
+        "jsonl" | "ndjson" => &["json", "JSON"],
+        "jsonc" | "json5" => &["js", "JavaScript", "json", "JSON"],
+        "ts" | "tsx" | "mts" | "cts" | "jsx" | "mjs" | "cjs" => {
+            &["ts", "TypeScript", "js", "JavaScript"]
+        }
+        "patch" => &["diff", "Diff"],
+        "plist" | "entitlements" | "svg" | "xsd" | "xsl" | "xslt" => &["xml", "XML"],
+        "scss" | "sass" | "less" => &["css", "CSS"],
+        "mdx" => &["md", "Markdown"],
+        "zsh" | "fish" | "bash" | "env" | "ps1" | "dockerfile" | "containerfile" => {
+            &["sh", "Shell Script"]
+        }
+        "hcl" | "tf" | "tfvars" | "toml" | "nix" | "ini" | "conf" | "cfg" | "xcconfig" => {
+            &["yaml", "YAML"]
+        }
+        "svelte" | "astro" | "vue" | "xhtml" => &["html", "HTML"],
+        "zig" | "wgsl" | "sol" | "proto" | "dart" => &["c", "cpp", "C", "C++"],
+        "ex" | "exs" => &["rb", "Ruby"],
+        "cmake" => &["Makefile", "make", "sh", "Shell Script"],
+        "graphql" | "gql" => &["js", "JavaScript"],
+        "jl" => &["py", "Python"],
+        "tex" | "sty" | "cls" => &["tex", "LaTeX"],
+        _ => &[],
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn syntax_for_language(language: EditorLanguage) -> &'static SyntaxReference {
+    let set = syntax_set();
+    syntax_for(set, language).unwrap_or_else(|| set.find_syntax_plain_text())
 }
 
 fn with_semantic_theme_entry<R>(

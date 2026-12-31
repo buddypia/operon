@@ -187,6 +187,29 @@ pub(crate) const ICON_COST: &str = icons::CURRENCY_CIRCLE_DOLLAR;
 pub(crate) const ICON_PLAN: &str = icons::CROWN_SIMPLE;
 pub(crate) const ICON_QUOTA: &str = icons::GAUGE;
 pub(crate) const ICON_LOCAL_SAFE: &str = icons::SHIELD_CHECK;
+pub(crate) const ICON_SPLIT: &str = icons::SPLIT_HORIZONTAL;
+#[allow(dead_code)]
+pub(crate) const ICON_BROWSER: &str = icons::COMPASS;
+#[allow(dead_code)]
+pub(crate) const ICON_PDF: &str = icons::FILE_PDF;
+#[allow(dead_code)]
+pub(crate) const ICON_ARCHIVE: &str = icons::FILE_ARCHIVE;
+#[allow(dead_code)]
+pub(crate) const ICON_TABLE: &str = icons::TABLE;
+#[allow(dead_code)]
+pub(crate) const ICON_HEX: &str = icons::BINARY;
+#[allow(dead_code)]
+pub(crate) const ICON_FORWARD: &str = icons::ARROW_RIGHT;
+#[allow(dead_code)]
+pub(crate) const ICON_ZOOM_IN: &str = icons::MAGNIFYING_GLASS_PLUS;
+#[allow(dead_code)]
+pub(crate) const ICON_ZOOM_OUT: &str = icons::MAGNIFYING_GLASS_MINUS;
+#[allow(dead_code)]
+pub(crate) const ICON_PAUSE: &str = icons::PAUSE;
+#[allow(dead_code)]
+pub(crate) const ICON_SVG: &str = icons::FILE_SVG;
+#[allow(dead_code)]
+pub(crate) const ICON_TREE_DATA: &str = icons::TREE_STRUCTURE;
 
 /// The whole vocabulary, so a test can check it rather than trusting that every
 /// name above happens to be spelled the way Phosphor spells it. A glyph missing
@@ -298,6 +321,18 @@ pub(crate) const ICON_VOCABULARY: &[(&str, &str)] = &[
     ("ICON_PLAN", ICON_PLAN),
     ("ICON_QUOTA", ICON_QUOTA),
     ("ICON_LOCAL_SAFE", ICON_LOCAL_SAFE),
+    ("ICON_SPLIT", ICON_SPLIT),
+    ("ICON_BROWSER", ICON_BROWSER),
+    ("ICON_PDF", ICON_PDF),
+    ("ICON_ARCHIVE", ICON_ARCHIVE),
+    ("ICON_TABLE", ICON_TABLE),
+    ("ICON_HEX", ICON_HEX),
+    ("ICON_FORWARD", ICON_FORWARD),
+    ("ICON_ZOOM_IN", ICON_ZOOM_IN),
+    ("ICON_ZOOM_OUT", ICON_ZOOM_OUT),
+    ("ICON_PAUSE", ICON_PAUSE),
+    ("ICON_SVG", ICON_SVG),
+    ("ICON_TREE_DATA", ICON_TREE_DATA),
 ];
 
 /// Each CLI's own product mark, so a card names an agent the way its vendor

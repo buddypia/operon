@@ -83,6 +83,11 @@ pub(crate) const KEYMAP_ACTIONS: &[KeymapAction] = &[
         default: "Mod+3",
     },
     KeymapAction {
+        id: "page.browser",
+        label: "ブラウザを開く",
+        default: "Mod+4",
+    },
+    KeymapAction {
         id: "page.settings",
         label: "設定を開く",
         default: "Mod+,",
@@ -203,6 +208,7 @@ impl OperonApp {
                 ("page.home", Page::Home),
                 ("page.projects", Page::Project),
                 ("page.sessions", Page::Sessions),
+                ("page.browser", Page::Browser),
                 ("page.settings", Page::Settings),
             ] {
                 if self.chord_pressed(ctx, action) {
@@ -212,6 +218,53 @@ impl OperonApp {
                         self.open_chosen_project_detail();
                     } else {
                         self.page = page;
+                    }
+                }
+            }
+            if self.page == Page::Browser && !self.dialog_is_open() {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
+                    self.browser_url_needs_focus = true;
+                    if let Some(id) = self.browser.active().map(|t| t.id) {
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
+                    }
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                    self.browser.open_find();
+                    self.browser_find_needs_focus = true;
+                    if let Some(id) = self.browser.active().map(|t| t.id) {
+                        let _ = sys::webview_ensure_and_sync(
+                            id,
+                            ctx,
+                            sys::WebViewCommand::SetFindOpen(true),
+                        );
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
+                    }
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+                    self.browser_reload(ctx);
+                }
+                if ctx
+                    .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket))
+                {
+                    self.browser_go_back(ctx);
+                }
+                if ctx
+                    .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket))
+                {
+                    self.browser_go_forward(ctx);
+                }
+                if self.browser.active().is_some_and(|t| t.find_open) && take_escape(ctx) {
+                    self.browser.close_find();
+                    if let Some(id) = self.browser.active().map(|t| t.id) {
+                        let _ = sys::webview_ensure_and_sync(
+                            id,
+                            ctx,
+                            sys::WebViewCommand::SetFindOpen(false),
+                        );
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::ClearFind);
                     }
                 }
             }

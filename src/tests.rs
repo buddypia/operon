@@ -5620,6 +5620,8 @@ pub(crate) fn switching_projects_clears_project_scoped_launch_state() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.active_document = Some(DocumentId {
         project: first,
@@ -11472,12 +11474,17 @@ pub(crate) fn a_changed_file_is_reported_and_an_unchanged_one_is_not() {
         read_file_for_editing_if_changed(&root, Path::new("plan.md"), "# Plan\n").unwrap(),
         Some(FileOpenOutcome::Text("# Plan\n\n- [x] done\n".into()))
     );
-    // A file that became unopenable while it was open is a change too: it has
-    // something to say that the buffer on screen does not.
-    fs::write(&note, "x".repeat(VIEWER_FILE_MAX_BYTES + 1)).unwrap();
+    // Turning binary while open is also a change (now opens in BinaryHex).
+    fs::write(&note, [0x00, 0x01, 0x02, 0x03]).unwrap();
     assert!(matches!(
         read_file_for_editing_if_changed(&root, Path::new("plan.md"), "# Plan\n").unwrap(),
-        Some(FileOpenOutcome::Unopenable(reason)) if reason.contains("MiB")
+        Some(FileOpenOutcome::BinaryHex(_))
+    ));
+    // And an oversized file past binary_max_bytes reports Unopenable with MiB.
+    fs::write(&note, "x".repeat(4096)).unwrap();
+    assert!(matches!(
+        read_file_for_editing_with_limits(&root, Path::new("plan.md"), 1024, 2048).unwrap(),
+        FileOpenOutcome::Unopenable(reason) if reason.contains("MiB")
     ));
     fs::remove_dir_all(root).unwrap();
 }
@@ -11742,21 +11749,21 @@ pub(crate) fn a_file_the_editor_cannot_edit_says_so_instead_of_failing() {
     );
     assert!(matches!(
         read_file_for_editing(&root, Path::new("binary.bin")).unwrap(),
-        FileOpenOutcome::Unopenable(reason) if reason.contains("バイナリ")
+        FileOpenOutcome::BinaryHex(src) if src.total_bytes == 4
     ));
     assert!(matches!(
         read_file_for_editing(&root, Path::new("corrupt.png")).unwrap(),
         FileOpenOutcome::Unopenable(reason) if reason.contains("デコード")
     ));
     // Past the editable ceiling a text file is read, for the viewer; a binary
-    // one that size is still refused for being binary.
+    // one that size opens in the paged hex inspector.
     assert!(matches!(
         read_file_for_editing(&root, Path::new("huge.log")).unwrap(),
         FileOpenOutcome::Text(text) if text.len() == EDITOR_FILE_MAX_BYTES + 1
     ));
     assert!(matches!(
         read_file_for_editing(&root, Path::new("huge.bin")).unwrap(),
-        FileOpenOutcome::Unopenable(reason) if reason.contains("バイナリ")
+        FileOpenOutcome::BinaryHex(src) if src.total_bytes == (EDITOR_FILE_MAX_BYTES + 1) as u64
     ));
     fs::remove_dir_all(root).unwrap();
 }
@@ -11828,27 +11835,29 @@ pub(crate) fn a_text_file_past_the_editable_ceiling_opens_read_only() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Past the viewer's ceiling the file is not read, and the pane says where it
-/// can be opened instead.
+/// Past the viewer's ceiling a file falls back to BinaryHex up to the binary
+/// ceiling, and past that says where it can be opened instead.
 #[test]
 pub(crate) fn a_text_file_past_the_viewer_ceiling_says_how_to_open_it() {
     let root = temporary_root().join(format!("operon-too-large-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
-    fs::write(
-        root.join("dump.json"),
-        "x".repeat(VIEWER_FILE_MAX_BYTES + 1),
-    )
-    .unwrap();
+    let dump_bytes = 4 * 1024;
+    fs::write(root.join("dump.json"), "x".repeat(dump_bytes)).unwrap();
     let expected = tf!(
         "{p0} MiB のファイルです。表示できるのは {p1} MiB までです。右上の「既定のアプリで開く」から開けます。",
-        p0 = VIEWER_FILE_MAX_BYTES / (1024 * 1024) + 1,
-        p1 = VIEWER_FILE_MAX_BYTES / (1024 * 1024)
+        p0 = (dump_bytes as u64).div_ceil(1024 * 1024),
+        p1 = 1
     );
     assert_eq!(
-        read_file_for_editing(&root, Path::new("dump.json")).unwrap(),
+        read_file_for_editing_with_limits(&root, Path::new("dump.json"), 1024, 2048).unwrap(),
         FileOpenOutcome::Unopenable(expected.clone())
     );
     assert!(expected.contains(tr("既定のアプリで開く")));
+    // Above viewer_max_bytes (1024) but <= binary_max_bytes (8192) falls back to BinaryHex.
+    assert!(matches!(
+        read_file_for_editing_with_limits(&root, Path::new("dump.json"), 1024, 8192).unwrap(),
+        FileOpenOutcome::BinaryHex(src) if src.total_bytes == dump_bytes as u64
+    ));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -12348,6 +12357,8 @@ pub(crate) fn changed_working_tree_invalidates_an_open_editor_diff() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.active_document = Some(DocumentId {
         project: project_id,
@@ -43211,6 +43222,8 @@ fn show_document(app: &mut OperonApp, project: &Project, path: &str) {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.active_document = Some(id);
 }
@@ -84826,6 +84839,8 @@ pub(crate) fn ide_261_format_code_context_and_extract_terminal_error() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.editor_focus_line = Some(40);
     app.send_editor_context_to_agent(project_id, 0);
@@ -84980,6 +84995,8 @@ fn sends_342_a_click_returns_before_tmux_answers() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.send_editor_context_to_agent(project_id, 0);
     assert_eq!(app.notice, None, "コード文脈の送信が画面で待ちました");
@@ -85198,6 +85215,8 @@ pub(crate) fn ide_261_palette_ranks_project_files_and_document_symbols() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
 
     app.command_palette_open = true;
@@ -111572,6 +111591,8 @@ pub(crate) fn perf_322_f1_stale_fingerprint_and_drag_cancel_fixes() {
         external_change: false,
         image_data: None,
         viewer: None,
+        rich: None,
+        stamp: None,
     });
     app.command_search = "new_sym_bb".to_owned();
     let _ = app.palette_visible_entries_cached();
@@ -120641,6 +120662,8 @@ pub(crate) fn perf_ui_frame_caches() {
             external_change: false,
             image_data: None,
             viewer: Some(Arc::clone(&viewer)),
+            rich: None,
+            stamp: None,
         });
     }
 
@@ -122396,6 +122419,8 @@ pub(crate) fn chal1_b1_palette_diff_tree_sidebar_and_unordered_hash_probes() {
         external_change: false,
         image_data: None,
         viewer: Some(Arc::clone(&viewer)),
+        rich: None,
+        stamp: None,
     });
 
     app.command_search = "disk_alpha_sym".to_owned();
@@ -123562,7 +123587,7 @@ pub(crate) fn chal1_extra_edge_probes() {
         },
     );
     assert_eq!(t_doc.galley_builds(), builds_at_4);
-    assert_eq!(t_doc.galley_hits(), hits_at_4 + 4);
+    assert_eq!(t_doc.galley_hits(), hits_at_4 + 6);
 
     // 2b. Markdown viewport culling (> MARKDOWN_VIEWPORT_CULL_THRESHOLD) across scroll
     let mut long_md = String::new();
@@ -142831,6 +142856,8 @@ pub(crate) fn perf_414_track_attention_and_palette_pinned_viewer() {
         external_change: false,
         image_data: None,
         viewer: Some(Arc::new(viewer_rows(&doc_a))),
+        rich: None,
+        stamp: None,
     });
     app.open_command_palette();
     app.command_search = "marker_414".to_owned();
@@ -147513,8 +147540,10 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
             "dist/report.html",
             true,
             &[
-                A::OpenInBrowser,
+                A::OpenInOperonBrowser,
+                A::PreviewInOperon,
                 A::OpenInOperon,
+                A::OpenInBrowser,
                 A::OpenWithDefaultApp,
                 A::RevealInFinder,
                 A::CopyPath,
@@ -147524,6 +147553,7 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
             "/tmp/external.html",
             false,
             &[
+                A::OpenInOperonBrowser,
                 A::OpenInBrowser,
                 A::OpenWithDefaultApp,
                 A::RevealInFinder,
@@ -147533,7 +147563,12 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
         (
             "demo.mp4",
             true,
-            &[A::PlayVideo, A::RevealInFinder, A::CopyPath],
+            &[
+                A::PreviewInOperon,
+                A::PlayVideo,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
         ),
         (
             "/tmp/demo.mp4",
@@ -147543,7 +147578,12 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
         (
             "voice.mp3",
             true,
-            &[A::PlayAudio, A::RevealInFinder, A::CopyPath],
+            &[
+                A::PreviewInOperon,
+                A::PlayAudio,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
         ),
         (
             "shot.png",
@@ -147564,8 +147604,9 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
             "diagram.svg",
             true,
             &[
-                A::OpenWithDefaultApp,
+                A::PreviewInOperon,
                 A::OpenInOperon,
+                A::OpenWithDefaultApp,
                 A::RevealInFinder,
                 A::CopyPath,
             ],
@@ -147578,7 +147619,12 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
         (
             "manual.pdf",
             true,
-            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+            &[
+                A::PreviewInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
         ),
         (
             "README.md",
@@ -147614,7 +147660,12 @@ fn terminal_file_menu_427_actions_for_in_project_and_external() {
         (
             "archive.zip",
             true,
-            &[A::OpenWithDefaultApp, A::RevealInFinder, A::CopyPath],
+            &[
+                A::PreviewInOperon,
+                A::OpenWithDefaultApp,
+                A::RevealInFinder,
+                A::CopyPath,
+            ],
         ),
     ];
 
@@ -149756,12 +149807,7 @@ fn terminal_439_classifies_well_known_files_as_code_and_unknown_as_other() {
         );
     }
 
-    let other_cases = [
-        ".mycustom",
-        "scripts/mytool",
-        "data.custom_ext",
-        "archive.zip",
-    ];
+    let other_cases = [".mycustom", "scripts/mytool", "data.custom_ext"];
     for path in other_cases {
         assert_eq!(
             terminal_file_kind(Path::new(path)),
@@ -149775,6 +149821,19 @@ fn terminal_439_classifies_well_known_files_as_code_and_unknown_as_other() {
             "unexpected actions for {path}"
         );
     }
+    assert_eq!(
+        terminal_file_kind(Path::new("archive.zip")),
+        TerminalFileKind::Other
+    );
+    assert_eq!(
+        terminal_path_actions_for(Path::new("archive.zip"), true),
+        vec![
+            A::PreviewInOperon,
+            A::OpenWithDefaultApp,
+            A::RevealInFinder,
+            A::CopyPath,
+        ]
+    );
 }
 
 #[test]
@@ -158305,7 +158364,7 @@ fn scenes_430() -> Vec<Scene430> {
                         }
                         "read only " => {
                             document.read_only =
-                                Some(tr("バイナリファイルはエディタで開けません。").to_owned());
+                                Some(tr("画像ファイルをデコードできませんでした。").to_owned());
                         }
                         _ => {}
                     }
@@ -165509,6 +165568,520 @@ pub(crate) fn usage_limit_446_handoff_preserves_worktree_and_honors_locked_bindi
 }
 
 #[test]
+pub(crate) fn m5_viewer_texture_cache_enforces_lru_texture_and_byte_caps() {
+    let ctx = egui::Context::default();
+    let mut cache = ViewerTextureCache::default();
+    let project = Uuid::new_v4();
+    let root = PathBuf::from("/tmp/tex-cache");
+
+    for i in 0..32usize {
+        let doc = DocumentId {
+            project,
+            root: root.clone(),
+            path: PathBuf::from(format!("img_{i}.png")),
+        };
+        let key = ViewerTextureKey::DocumentImage {
+            document: doc,
+            bytes_len: 16,
+            hash: i as u64,
+        };
+        let rgba = vec![255u8; 4 * 4 * 4];
+        let inserted = cache.insert_rgba(&ctx, key, &format!("tex-{i}"), 4, 4, &rgba);
+        assert!(inserted.is_some());
+    }
+    assert!(
+        cache.len() <= MAX_GPU_TEXTURES,
+        "cache len {} exceeded MAX_GPU_TEXTURES {}",
+        cache.len(),
+        MAX_GPU_TEXTURES
+    );
+    assert!(cache.total_bytes() <= MAX_GPU_TEXTURE_CACHE_BYTES);
+
+    // Byte cap eviction: insert 4 MiB textures and verify total_bytes stays <= 64 MiB.
+    cache.clear();
+    for i in 0..20usize {
+        let doc = DocumentId {
+            project,
+            root: root.clone(),
+            path: PathBuf::from(format!("big_{i}.png")),
+        };
+        let key = ViewerTextureKey::DocumentImage {
+            document: doc,
+            bytes_len: 4 * 1024 * 1024,
+            hash: 1000 + i as u64,
+        };
+        let rgba = vec![128u8; 1024 * 1024 * 4];
+        let _ = cache.insert_rgba(&ctx, key, &format!("big-{i}"), 1024, 1024, &rgba);
+    }
+    assert!(
+        cache.total_bytes() <= MAX_GPU_TEXTURE_CACHE_BYTES,
+        "cache bytes {} exceeded {}",
+        cache.total_bytes(),
+        MAX_GPU_TEXTURE_CACHE_BYTES
+    );
+}
+
+#[test]
+pub(crate) fn m5_rapid_file_switching_discards_stale_generations_and_evicts_lru() {
+    let root = temporary_directory("m5-rapid-switch");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "rapid".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    for i in 0..12usize {
+        let rel = PathBuf::from(format!("file_{i}.csv"));
+        fs::write(root.join(&rel), format!("col_a,col_b\n{i},{}\n", i * 2)).unwrap();
+        app.open_document(&project, rel.clone());
+        let id = project_document(&project, &rel.to_string_lossy());
+        let parsed = Arc::new(crate::viewer::parse_tabular(
+            &format!("col_a,col_b\n{i},{}\n", i * 2),
+            ',',
+        ));
+        let stamp = FileStamp {
+            len: 20,
+            modified_nanos: i as u128 + 1,
+        };
+        let latest_gen = app.file_open_generations.get(&id).copied().unwrap_or(1);
+        // Stale generation must be ignored!
+        app.apply_opened_file_with_generation(
+            &id,
+            latest_gen.saturating_sub(1),
+            None,
+            Ok(FileOpenOutcome::Text("STALE".into())),
+        );
+        assert!(app.open_documents.iter().all(|d| d.disk != "STALE"));
+        // Latest generation applies cleanly.
+        app.apply_opened_file_with_generation(
+            &id,
+            latest_gen,
+            None,
+            Ok(FileOpenOutcome::Tabular {
+                text: format!("col_a,col_b\n{i},{}\n", i * 2),
+                table: parsed,
+                stamp,
+            }),
+        );
+        app.rich_viewer_states.insert(
+            id,
+            RichViewerUiState::Tabular(TabularViewerUiState::default()),
+        );
+    }
+
+    assert!(
+        app.document_lru.len() <= MAX_HOT_DOCUMENT_CACHES,
+        "LRU len {} exceeded {}",
+        app.document_lru.len(),
+        MAX_HOT_DOCUMENT_CACHES
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn m5_watch_stamp_skips_unchanged_paged_hex_and_image_files() {
+    let root = temporary_directory("m5-watch-stamp");
+    let bin_path = root.join("blob.bin");
+    fs::write(&bin_path, [0x00, 0x01, 0x02, 0x03, 0xFF]).unwrap();
+    let meta = fs::metadata(&bin_path).unwrap();
+    let stamp = FileStamp::from_metadata(&meta);
+
+    let unchanged =
+        read_file_for_editing_if_changed_with_stamp(&root, Path::new("blob.bin"), "", Some(stamp))
+            .unwrap();
+    assert!(
+        unchanged.is_none(),
+        "matching FileStamp must skip re-reading binary/paged files"
+    );
+
+    fs::write(&bin_path, [0x00, 0x01, 0x02, 0x03, 0xFE, 0xAA]).unwrap();
+    let changed =
+        read_file_for_editing_if_changed_with_stamp(&root, Path::new("blob.bin"), "", Some(stamp))
+            .unwrap();
+    assert!(matches!(changed, Some(FileOpenOutcome::BinaryHex(_))));
+
+    // Image document in OperonApp has empty `disk` and `stamp = None`; watch must not loop.
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "watch".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    let img_id = DocumentId {
+        project: project.id,
+        root: root.clone(),
+        path: PathBuf::from("pic.png"),
+    };
+    app.open_documents.push(OpenDocument {
+        project: project.id,
+        root: root.clone(),
+        path: PathBuf::from("pic.png"),
+        branch: None,
+        project_rooted: true,
+        disk: String::new(),
+        buffer: String::new(),
+        read_only: None,
+        save_error: None,
+        external_change: false,
+        image_data: Some(ImageDocumentData {
+            bytes: vec![1, 2, 3],
+            width: 1,
+            height: 1,
+        }),
+        viewer: None,
+        rich: None,
+        stamp: None,
+    });
+    app.active_document = Some(img_id.clone());
+    app.watch_active_document(&project);
+    assert!(
+        !app.background_tasks
+            .contains(&BackgroundKey::FileWatch(img_id)),
+        "image without FileStamp should not trigger infinite 2s FileWatch reloads"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn m5_html_small_defaults_preview_and_large_defaults_read_only_edit() {
+    let root = temporary_directory("m5-html-size");
+    let small_html =
+        "<!doctype html><title>Small</title><p>Hello <a href=\"https://example.com\">link</a></p>";
+    fs::write(root.join("small.html"), small_html).unwrap();
+
+    let (mut app_small, proj_small, root_small) =
+        app_with_open_file("html-small", "small.html", small_html);
+    assert_eq!(app_small.editor_view, EditorView::Preview);
+    assert!(matches!(
+        app_small.open_documents[0].rich,
+        Some(RichDocumentState::Html { .. })
+    ));
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app_small.ui_editor(ui, &proj_small, app_small.store.theme.palette(), 500.0);
+        });
+    });
+
+    // Large HTML (> 128 KiB) must default to Edit (read-only viewer) while keeping Preview available.
+    let large = large_html(8_000);
+    let (mut app_large, proj_large, root_large) =
+        app_with_open_file("html-large", "report.html", &large);
+    assert_eq!(app_large.editor_view, EditorView::Edit);
+    assert!(app_large.open_documents[0].viewer.is_some());
+    app_large.editor_view = EditorView::Preview;
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app_large.ui_editor(ui, &proj_large, app_large.store.theme.palette(), 500.0);
+        });
+    });
+    assert_eq!(
+        app_large.editor_view,
+        EditorView::Preview,
+        "Preview must remain selectable on large HTML"
+    );
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&root_small).ok();
+    fs::remove_dir_all(&root_large).ok();
+}
+
+#[test]
+pub(crate) fn m5_markdown_async_large_split_and_relative_image_asset_loading() {
+    let root = temporary_directory("m5-md-async");
+    fs::create_dir_all(root.join("docs/assets")).unwrap();
+
+    let mut png_img = image::RgbaImage::new(16, 16);
+    png_img.put_pixel(0, 0, image::Rgba([200, 40, 20, 255]));
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(png_img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    fs::write(root.join("docs/assets/shot.png"), &png_bytes).unwrap();
+
+    let ok_asset = load_markdown_asset_on_worker(&root, Path::new("docs"), "assets/shot.png");
+    assert!(
+        ok_asset.is_ok(),
+        "relative image in project must decode: {ok_asset:?}"
+    );
+    let (_, pixels) = ok_asset.unwrap();
+    assert_eq!((pixels.width, pixels.height), (16, 16));
+
+    assert!(
+        load_markdown_asset_on_worker(&root, Path::new("docs"), "../../etc/passwd").is_err(),
+        "path traversal outside project must fail"
+    );
+    assert!(
+        load_markdown_asset_on_worker(&root, Path::new("docs"), "https://example.com/a.png")
+            .is_err(),
+        "remote image URL must be rejected"
+    );
+
+    // > 16 KiB Markdown triggers BackgroundKey::MarkdownRender and renders Split view cleanly.
+    let mut big_md = String::from("# Big Plan\n\n![Shot](assets/shot.png)\n\n$$\\frac{a}{b}$$\n\n```mermaid\nflowchart TD\n  A-->B\n```\n\n");
+    while big_md.len() <= 20 * 1024 {
+        big_md.push_str("- [x] item line for async markdown test\n");
+    }
+    let (mut app, project, md_root) = app_with_open_file("md-async", "plan.md", &big_md);
+    let doc_id = app.open_documents[0].id();
+    app.editor_view = EditorView::Split;
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, app.store.theme.palette(), 600.0);
+        });
+    });
+    if app
+        .background_tasks
+        .contains(&BackgroundKey::MarkdownRender(doc_id.clone()))
+    {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::MarkdownRender(doc_id.clone()),
+            Duration::from_secs(10),
+        );
+    }
+    assert!(app.markdown_async_renders.contains_key(&doc_id));
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, app.store.theme.palette(), 600.0);
+        });
+    });
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&md_root).ok();
+}
+
+#[test]
+pub(crate) fn m5_streaming_30mb_and_all_rich_viewers_render_headlessly() {
+    let root = temporary_directory("m5-rich-viewers");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "rich".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    // 1. 30 MiB streaming PagedTextSource
+    let big_log = root.join("huge_30mb.log");
+    {
+        let mut f = fs::File::create(&big_log).unwrap();
+        let line = b"2026-12-31T00:00:00Z INFO worker=1 message=streaming_ok\n";
+        let block = line.repeat(2048); // ~112 KiB
+        for _ in 0..280 {
+            std::io::Write::write_all(&mut f, &block).unwrap();
+        }
+    }
+    let started = Instant::now();
+    let outcome_paged = read_file_for_editing(&root, Path::new("huge_30mb.log")).unwrap();
+    assert!(
+        matches!(outcome_paged, FileOpenOutcome::PagedText(_)),
+        "30 MiB log should open as PagedText"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "30 MiB streaming index took too long: {:?}",
+        started.elapsed()
+    );
+
+    // 2. Build sample files for every rich format
+    let svg_src = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\" viewBox=\"0 0 120 80\"><rect x=\"10\" y=\"10\" width=\"100\" height=\"60\" fill=\"#ff6600\"/></svg>";
+    fs::write(root.join("art.svg"), svg_src).unwrap();
+    fs::write(root.join("data.csv"), "name,score\nalpha,10\nbeta,20\n").unwrap();
+    fs::write(
+        root.join("cfg.json"),
+        "{\"name\":\"operon\",\"items\":[1,2,3]}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("cfg.yaml"),
+        "name: operon\nitems:\n  - 1\n  - 2\n",
+    )
+    .unwrap();
+    fs::write(root.join("cfg.toml"), "name = \"operon\"\ncount = 2\n").unwrap();
+    fs::write(
+        root.join("cfg.xml"),
+        "<root><item id=\"1\">ok</item></root>",
+    )
+    .unwrap();
+    fs::write(
+        root.join("change.diff"),
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("raw.bin"),
+        [0x7F, b'E', b'L', b'F', 0x00, 0x01, 0x02],
+    )
+    .unwrap();
+    fs::write(root.join("bad.pdf"), b"%PDF-1.4\ncorrupt").unwrap();
+    fs::write(root.join("clip.mkv"), b"\x1A\x45\xDF\xA3not_playable").unwrap();
+
+    // Minimal valid uncompressed ZIP with 1 text entry
+    {
+        let zip_path = root.join("bundle.zip");
+        let name = b"hello.txt";
+        let payload = b"hello from zip";
+        let crc: u32 = 0;
+        let mut z = Vec::new();
+        // Local file header
+        z.extend_from_slice(b"PK\x03\x04");
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(name);
+        z.extend_from_slice(payload);
+        let cd_offset = z.len() as u32;
+        // Central directory header
+        z.extend_from_slice(b"PK\x01\x02");
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(name);
+        let cd_size = (z.len() as u32) - cd_offset;
+        // EOCD
+        z.extend_from_slice(b"PK\x05\x06");
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&cd_size.to_le_bytes());
+        z.extend_from_slice(&cd_offset.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        fs::write(&zip_path, z).unwrap();
+    }
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    for rel in [
+        "huge_30mb.log",
+        "art.svg",
+        "data.csv",
+        "cfg.json",
+        "cfg.yaml",
+        "cfg.toml",
+        "cfg.xml",
+        "change.diff",
+        "raw.bin",
+        "bad.pdf",
+        "clip.mkv",
+        "bundle.zip",
+    ] {
+        app.open_document(&project, PathBuf::from(rel));
+        let doc_id = project_document(&project, rel);
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(doc_id.clone()),
+            Duration::from_secs(10),
+        );
+        app.active_document = Some(doc_id);
+        let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, app.store.theme.palette(), 600.0);
+            });
+        });
+        assert!(
+            !out.shapes.is_empty(),
+            "rich viewer for {rel} produced no shapes"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
+    let root = temporary_directory("m5-browser");
+    let mut app = test_app(root.join("store.json"));
+    let html_path = root.join("index.html");
+    fs::write(
+        &html_path,
+        "<title>Local App</title><p>Hello browser search target</p><a href=\"https://example.com\">Next</a>",
+    )
+    .unwrap();
+
+    // Command palette includes "Open Browser" -> Page::Browser
+    app.activate_palette_entry(&PaletteKind::Action("Open Browser"));
+    assert_eq!(app.page, Page::Browser);
+
+    // Queued terminal link drains into BrowserState
+    app.open_url_in_operon_browser("example.com/docs");
+    assert_eq!(app.page, Page::Browser);
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+    });
+    assert_eq!(
+        app.browser.active().map(|t| t.current_url.as_str()),
+        Some("https://example.com/docs")
+    );
+
+    // Local HTML + Find-in-page + Back/Forward
+    app.browser
+        .open_local_html(&html_path, &fs::read_to_string(&html_path).unwrap());
+    app.browser.set_find_query("target");
+    assert_eq!(
+        app.browser.active().and_then(|t| t.find_status),
+        Some((1, 1))
+    );
+    assert!(app.browser.navigate_to("https://example.org").is_ok());
+    assert!(app.browser.go_back().is_some());
+    assert!(app.browser.go_forward().is_some());
+
+    // Occlusion hiding clears active native webview state
+    app.open_command_palette();
+    app.sync_native_overlays(&ctx);
+    assert!(!app.last_native_webview_active);
+
+    // Keymap Mod+4 switches to Page::Browser
+    app.close_command_palette();
+    app.page = Page::Home;
+    assert_eq!(
+        app.keymap
+            .action_for(egui::Key::Num4, egui::Modifiers::COMMAND),
+        Some("page.browser")
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 pub(crate) fn usage_limit_446_cleans_up_state_on_session_and_project_removal() {
     let root = temporary_root().join(format!("operon-ul-clean-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
@@ -165555,6 +166128,328 @@ pub(crate) fn usage_limit_446_cleans_up_state_on_session_and_project_removal() {
     app.remove_project(project.id);
     assert!(app.dismissed_usage_limits.is_empty());
     assert!(app.usage_limit_target_choices.is_empty());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+// --- Stage 2: Rich File Viewer, Markdown, Browser & Format Acceptance Tests ---
+
+fn stage2_encode_image(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let alpha = if (x + y).is_multiple_of(2) { 255 } else { 180 };
+            img.put_pixel(
+                x,
+                y,
+                image::Rgba([((x * 19) % 255) as u8, ((y * 31) % 255) as u8, 160, alpha]),
+            );
+        }
+    }
+    let dyn_img = image::DynamicImage::ImageRgba8(img);
+    let mut out = Vec::new();
+    match format {
+        image::ImageFormat::Jpeg => {
+            image::DynamicImage::ImageRgb8(dyn_img.to_rgb8())
+                .write_to(&mut std::io::Cursor::new(&mut out), format)
+                .unwrap();
+        }
+        _ => {
+            dyn_img
+                .write_to(&mut std::io::Cursor::new(&mut out), format)
+                .unwrap();
+        }
+    }
+    out
+}
+
+fn stage2_build_minimal_pdf(text: &str) -> Vec<u8> {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    let stream = format!("BT /F1 18 Tf 48 700 Td ({escaped}) Tj ET");
+    let obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    let obj2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    let obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n";
+    let obj4 = format!(
+        "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+        stream.len(),
+        stream
+    );
+    let obj5 = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n";
+
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for obj in [obj1, obj2, obj3, obj4.as_str(), obj5] {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(obj.as_bytes());
+    }
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+fn stage2_build_minimal_wav(sample_rate: u32, samples: usize) -> Vec<u8> {
+    let data_bytes = (samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+    wav
+}
+
+struct Stage2ZipInput<'a> {
+    name: &'a str,
+    payload: &'a [u8],
+    method: u16,
+    declared_uncompressed_override: Option<u32>,
+}
+
+fn stage2_build_zip(entries: &[Stage2ZipInput<'_>]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for entry in entries {
+        let compressed: Vec<u8> = if entry.method == 8 {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(entry.payload).unwrap();
+            enc.finish().unwrap()
+        } else {
+            entry.payload.to_vec()
+        };
+        let declared_uncompressed = entry
+            .declared_uncompressed_override
+            .unwrap_or(entry.payload.len() as u32);
+        let lfh_offset = out.len() as u32;
+        let name_bytes = entry.name.as_bytes();
+        // Local file header
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&declared_uncompressed.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&compressed);
+
+        // Central directory header
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&entry.method.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&declared_uncompressed.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&lfh_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn stage2_build_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut tar = Vec::new();
+    for (name, data) in entries {
+        let mut header = [0u8; 512];
+        let name_bytes = name.as_bytes();
+        let copy_len = name_bytes.len().min(100);
+        header[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_oct = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].fill(b' ');
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let chk = format!("{checksum:06o}\0 ");
+        header[148..156].copy_from_slice(chk.as_bytes());
+        tar.extend_from_slice(&header);
+        tar.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            tar.resize(tar.len() + (512 - rem), 0);
+        }
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar).unwrap();
+    gz.finish().unwrap()
+}
+
+fn stage2_wait_for_paged_chunk(source: &Arc<PagedTextSource>, row_idx: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source.cached_row(row_idx).is_none() && Instant::now() < deadline {
+        source.request_row_range(row_idx, row_idx + 16);
+        let _ = source.poll_loaded();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+pub(crate) fn perf_rich_viewer_32mb_250k_lines_streaming_scroll_and_lru_cap() {
+    let root = temporary_directory("stage2-perf-32mb");
+    let rel = PathBuf::from("massive_260k.rs");
+    let full_path = root.join(&rel);
+
+    {
+        let mut f = std::io::BufWriter::new(fs::File::create(&full_path).unwrap());
+        for i in 0..260_000usize {
+            let line = format!(
+                "pub fn worker_step_{i:06}(tick: u64) -> usize {{ let acc = {i}usize.wrapping_mul(31); acc ^ (tick as usize) }} // padding_0123456789\n"
+            );
+            std::io::Write::write_all(&mut f, line.as_bytes()).unwrap();
+        }
+        std::io::Write::flush(&mut f).unwrap();
+    }
+    let file_len = fs::metadata(&full_path).unwrap().len();
+    assert!(
+        file_len >= 32 * 1024 * 1024,
+        "expected >= 32 MiB fixture, got {file_len}"
+    );
+
+    let t_build = Instant::now();
+    let idx = PagedLineIndex::build(&full_path).unwrap();
+    let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+    assert!(idx.line_count >= 260_000);
+    assert!(idx.row_offsets.len() >= 260_000);
+
+    let t_open = Instant::now();
+    let outcome = read_file_for_editing(&root, &rel).unwrap();
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+    let source = match &outcome {
+        FileOpenOutcome::PagedText(src) => Arc::clone(src),
+        other => panic!("expected PagedText for 32+ MiB file, got {other:?}"),
+    };
+
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "perf32".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.open_document(&project, rel.clone());
+    let doc_id = project_document(&project, "massive_260k.rs");
+    app.apply_opened_file(&doc_id, Ok(outcome));
+    let open_doc = app
+        .open_documents
+        .iter()
+        .find(|d| d.id() == doc_id)
+        .unwrap();
+    assert!(
+        open_doc.disk.is_empty() && open_doc.buffer.is_empty(),
+        "32+ MiB file must not allocate a 32 MiB String on OpenDocument"
+    );
+
+    // Headless scroll render at top, middle, and tail
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let palette = app.store.theme.palette();
+    let mut ui_state = PagedTextViewerUiState::default();
+
+    let mid_row = source.row_count() / 2;
+    let tail_row = source.row_count().saturating_sub(12);
+    for target_row in [0usize, mid_row, tail_row] {
+        ui_state.pending_jump_row = Some(target_row);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_paged_text_viewer(ui, &doc_id, &source, &mut ui_state, palette, 520.0);
+            });
+        });
+        stage2_wait_for_paged_chunk(&source, target_row);
+        let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_paged_text_viewer(ui, &doc_id, &source, &mut ui_state, palette, 520.0);
+            });
+        });
+        assert!(!out.shapes.is_empty());
+        let row = source.cached_row(target_row).expect("scrolled row cached");
+        assert!(row.line_number.is_some());
+    }
+
+    // Black-box verification of LRU chunk cache bound (<= STREAMING_MAX_CACHED_CHUNKS = 24)
+    let total_chunks = source.row_count().div_ceil(VIEWER_CHUNK_ROWS);
+    let sample_chunks = total_chunks.min(36);
+    assert!(sample_chunks > STREAMING_MAX_CACHED_CHUNKS);
+    for chunk_idx in 0..sample_chunks {
+        let r = chunk_idx * VIEWER_CHUNK_ROWS;
+        stage2_wait_for_paged_chunk(&source, r);
+    }
+    let cached_count = (0..sample_chunks)
+        .filter(|&c| source.cached_row(c * VIEWER_CHUNK_ROWS).is_some())
+        .count();
+    assert!(
+        cached_count <= STREAMING_MAX_CACHED_CHUNKS,
+        "cached chunk count {cached_count} exceeded STREAMING_MAX_CACHED_CHUNKS {STREAMING_MAX_CACHED_CHUNKS}"
+    );
+    assert!(
+        source.cached_row(0).is_none(),
+        "oldest chunk 0 should have been evicted after streaming 36 chunks"
+    );
+
+    println!(
+        "METRIC perf_rich_viewer_32mb_250k_lines bytes={} lines={} rows={} build_ms={:.2} open_ms={:.2} cached_chunks={}/{}",
+        file_len,
+        source.line_count(),
+        source.row_count(),
+        build_ms,
+        open_ms,
+        cached_count,
+        STREAMING_MAX_CACHED_CHUNKS
+    );
+    assert!(build_ms < 5_000.0 && open_ms < 5_000.0);
 
     fs::remove_dir_all(&root).ok();
 }
@@ -165849,6 +166744,2569 @@ pub(crate) fn pr_feedback_447_selection_target_matching_send_refusal_and_cleanup
     assert!(app.pr_feedback_selections.is_empty());
     assert!(app.pending_pr_feedback_sends.is_empty());
     assert!(app.pr_feedback_modal.is_none());
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_rich_viewer_50mb_single_line_wrapping_and_scroll_slice() {
+    let root = temporary_directory("stage2-perf-50mb-oneline");
+    let rel = PathBuf::from("oneline_50mb.txt");
+    let full_path = root.join(&rel);
+
+    {
+        let mut f = std::io::BufWriter::new(fs::File::create(&full_path).unwrap());
+        // Multi-byte UTF-8 segment repeated so chunk boundaries cut mid-character across 64 KiB reads.
+        let pattern = "alpha_beta_gamma_αβγδε_éèêë_0123456789_".as_bytes();
+        let block = pattern.repeat(2048); // ~98 KiB
+        for _ in 0..560 {
+            std::io::Write::write_all(&mut f, &block).unwrap();
+        }
+        std::io::Write::flush(&mut f).unwrap();
+    }
+    let file_len = fs::metadata(&full_path).unwrap().len();
+    assert!(
+        file_len >= 50 * 1024 * 1024,
+        "expected >= 50 MiB single-line file, got {file_len}"
+    );
+
+    let t_open = Instant::now();
+    let outcome = read_file_for_editing(&root, &rel).unwrap();
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+    let source = match outcome {
+        FileOpenOutcome::PagedText(src) => src,
+        other => panic!("expected PagedText for 50+ MiB single-line file, got {other:?}"),
+    };
+
+    assert_eq!(source.line_count(), 1);
+    assert!(source.row_count() > 50_000);
+    assert!(source.widest_chars() <= VIEWER_ROW_MAX_CHARS);
+    assert!(
+        !source.index.lossy_utf8,
+        "valid UTF-8 straddling 64 KiB boundary must not trigger lossy_utf8"
+    );
+
+    let mid_row = source.row_count() / 2;
+    let t_slice = Instant::now();
+    let mid_rows = source.read_row_range_sync(mid_row, mid_row + 5).unwrap();
+    let slice_ms = t_slice.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(mid_rows.len(), 5);
+    assert_eq!(
+        source.read_row_range_sync(0, 1).unwrap()[0].line_number,
+        Some(1)
+    );
+    assert!(mid_rows[0].line_number.is_none());
+    assert!(mid_rows[0].text.chars().count() <= VIEWER_ROW_MAX_CHARS);
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let app = test_app(root.join("store.json"));
+    let doc_id = DocumentId {
+        project: Uuid::new_v4(),
+        root: root.clone(),
+        path: rel,
+    };
+    let mut ui_state = PagedTextViewerUiState::default();
+    ui_state.pending_jump_row = Some(mid_row);
+    stage2_wait_for_paged_chunk(&source, mid_row);
+    let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui_paged_text_viewer(
+                ui,
+                &doc_id,
+                &source,
+                &mut ui_state,
+                app.store.theme.palette(),
+                500.0,
+            );
+        });
+    });
+    assert!(!out.shapes.is_empty());
+
+    println!(
+        "METRIC perf_rich_viewer_50mb_single_line bytes={} rows={} open_ms={:.2} slice_ms={:.2}",
+        file_len,
+        source.row_count(),
+        open_ms,
+        slice_ms
+    );
+    assert!(open_ms < 8_000.0 && slice_ms < 250.0);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn perf_rich_viewer_30_file_rapid_switch_generation_and_caches_bounded() {
+    let root = temporary_directory("stage2-perf-30-switch");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "switch30".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let t_start = Instant::now();
+
+    for i in 0..32usize {
+        let (rel, bytes): (PathBuf, Vec<u8>) = match i % 4 {
+            0 => (
+                PathBuf::from(format!("img_{i:02}.png")),
+                stage2_encode_image(image::ImageFormat::Png, 64, 64),
+            ),
+            1 => (
+                PathBuf::from(format!("cfg_{i:02}.json")),
+                format!("{{\"index\":{i},\"items\":[1,2,3]}}").into_bytes(),
+            ),
+            2 => (
+                PathBuf::from(format!("src_{i:02}.rs")),
+                format!("pub fn f_{i}() -> usize {{ {i} }}\n").into_bytes(),
+            ),
+            _ => (
+                PathBuf::from(format!("blob_{i:02}.bin")),
+                vec![0x7F, b'E', b'L', b'F', 0x00, i as u8, 0xAA, 0xBB],
+            ),
+        };
+        fs::write(root.join(&rel), &bytes).unwrap();
+        app.open_document(&project, rel.clone());
+        let doc_id = project_document(&project, &rel.to_string_lossy());
+        let latest_gen = app.file_open_generations.get(&doc_id).copied().unwrap_or(1);
+
+        // Stale generation result MUST be discarded
+        app.apply_opened_file_with_generation(
+            &doc_id,
+            latest_gen.saturating_sub(1),
+            None,
+            Ok(FileOpenOutcome::Text("STALE_GEN_PAYLOAD".into())),
+        );
+        assert!(
+            app.open_documents
+                .iter()
+                .all(|d| d.disk != "STALE_GEN_PAYLOAD"),
+            "stale generation leaked into OpenDocument"
+        );
+
+        let outcome = read_file_for_editing(&root, &rel).unwrap();
+        let decoded = match &outcome {
+            FileOpenOutcome::Image { bytes, .. } => decode_image_bytes(bytes).map(|img| {
+                Arc::new(ImagePixels {
+                    width: img.size[0] as u32,
+                    height: img.size[1] as u32,
+                    rgba: img.as_raw().to_vec(),
+                })
+            }),
+            _ => None,
+        };
+        app.apply_opened_file_with_generation(&doc_id, latest_gen, decoded, Ok(outcome));
+        app.active_document = Some(doc_id.clone());
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, app.store.theme.palette(), 520.0);
+            });
+        });
+        app.evict_inactive_document_caches();
+    }
+
+    // Flood texture cache past MAX_GPU_TEXTURES (24) to verify bound
+    for extra in 0..30usize {
+        let doc = DocumentId {
+            project: project.id,
+            root: root.clone(),
+            path: PathBuf::from(format!("extra_{extra}.png")),
+        };
+        let key = ViewerTextureKey::DocumentImage {
+            document: doc,
+            bytes_len: 1024,
+            hash: 90_000 + extra as u64,
+        };
+        let _ = app.viewer_texture_cache.insert_rgba(
+            &ctx,
+            key,
+            &format!("extra-{extra}"),
+            32,
+            32,
+            &vec![200u8; 32 * 32 * 4],
+        );
+    }
+
+    let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        app.document_lru.len() <= MAX_HOT_DOCUMENT_CACHES,
+        "document_lru {} exceeded MAX_HOT_DOCUMENT_CACHES {}",
+        app.document_lru.len(),
+        MAX_HOT_DOCUMENT_CACHES
+    );
+    assert!(
+        app.viewer_texture_cache.len() <= MAX_GPU_TEXTURES,
+        "viewer_texture_cache {} exceeded MAX_GPU_TEXTURES {}",
+        app.viewer_texture_cache.len(),
+        MAX_GPU_TEXTURES
+    );
+    assert!(app.viewer_texture_cache.total_bytes() <= MAX_GPU_TEXTURE_CACHE_BYTES);
+
+    println!(
+        "METRIC perf_rich_viewer_30_file_rapid_switch files=32 elapsed_ms={:.2} hot_lru={} gpu_textures={} gpu_bytes={}",
+        elapsed_ms,
+        app.document_lru.len(),
+        app.viewer_texture_cache.len(),
+        app.viewer_texture_cache.total_bytes()
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn acceptance_r1_adversarial_and_corrupt_inputs_never_panic_or_freeze() {
+    let root = temporary_directory("stage2-r1-adversarial");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "adversarial".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    // 1. Truncated/corrupt PNG
+    fs::write(
+        root.join("corrupt.png"),
+        b"\x89PNG\r\n\x1A\n\x00\x00\x00\rIHDR\x00\x00\x00\x10",
+    )
+    .unwrap();
+    // 2. Corrupt PDF
+    fs::write(root.join("corrupt.pdf"), b"%PDF-1.7\n%corrupted_stream").unwrap();
+    // 3. Corrupt ZIP
+    fs::write(root.join("corrupt.zip"), b"PK\x03\x04broken_zip_payload").unwrap();
+    // 4. Zip-bomb (declared 100 MiB uncompressed over tiny DEFLATE payload)
+    let bomb_zip = stage2_build_zip(&[Stage2ZipInput {
+        name: "bomb.txt",
+        payload: b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        method: 8,
+        declared_uncompressed_override: Some(100 * 1024 * 1024),
+    }]);
+    fs::write(root.join("bomb.zip"), &bomb_zip).unwrap();
+    let bomb_preview = preview_archive_entry(&root.join("bomb.zip"), ArchiveKind::Zip, "bomb.txt");
+    assert!(
+        bomb_preview.error.is_some() && bomb_preview.text.is_none(),
+        "zip bomb must be rejected safely: {bomb_preview:?}"
+    );
+    // 5. ZIP path traversal sanitization
+    let trav_zip = stage2_build_zip(&[Stage2ZipInput {
+        name: "../../etc/passwd",
+        payload: b"root:x:0:0",
+        method: 0,
+        declared_uncompressed_override: None,
+    }]);
+    fs::write(root.join("traversal.zip"), &trav_zip).unwrap();
+    let trav_archive = inspect_archive(
+        &root.join("traversal.zip"),
+        FileStamp {
+            len: trav_zip.len() as u64,
+            modified_nanos: 1,
+        },
+    );
+    assert!(trav_archive
+        .entries
+        .iter()
+        .all(|e| !e.path.contains("..") && !e.path.starts_with('/')));
+
+    // 6. YAML alias bomb (exceeds MAX_STRUCTURED_NODES = 100,000 cleanly)
+    let mut billion_yaml = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n");
+    for lvl in 1..=5 {
+        let prev = lvl - 1;
+        billion_yaml.push_str(&format!(
+            "a{lvl}: &a{lvl} [*a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}, *a{prev}]\n"
+        ));
+    }
+    fs::write(root.join("bomb.yaml"), &billion_yaml).unwrap();
+    let yaml_doc = parse_structured(StructuredFormat::Yaml, &billion_yaml);
+    assert!(
+        yaml_doc.truncated && yaml_doc.node_count <= 100_000,
+        "YAML alias bomb must hit MAX_STRUCTURED_NODES cap: truncated={} nodes={}",
+        yaml_doc.truncated,
+        yaml_doc.node_count
+    );
+
+    // 7. Deeply nested XML (> 128 depth)
+    let mut deep_xml = String::new();
+    for _ in 0..160 {
+        deep_xml.push_str("<n>");
+    }
+    deep_xml.push_str("leaf");
+    for _ in 0..160 {
+        deep_xml.push_str("</n>");
+    }
+    fs::write(root.join("deep.xml"), &deep_xml).unwrap();
+    let xml_doc = parse_structured(StructuredFormat::Xml, &deep_xml);
+    assert!(xml_doc.truncated, "XML > 128 depth must truncate safely");
+
+    // 8. Bad UTF-8 bytes inside .log
+    fs::write(
+        root.join("bad_utf8.log"),
+        b"line 1 ok\nbad:\xFF\xFE\x80\x81end\nline 3 ok\n",
+    )
+    .unwrap();
+    // 9. NUL bytes inside .log and .json -> BinaryHex fallback
+    fs::write(root.join("nul.log"), b"ok\x00binary_payload\x00end").unwrap();
+    fs::write(root.join("nul.json"), b"{\"a\":1}\x00\x01\x02").unwrap();
+    assert!(matches!(
+        read_file_for_editing(&root, Path::new("nul.log")).unwrap(),
+        FileOpenOutcome::BinaryHex(_)
+    ));
+    assert!(matches!(
+        read_file_for_editing(&root, Path::new("nul.json")).unwrap(),
+        FileOpenOutcome::BinaryHex(_)
+    ));
+
+    // 10. SVG exceeding element/path caps
+    let mut huge_svg =
+        String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">");
+    for i in 0..12_000usize {
+        huge_svg.push_str(&format!(
+            "<rect x=\"{}\" y=\"0\" width=\"1\" height=\"1\"/>",
+            i % 100
+        ));
+    }
+    huge_svg.push_str("</svg>");
+    fs::write(root.join("huge.svg"), &huge_svg).unwrap();
+    let parsed_huge_svg = parse_svg(&huge_svg);
+    assert!(parsed_huge_svg.items.len() <= 10_000);
+    assert!(parsed_huge_svg.unsupported_features);
+
+    // 11. Oversized file past binary limit via read_file_for_editing_with_limits
+    fs::write(root.join("over_limit.bin"), vec![0xAAu8; 4096]).unwrap();
+    let over =
+        read_file_for_editing_with_limits(&root, Path::new("over_limit.bin"), 1024, 2048).unwrap();
+    assert!(matches!(over, FileOpenOutcome::Unopenable(_)));
+
+    // Render every adversarial file headlessly without panic
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    for rel in [
+        "corrupt.png",
+        "corrupt.pdf",
+        "corrupt.zip",
+        "bomb.zip",
+        "traversal.zip",
+        "bomb.yaml",
+        "deep.xml",
+        "bad_utf8.log",
+        "nul.log",
+        "nul.json",
+        "huge.svg",
+    ] {
+        let outcome = read_file_for_editing(&root, Path::new(rel)).unwrap();
+        app.open_document(&project, PathBuf::from(rel));
+        let doc_id = project_document(&project, rel);
+        app.apply_opened_file(&doc_id, Ok(outcome));
+        app.active_document = Some(doc_id);
+        let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, app.store.theme.palette(), 520.0);
+            });
+        });
+        assert!(!out.shapes.is_empty(), "adversarial {rel} failed to render");
+    }
+
+    // 12. watch_active_document does not reload unchanged structured/markdown docs
+    let md_rel = PathBuf::from("stable.md");
+    fs::write(root.join(&md_rel), "# Stable\n\nBody").unwrap();
+    let md_outcome = read_file_for_editing(&root, &md_rel).unwrap();
+    app.open_document(&project, md_rel.clone());
+    let md_id = project_document(&project, "stable.md");
+    app.apply_opened_file(&md_id, Ok(md_outcome));
+    let md_doc = app.open_documents.iter().find(|d| d.id() == md_id).unwrap();
+    assert!(
+        read_file_for_editing_if_changed_with_stamp(&root, &md_rel, &md_doc.disk, md_doc.stamp)
+            .unwrap()
+            .is_none(),
+        "unchanged markdown file must not report a diff/reload"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn acceptance_r2_markdown_gfm_live_split_images_mermaid_and_latex() {
+    let root = temporary_directory("stage2-r2-markdown");
+    fs::create_dir_all(root.join("notes/assets")).unwrap();
+    let png_bytes = stage2_encode_image(image::ImageFormat::Png, 24, 24);
+    fs::write(root.join("notes/assets/chart.png"), &png_bytes).unwrap();
+
+    let md_fixture = concat!(
+        "# Heading 1\n## Heading 2\n### Heading 3\n#### Heading 4\n##### Heading 5\n###### Heading 6\n\n",
+        "| Left | Center | Right |\n",
+        "| :--- | :---: | ---: |\n",
+        "| **bold** \\| pipe | `code` | [Site](https://example.com) |\n\n",
+        "- [ ] Unchecked item\n  - [x] Nested checked item\n    - Deep nested item\n\n",
+        "> Outer quote\n> > Nested quote\n\n",
+        "Autolink https://example.org/docs and footnote[^fn1] and inline math $E = mc^2$.\n\n",
+        "Prices are $5 and $10 today.\n\n",
+        "![Chart](assets/chart.png)\n\n",
+        "```rust\nfn main() { println!(\"ok\"); }\n```\n\n",
+        "```ts\nconst ok: boolean = true;\n```\n\n",
+        "```json\n{\"ok\":true}\n```\n\n",
+        "$$\n\\frac{\\sqrt{a^2 + b^2}}{n} + \\sum_{i=1}^{n} \\int_0^1 x_i dx + \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n$$\n\n",
+        "```mermaid\nflowchart TD\n  A[Start] --> B{Check}\n  B -->|yes| C((Done))\n```\n\n",
+        "```mermaid\nsequenceDiagram\n  User->>App: Open\n  App-->>User: Render\n```\n\n",
+        "```mermaid\nstateDiagram-v2\n  [*] --> Ready\n  Ready --> Running\n```\n\n",
+        "```mermaid\nclassDiagram\n  class Viewer {\n    +render()\n  }\n```\n\n",
+        "```mermaid\npie title Formats\n  \"Markdown\" : 60\n  \"HTML\" : 40\n```\n\n",
+        "```mermaid\nflowchart INVALID_SYNTAX ???\n```\n\n",
+        "$$\n\\frac{unclosed\n$$\n\n",
+        "[^fn1]: Footnote body text.\n"
+    );
+
+    // Parser-level checks: GFM table alignment, escaped pipe, currency vs inline math, Mermaid & LaTeX
+    assert_eq!(
+        parse_table_alignments("| :--- | :---: | ---: |"),
+        vec![TableAlign::Left, TableAlign::Center, TableAlign::Right]
+    );
+    assert_eq!(
+        parse_table_row("| **bold** \\| pipe | `code` | [Site](https://example.com) |"),
+        vec!["**bold** | pipe", "`code`", "[Site](https://example.com)"]
+    );
+    let currency_spans = parse_markdown_spans("Prices are $5 and $10 today.");
+    assert!(
+        currency_spans
+            .iter()
+            .all(|s| !matches!(s, MarkdownSpan::MathInline(_))),
+        "currency amounts must not parse as inline LaTeX: {currency_spans:?}"
+    );
+    let math_spans = parse_markdown_spans("Inline $E = mc^2$ works.");
+    assert!(
+        math_spans
+            .iter()
+            .any(|s| matches!(s, MarkdownSpan::MathInline(expr) if expr == "E = mc^2")),
+        "inline LaTeX missing: {math_spans:?}"
+    );
+    let ast = parse_markdown_with_meta(md_fixture);
+    assert!(ast
+        .blocks
+        .iter()
+        .any(|b| matches!(b, MarkdownBlock::FootnoteDef { .. })));
+
+    // Verify all 5 Mermaid diagram kinds + malformed fallback + LaTeX ASTs
+    assert!(matches!(
+        parse_mermaid("flowchart LR\n  A-->B").kind,
+        MermaidDiagramKind::Flowchart {
+            direction: MermaidDirection::LeftRight,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_mermaid("sequenceDiagram\n  A->>B: hi").kind,
+        MermaidDiagramKind::Sequence { .. }
+    ));
+    assert!(matches!(
+        parse_mermaid("stateDiagram-v2\n  [*] --> Active").kind,
+        MermaidDiagramKind::State { .. }
+    ));
+    assert!(matches!(
+        parse_mermaid("classDiagram\n  class Doc").kind,
+        MermaidDiagramKind::Class { .. }
+    ));
+    assert!(matches!(
+        parse_mermaid("pie\n  \"A\" : 10\n  \"B\" : 20").kind,
+        MermaidDiagramKind::Pie { .. }
+    ));
+    assert!(matches!(
+        parse_mermaid("not_a_diagram ???").kind,
+        MermaidDiagramKind::Unsupported { .. }
+    ));
+
+    let latex_ok = parse_latex(
+        "\\frac{\\sqrt{x}}{2} + \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}",
+        true,
+    );
+    assert!(latex_ok.error.is_none() && !latex_ok.nodes.is_empty());
+    let latex_bad = parse_latex("\\frac{unclosed", true);
+    assert!(latex_bad.error.is_some());
+
+    // End-to-end OperonApp: open <= 16 KiB doc, relative image asset load, Edit/Preview/Split + live edit
+    fs::write(root.join("notes/guide.md"), md_fixture).unwrap();
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "md-r2".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+    app.open_document(&project, PathBuf::from("notes/guide.md"));
+    let doc_id = project_document(&project, "notes/guide.md");
+    wait_for_background_task(
+        &mut app,
+        &BackgroundKey::FileOpen(doc_id.clone()),
+        Duration::from_secs(10),
+    );
+    app.active_document = Some(doc_id.clone());
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+
+    for view in [EditorView::Edit, EditorView::Preview, EditorView::Split] {
+        app.editor_view = view;
+        let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, app.store.theme.palette(), 640.0);
+            });
+        });
+        assert!(
+            !out.shapes.is_empty(),
+            "view {view:?} produced empty output"
+        );
+    }
+
+    // Relative image asset queued -> background load -> Ready
+    let asset_key = crate::app::file_viewer::MarkdownAssetKey {
+        root: doc_id.root.clone(),
+        doc_dir: PathBuf::from("notes"),
+        url: String::from("assets/chart.png"),
+    };
+    if app
+        .background_tasks
+        .contains(&BackgroundKey::MarkdownAsset(asset_key.clone()))
+    {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::MarkdownAsset(asset_key.clone()),
+            Duration::from_secs(10),
+        );
+    }
+    assert!(
+        matches!(
+            app.markdown_assets.get(&asset_key),
+            Some(crate::app::file_viewer::MarkdownAssetEntry::Ready { .. })
+        ),
+        "relative Markdown image asset must be Ready after background load"
+    );
+
+    // Live edit <= 16 KiB: immediate preview cache invalidation & update
+    app.editor_view = EditorView::Split;
+    let doc_idx = app.document_index(&doc_id).unwrap();
+    app.open_documents[doc_idx]
+        .buffer
+        .push_str("\n## Live Edit Instant Section\n");
+    let palette = app.store.theme.palette();
+    assert!(!app
+        .markdown_preview_cache
+        .matches_key(&app.open_documents[doc_idx].buffer, palette));
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, palette, 640.0);
+        });
+    });
+    assert!(app
+        .markdown_preview_cache
+        .matches_key(&app.open_documents[doc_idx].buffer, palette));
+
+    // > 16 KiB live edit triggers debounced async MarkdownRender
+    let mut big = app.open_documents[doc_idx].buffer.clone();
+    while big.len() <= 20 * 1024 {
+        big.push_str("- [ ] extra line for async live split\n");
+    }
+    app.open_documents[doc_idx].buffer = big;
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, palette, 640.0);
+        });
+    });
+    thread::sleep(Duration::from_millis(100));
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, palette, 640.0);
+        });
+    });
+    if app
+        .background_tasks
+        .contains(&BackgroundKey::MarkdownRender(doc_id.clone()))
+    {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::MarkdownRender(doc_id.clone()),
+            Duration::from_secs(10),
+        );
+    }
+    assert!(app.markdown_async_renders.contains_key(&doc_id));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn acceptance_r3_browser_local_html_navigation_history_find_and_native_smoke() {
+    let root = temporary_directory("stage2-r3-browser");
+    let html_file = root.join("local.html");
+    let html_src = concat!(
+        "<!doctype html><html><head><title>Operon Local Page</title></head><body>",
+        "<h1>Welcome</h1><p>Findable needle once and needle twice.</p>",
+        "<a href=\"https://example.com/next\">Next Link</a>",
+        "<a href=\"javascript:alert(1)\">Blocked JS Link</a>",
+        "</body></html>"
+    );
+    fs::write(&html_file, html_src).unwrap();
+
+    // 1. URL normalization & dangerous scheme blocking
+    assert_eq!(
+        normalize_browser_url("example.com/path").unwrap(),
+        "https://example.com/path"
+    );
+    assert_eq!(
+        normalize_browser_url("https://example.org/a").unwrap(),
+        "https://example.org/a"
+    );
+    assert_eq!(
+        normalize_browser_url("localhost:3000/app").unwrap(),
+        "http://localhost:3000/app"
+    );
+    assert_eq!(
+        normalize_browser_url("127.0.0.1:8080").unwrap(),
+        "http://127.0.0.1:8080"
+    );
+    assert!(normalize_browser_url("/tmp/sample.html")
+        .unwrap()
+        .starts_with("file:///"));
+    assert_eq!(normalize_browser_url("").unwrap(), "about:blank");
+    for blocked in [
+        "javascript:alert(1)",
+        "data:text/html,<h1>x</h1>",
+        "vbscript:msgbox(1)",
+        "ftp://example.com/file",
+    ] {
+        assert!(
+            normalize_browser_url(blocked).is_err(),
+            "scheme should be rejected: {blocked}"
+        );
+    }
+
+    // 2. Local HTML document in OperonApp defaults to Preview & opens in Browser
+    let (mut app, project, doc_root) = app_with_open_file("r3-html", "local.html", html_src);
+    assert_eq!(app.editor_view, EditorView::Preview);
+    assert!(matches!(
+        app.open_documents[0].rich,
+        Some(RichDocumentState::Html { .. })
+    ));
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let out_doc = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_editor(ui, &project, app.store.theme.palette(), 520.0);
+        });
+    });
+    assert!(!out_doc.shapes.is_empty());
+
+    app.open_local_html_in_operon_browser(&html_file);
+    assert_eq!(app.page, Page::Browser);
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+    });
+    assert!(app
+        .browser
+        .active()
+        .is_some_and(|t| t.current_url.starts_with("file:///")));
+
+    app.browser.open_local_html(&html_file, html_src);
+    let tab = app.browser.active().unwrap();
+    assert_eq!(tab.title, "Operon Local Page");
+    assert_eq!(
+        tab.local_html_links.len(),
+        1,
+        "javascript: link must be stripped"
+    );
+    assert_eq!(tab.local_html_links[0].1, "https://example.com/next");
+
+    // 3. Find-in-page wrap-around, Back/Forward, Reload/Stop, Zoom, Multi-tab
+    app.browser.open_find();
+    app.browser.set_find_query("needle");
+    assert_eq!(
+        app.browser.active().and_then(|t| t.find_status),
+        Some((1, 2))
+    );
+    app.browser.find_next();
+    assert_eq!(
+        app.browser.active().and_then(|t| t.find_status),
+        Some((2, 2))
+    );
+    app.browser.find_next();
+    assert_eq!(
+        app.browser.active().and_then(|t| t.find_status),
+        Some((1, 2))
+    );
+    app.browser.find_prev();
+    assert_eq!(
+        app.browser.active().and_then(|t| t.find_status),
+        Some((2, 2))
+    );
+    app.browser.close_find();
+    assert!(!app.browser.active().unwrap().find_open);
+
+    let first_url = app.browser.active().unwrap().current_url.clone();
+    assert!(app.browser.navigate_to("https://example.com/next").is_ok());
+    assert!(app.browser.navigate_to("https://example.org/two").is_ok());
+    assert!(app.browser.can_go_back());
+    assert_eq!(
+        app.browser.go_back().as_deref(),
+        Some("https://example.com/next")
+    );
+    assert!(app.browser.can_go_forward());
+    assert_eq!(
+        app.browser.go_forward().as_deref(),
+        Some("https://example.org/two")
+    );
+    assert_eq!(
+        app.browser.go_back().as_deref(),
+        Some("https://example.com/next")
+    );
+    // Navigating after go_back clears forward_stack
+    assert!(app
+        .browser
+        .navigate_to("https://example.net/branch")
+        .is_ok());
+    assert!(!app.browser.can_go_forward());
+    assert_ne!(app.browser.active().unwrap().current_url, first_url);
+
+    let prev_reload = app.browser.active().unwrap().reload_nonce;
+    assert!(app.browser.reload().is_some());
+    assert_eq!(app.browser.active().unwrap().reload_nonce, prev_reload + 1);
+    let prev_stop = app.browser.active().unwrap().stop_nonce;
+    assert!(app.browser.stop().is_some());
+    assert_eq!(app.browser.active().unwrap().stop_nonce, prev_stop + 1);
+    assert!(!app.browser.active().unwrap().is_loading);
+
+    app.browser.zoom_in();
+    assert!((app.browser.active().unwrap().zoom - 1.1).abs() < 0.01);
+    app.browser.zoom_out();
+    app.browser.zoom_out();
+    assert!((app.browser.active().unwrap().zoom - 0.9).abs() < 0.01);
+    app.browser.zoom_reset();
+    assert!((app.browser.active().unwrap().zoom - 1.0).abs() < 0.01);
+
+    let tab2 = app.browser.new_tab(Some("example.com/tab2"));
+    assert_eq!(app.browser.tabs.len(), 2);
+    assert!(app.browser.select_tab(0).is_some());
+    app.browser.close_tab(tab2);
+    assert_eq!(app.browser.tabs.len(), 1);
+    let only_id = app.browser.tabs[0].id;
+    app.browser.close_tab(only_id);
+    assert_eq!(app.browser.tabs.len(), 1);
+    assert_eq!(app.browser.tabs[0].current_url, "about:blank");
+
+    // 4. Occlusion hiding on palette and usage popover
+    app.open_command_palette();
+    app.sync_native_overlays(&ctx);
+    assert!(!app.last_native_webview_active);
+    app.close_command_palette();
+    app.usage_popover_open = true;
+    app.sync_native_overlays(&ctx);
+    assert!(!app.last_native_webview_active);
+    app.usage_popover_open = false;
+
+    // 5. macOS native bridge headless smoke checks (CoreGraphics/PDFKit, AVFoundation, WebKit safety)
+    let pdf_path = root.join("smoke.pdf");
+    fs::write(&pdf_path, stage2_build_minimal_pdf("Operon Native Smoke")).unwrap();
+    let pdf_meta = sys::pdf_inspect_file(&pdf_path).unwrap();
+    assert_eq!(pdf_meta.page_count, 1);
+    assert!(!pdf_meta.encrypted);
+    let rendered = sys::pdf_render_page(&pdf_path, 0, 1.0).unwrap();
+    assert!(rendered.width > 100 && rendered.height > 100);
+    assert_eq!(
+        rendered.rgba.len(),
+        (rendered.width as usize) * (rendered.height as usize) * 4
+    );
+    let extracted = sys::pdf_extract_page_text(&pdf_path, 0).unwrap();
+    assert!(
+        extracted.contains("Operon Native Smoke"),
+        "PDFKit extracted text mismatch: {extracted:?}"
+    );
+    let hits = sys::pdf_search_text(&pdf_path, "Smoke").unwrap();
+    assert_eq!(hits, vec![0]);
+
+    let wav_path = root.join("smoke.wav");
+    fs::write(&wav_path, stage2_build_minimal_wav(44_100, 11_025)).unwrap();
+    let media_meta = sys::media_probe_file(&wav_path).unwrap();
+    assert!(media_meta.is_playable && media_meta.has_audio);
+    assert!(media_meta.duration_seconds > Some(0.1));
+
+    // WebKit native calls safely no-op without an NSWindow in headless cargo test
+    assert!(sys::webview_poll_snapshot(Uuid::new_v4()).is_none());
+    sys::webview_hide_all();
+    sys::webview_destroy(Uuid::new_v4());
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&doc_root).ok();
+}
+
+#[test]
+pub(crate) fn acceptance_r4_all_industry_formats_real_fixtures_and_ui_interactions() {
+    let root = temporary_directory("stage2-r4-formats");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "formats".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    // Code & syntax languages
+    for (name, body, expected_lang) in [
+        (
+            "code.rs",
+            "pub fn ok() -> i32 { 42 }\n",
+            EditorLanguage::Rust,
+        ),
+        (
+            "code.ts",
+            "export const x: number = 1;\n",
+            EditorLanguage::TypeScript,
+        ),
+        (
+            "code.py",
+            "def ok():\n    return 1\n",
+            EditorLanguage::Python,
+        ),
+        ("code.sh", "#!/bin/sh\necho ok\n", EditorLanguage::Shell),
+        (
+            "style.scss",
+            "$fg: #112233;\nbody { color: $fg; }\n",
+            EditorLanguage::Extension("scss"),
+        ),
+        (
+            "msg.proto",
+            "syntax = \"proto3\";\nmessage Ping { string id = 1; }\n",
+            EditorLanguage::Extension("proto"),
+        ),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+        assert_eq!(editor_language(Path::new(name)), expected_lang);
+    }
+
+    // Structured valid & invalid syntax diagnostics (JSON, JSONL, YAML, TOML, XML)
+    fs::write(root.join("valid.json"), "{\"a\":1,\"b\":[true,\"ok\"]}").unwrap();
+    fs::write(root.join("valid.jsonl"), "{\"id\":1}\n{\"id\":2}\n").unwrap();
+    fs::write(root.join("valid.yaml"), "app: operon\nports:\n  - 8080\n").unwrap();
+    fs::write(root.join("valid.toml"), "[pkg]\nname = \"operon\"\n").unwrap();
+    fs::write(
+        root.join("valid.xml"),
+        "<root attr=\"v\"><child>hi</child></root>",
+    )
+    .unwrap();
+
+    fs::write(root.join("invalid.json"), "{\n  \"a\": \n}").unwrap();
+    fs::write(root.join("invalid.toml"), "name = \"unterminated\n").unwrap();
+    fs::write(root.join("invalid.xml"), "<root><unclosed></root>").unwrap();
+    let bad_json = parse_structured(StructuredFormat::Json, "{\n  \"a\": \n}");
+    assert!(bad_json.error.as_ref().is_some_and(|e| e.line >= 2));
+    let bad_toml = parse_structured(StructuredFormat::Toml, "name = \"unterminated\n");
+    assert!(bad_toml.error.is_some());
+    let bad_xml = parse_structured(StructuredFormat::Xml, "<root><unclosed></root>");
+    assert!(bad_xml.error.is_some());
+
+    // Standalone .diff & .patch (git format-patch preamble)
+    let patch_text = concat!(
+        "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n",
+        "Subject: [PATCH] Update greeting\n\n---\n",
+        "diff --git a/greet.txt b/greet.txt\n",
+        "--- a/greet.txt\n+++ b/greet.txt\n@@ -1 +1 @@\n-hello\n+world\n"
+    );
+    fs::write(root.join("fix.patch"), patch_text).unwrap();
+    assert_eq!(parse_standalone_diff(patch_text).len(), 1);
+
+    // All 6 raster image formats (PNG, JPEG, GIF, WebP, BMP, ICO)
+    let mut img_names = Vec::new();
+    for (name, fmt) in [
+        ("pic.png", image::ImageFormat::Png),
+        ("pic.jpg", image::ImageFormat::Jpeg),
+        ("pic.gif", image::ImageFormat::Gif),
+        ("pic.webp", image::ImageFormat::WebP),
+        ("pic.bmp", image::ImageFormat::Bmp),
+        ("pic.ico", image::ImageFormat::Ico),
+    ] {
+        let encoded = stage2_encode_image(fmt, 32, 32);
+        fs::write(root.join(name), &encoded).unwrap();
+        let outcome = read_file_for_editing(&root, Path::new(name)).unwrap();
+        assert!(
+            matches!(
+                outcome,
+                FileOpenOutcome::Image {
+                    width: 32,
+                    height: 32,
+                    ..
+                }
+            ),
+            "failed to decode {name}"
+        );
+        img_names.push(name);
+    }
+
+    // SVG with transforms, shapes, and path
+    let svg_src = concat!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"120\" viewBox=\"0 0 160 120\">",
+        "<g transform=\"translate(10,10) scale(1.2)\">",
+        "<rect x=\"0\" y=\"0\" width=\"40\" height=\"30\" fill=\"#2288ff\" stroke=\"#000000\"/>",
+        "<circle cx=\"70\" cy=\"25\" r=\"15\" fill=\"#ff8800\"/>",
+        "<path d=\"M 10 60 L 60 60 L 35 90 Z\" fill=\"#22aa44\"/>",
+        "</g></svg>"
+    );
+    fs::write(root.join("vector.svg"), svg_src).unwrap();
+    assert!(parse_svg(svg_src).items.len() >= 3);
+
+    // CSV & TSV with BOM, quotes, escaped "", embedded newline
+    let csv_src = "\u{FEFF}name,role,score\n\"Alice \"\"A\"\"\",\"dev\nlead\",20\nBob,qa,10\n";
+    let tsv_src = "col1\tcol2\nx\t1\ny\t2\n";
+    fs::write(root.join("table.csv"), csv_src).unwrap();
+    fs::write(root.join("table.tsv"), tsv_src).unwrap();
+    let parsed_csv = parse_tabular(csv_src, ',');
+    assert_eq!(parsed_csv.headers, vec!["name", "role", "score"]);
+    assert_eq!(parsed_csv.rows.len(), 2);
+    assert_eq!(parsed_csv.rows[0][0], "Alice \"A\"");
+    assert_eq!(parsed_csv.rows[0][1], "dev\nlead");
+
+    // Real PDF document
+    fs::write(
+        root.join("doc.pdf"),
+        stage2_build_minimal_pdf("Operon PDF Acceptance"),
+    )
+    .unwrap();
+    let pdf_cache = crate::viewer::media_pdf::PdfRenderCache::new(&root.join("doc.pdf"));
+    let pdf_hits = pdf_cache.search_text("Acceptance").unwrap();
+    assert_eq!(pdf_hits.len(), 1);
+    assert_eq!(pdf_hits[0].page_index, 0);
+
+    // Real WAV audio + MP4/MKV media fixtures
+    fs::write(
+        root.join("sound.wav"),
+        stage2_build_minimal_wav(44_100, 11_025),
+    )
+    .unwrap();
+    fs::write(
+        root.join("clip.mp4"),
+        b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+    )
+    .unwrap();
+    fs::write(root.join("clip.mkv"), b"\x1A\x45\xDF\xA3matroska_stub").unwrap();
+
+    // Real ZIP (text + PNG inside DEFLATE) & TAR.GZ
+    let inner_png = stage2_encode_image(image::ImageFormat::Png, 8, 8);
+    let zip_bytes = stage2_build_zip(&[
+        Stage2ZipInput {
+            name: "docs/readme.txt",
+            payload: b"zip readme content",
+            method: 8,
+            declared_uncompressed_override: None,
+        },
+        Stage2ZipInput {
+            name: "assets/icon.png",
+            payload: &inner_png,
+            method: 0,
+            declared_uncompressed_override: None,
+        },
+    ]);
+    fs::write(root.join("pack.zip"), &zip_bytes).unwrap();
+    let zip_text =
+        preview_archive_entry(&root.join("pack.zip"), ArchiveKind::Zip, "docs/readme.txt");
+    assert_eq!(zip_text.text.as_deref(), Some("zip readme content"));
+    let zip_img =
+        preview_archive_entry(&root.join("pack.zip"), ArchiveKind::Zip, "assets/icon.png");
+    assert!(matches!(zip_img.image_bytes, Some((_, 8, 8))));
+
+    let tgz_bytes = stage2_build_tar_gz(&[("src/hello.txt", b"hello from tar gz")]);
+    fs::write(root.join("pack.tar.gz"), &tgz_bytes).unwrap();
+    let tgz_text = preview_archive_entry(
+        &root.join("pack.tar.gz"),
+        ArchiveKind::TarGz,
+        "src/hello.txt",
+    );
+    assert_eq!(tgz_text.text.as_deref(), Some("hello from tar gz"));
+
+    // Binary / Hex: magic detection + chunk-boundary pattern search
+    let mut bin_buf = vec![0xCF, 0xFA, 0xED, 0xFE, 0x00, 0x01]; // Mach-O 64 LE
+    bin_buf.resize(70_000, 0x11);
+    bin_buf[65_534..65_538].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]); // straddles 64 KiB boundary
+    fs::write(root.join("macho.bin"), &bin_buf).unwrap();
+    let hex_src = match read_file_for_editing(&root, Path::new("macho.bin")).unwrap() {
+        FileOpenOutcome::BinaryHex(h) => h,
+        other => panic!("expected BinaryHex, got {other:?}"),
+    };
+    assert_eq!(hex_src.magic, FileMagicKind::MachO);
+    assert_eq!(
+        hex_src
+            .search_pattern_sync(&[0xDE, 0xAD, 0xBE, 0xEF], 0)
+            .unwrap(),
+        Some(65_534)
+    );
+    assert_eq!(
+        detect_magic_kind(&[0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00]),
+        FileMagicKind::Wasm
+    );
+
+    // Open and headlessly render EVERY fixture in OperonApp
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let mut all_files = vec![
+        "code.rs",
+        "code.ts",
+        "code.py",
+        "code.sh",
+        "style.scss",
+        "msg.proto",
+        "valid.json",
+        "valid.jsonl",
+        "valid.yaml",
+        "valid.toml",
+        "valid.xml",
+        "invalid.json",
+        "invalid.toml",
+        "invalid.xml",
+        "fix.patch",
+        "vector.svg",
+        "table.csv",
+        "table.tsv",
+        "doc.pdf",
+        "sound.wav",
+        "clip.mp4",
+        "clip.mkv",
+        "pack.zip",
+        "pack.tar.gz",
+        "macho.bin",
+    ];
+    all_files.extend(img_names);
+
+    for rel in all_files {
+        let outcome = read_file_for_editing(&root, Path::new(rel)).unwrap();
+        app.open_document(&project, PathBuf::from(rel));
+        let doc_id = project_document(&project, rel);
+        app.apply_opened_file(&doc_id, Ok(outcome));
+        app.active_document = Some(doc_id.clone());
+
+        // Exercise interactive table sort/filter and hex jump on their respective documents
+        if rel == "table.csv" {
+            if let Some(RichViewerUiState::Tabular(ts)) = app.rich_viewer_states.get_mut(&doc_id) {
+                ts.filter_query = String::from("Alice");
+                ts.sort_col = Some(2);
+                ts.sort_ascending = Some(false);
+            }
+        } else if rel == "macho.bin" {
+            if let Some(RichViewerUiState::BinaryHex(hs)) = app.rich_viewer_states.get_mut(&doc_id)
+            {
+                hs.offset_input = String::from("0x10000");
+                hs.pending_jump_row = Some(4096);
+            }
+        } else if rel == "pic.png" {
+            if let Some(RichViewerUiState::Image(is)) = app.rich_viewer_states.get_mut(&doc_id) {
+                is.zoom = ZoomMode::Scale(100);
+                is.checkerboard = true;
+            }
+        }
+
+        let out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, app.store.theme.palette(), 560.0);
+            });
+        });
+        assert!(!out.shapes.is_empty(), "format {rel} produced no shapes");
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+// --- Gate 2 Regression Tests ---
+
+fn gate2_collect_shape_y_bounds(shape: &egui::epaint::Shape, min_y: &mut f32, max_y: &mut f32) {
+    match shape {
+        egui::epaint::Shape::Vec(list) => {
+            for s in list {
+                gate2_collect_shape_y_bounds(s, min_y, max_y);
+            }
+        }
+        egui::epaint::Shape::Text(_)
+        | egui::epaint::Shape::Path(_)
+        | egui::epaint::Shape::LineSegment { .. } => {
+            let rect = shape.visual_bounding_rect();
+            if rect.is_positive() && rect.min.y.is_finite() && rect.max.y.is_finite() {
+                *min_y = min_y.min(rect.min.y);
+                *max_y = max_y.max(rect.max.y);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn gate2_assert_all_shapes_finite(shape: &egui::epaint::Shape) {
+    match shape {
+        egui::epaint::Shape::Vec(list) => {
+            for s in list {
+                gate2_assert_all_shapes_finite(s);
+            }
+        }
+        _ => {
+            let rect = shape.visual_bounding_rect();
+            assert!(
+                rect.min.x.is_finite()
+                    && rect.min.y.is_finite()
+                    && rect.max.x.is_finite()
+                    && rect.max.y.is_finite(),
+                "non-finite shape bounding rect: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+pub(crate) fn regression_gate2_r2_markdown_mermaid_latex_and_split_sync() {
+    // 1. Mermaid CJK/UTF-8 flowchart nodes and edges without byte-index slicing panic
+    let cjk_src = "flowchart TD\n  \u{958B}\u{59CB} --> \u{7D42}\u{4E86}\n  A[\u{958B}\u{59CB}] --> \u{65E5}\u{672C}\u{8A9E}";
+    let m_doc = parse_mermaid(cjk_src);
+    match &m_doc.kind {
+        MermaidDiagramKind::Flowchart { nodes, edges, .. } => {
+            assert!(nodes.iter().any(|n| n.label == "\u{958B}\u{59CB}"));
+            assert!(nodes.iter().any(|n| n.label == "\u{7D42}\u{4E86}"));
+            assert!(nodes.iter().any(|n| n.label == "\u{65E5}\u{672C}\u{8A9E}"));
+            assert_eq!(edges.len(), 2);
+        }
+        other => panic!("expected Flowchart for CJK mermaid, got {other:?}"),
+    }
+
+    // 2. Markdown inline math backslash UTF-8 & edge cases
+    let spans_pi = parse_markdown_spans("$\\π$");
+    assert!(spans_pi
+        .iter()
+        .any(|s| matches!(s, MarkdownSpan::MathInline(expr) if expr == "\\π")));
+    let spans_yen = parse_markdown_spans("$100\\\u{5186}$");
+    assert!(!spans_yen.is_empty());
+
+    // 3. Nested 4-backtick outer fence containing 3-backtick inner fence
+    let nested_md = "````md\n```rust\nfn inside() {}\n```\n````\n";
+    let blocks = parse_markdown(nested_md);
+    assert_eq!(blocks.len(), 1);
+    match &blocks[0] {
+        MarkdownBlock::Code { language, lines } => {
+            assert_eq!(language, "md");
+            assert_eq!(lines, &vec!["```rust", "fn inside() {}", "```"]);
+        }
+        other => panic!("expected single Code block for nested fences, got {other:?}"),
+    }
+
+    // 4. Code-span + currency math + inline $$x$$
+    let code_currency = parse_markdown_spans("Cost $50 and `$x$`");
+    assert!(
+        code_currency
+            .iter()
+            .all(|s| !matches!(s, MarkdownSpan::MathInline(_))),
+        "currency + code span must not parse as MathInline: {code_currency:?}"
+    );
+    assert!(code_currency
+        .iter()
+        .any(|s| matches!(s, MarkdownSpan::Code(c) if c == "$x$")));
+
+    let paren_currency = parse_markdown_spans("Price $50 (see $x$)");
+    assert!(
+        paren_currency
+            .iter()
+            .any(|s| matches!(s, MarkdownSpan::MathInline(e) if e == "x")),
+        "expected $x$ to parse as MathInline after currency $50: {paren_currency:?}"
+    );
+    assert!(
+        !paren_currency
+            .iter()
+            .any(|s| matches!(s, MarkdownSpan::MathInline(e) if e.contains("50"))),
+        "currency $50 must not swallow $x$: {paren_currency:?}"
+    );
+
+    let inline_dd = parse_markdown_spans("Inline $$x + y$$ here");
+    assert!(inline_dd
+        .iter()
+        .any(|s| matches!(s, MarkdownSpan::MathInline(e) if e == "x + y")));
+
+    // 5. LaTeX tall 6-row pmatrix stays inside its Frame vertical bounds
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let app_for_palette = test_app(temporary_directory("gate2-latex").join("s.json"));
+    let palette = app_for_palette.store.theme.palette();
+    let tall_latex = parse_latex(
+        "\\begin{pmatrix} 1 \\\\ 2 \\\\ 3 \\\\ 4 \\\\ 5 \\\\ 6 \\end{pmatrix}",
+        true,
+    );
+    assert!(tall_latex.error.is_none());
+    let mut outer_rect = egui::Rect::NOTHING;
+    let out_latex = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let resp = egui::Frame::new().show(ui, |ui| {
+                paint_latex(ui, &tall_latex, palette);
+            });
+            outer_rect = resp.response.rect;
+        });
+    });
+    let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+    for clipped in &out_latex.shapes {
+        gate2_collect_shape_y_bounds(&clipped.shape, &mut min_y, &mut max_y);
+    }
+    assert!(min_y.is_finite() && max_y.is_finite());
+    assert!(
+        min_y >= outer_rect.top() - 2.0 && max_y <= outer_rect.bottom() + 2.0,
+        "tall 6-row pmatrix leaked outside frame bounds: shapes=({min_y}, {max_y}) vs frame=({}, {})",
+        outer_rect.top(),
+        outer_rect.bottom()
+    );
+
+    // 6. EditorView::Split proportional scroll_sync + 16 KiB boundary ScrollArea continuity
+    let root = temporary_directory("gate2-r2-split");
+    let mut long_md = String::from("# Long Split\n\n");
+    for i in 0..160usize {
+        long_md.push_str(&format!("Paragraph line {i} with enough prose.\n\n"));
+    }
+    assert!(long_md.len() <= 16 * 1024);
+    let (mut app, project, doc_root) = app_with_open_file("split-sync", "split.md", &long_md);
+    let doc_id = app.open_documents[0].id();
+    app.editor_view = EditorView::Split;
+
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerMoved(egui::pos2(80.0, 160.0))],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    // Scroll the left editor pane via MouseWheel and verify proportional preview follower moves
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(80.0, 160.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -300.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    let sync_state = app.markdown_split_states.get(&doc_id).unwrap();
+    assert!(
+        sync_state.editor_offset_y > 0.0,
+        "editor scroll should advance via wheel: {}",
+        sync_state.editor_offset_y
+    );
+    assert!(
+        sync_state.pending_preview_offset_y.is_some_and(|y| y > 0.0)
+            || sync_state.last_preview_offset_y > 0.0,
+        "proportional scroll_sync must move preview follower offset"
+    );
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    assert!(
+        app.markdown_split_states
+            .get(&doc_id)
+            .unwrap()
+            .last_preview_offset_y
+            > 0.0,
+        "follower preview ScrollArea must apply pending offset on next frame"
+    );
+
+    // Grow across 16 KiB boundary into async Preview, wait for initial async render, scroll down,
+    // then edit again and verify unified `("document-preview", document)` ScrollArea preserves offset.
+    app.editor_view = EditorView::Preview;
+    while app.open_documents[0].buffer.len() <= 20 * 1024 {
+        app.open_documents[0]
+            .buffer
+            .push_str("Extra paragraph to cross 16 KiB async threshold.\n\n");
+    }
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    if app
+        .background_tasks
+        .contains(&BackgroundKey::MarkdownRender(doc_id.clone()))
+    {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::MarkdownRender(doc_id.clone()),
+            Duration::from_secs(10),
+        );
+    }
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerMoved(egui::pos2(160.0, 160.0))],
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    let mut scrolled_out = egui::FullOutput::default();
+    for _ in 0..3 {
+        scrolled_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(160.0, 160.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -500.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_editor(ui, &project, palette, 260.0);
+                });
+            },
+        );
+    }
+    assert!(
+        !painted_texts(&scrolled_out)
+            .iter()
+            .any(|t| t.contains("Long Split")),
+        "async preview should have scrolled past the top heading"
+    );
+
+    // Edit > 16 KiB buffer while scrolled and verify offset survives async re-render
+    app.open_documents[0]
+        .buffer
+        .push_str("\n## Appended Async Heading\n");
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    if app
+        .background_tasks
+        .contains(&BackgroundKey::MarkdownRender(doc_id.clone()))
+    {
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::MarkdownRender(doc_id.clone()),
+            Duration::from_secs(10),
+        );
+    }
+    let out_async_after_edit = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 260.0);
+            });
+        },
+    );
+    assert!(
+        !painted_texts(&out_async_after_edit)
+            .iter()
+            .any(|t| t.contains("Long Split")),
+        "async preview must preserve scroll offset across live >16 KiB edits"
+    );
+
+    // 7. BackgroundKey::MarkdownRender panic recovery clears in_flight
+    app.markdown_async_renders.insert(
+        doc_id.clone(),
+        crate::app::file_viewer::AsyncMarkdownRenderState {
+            in_flight: true,
+            ..Default::default()
+        },
+    );
+    app.release_panicked_job(&BackgroundKey::MarkdownRender(doc_id.clone()), "boom");
+    assert!(
+        !app.markdown_async_renders.get(&doc_id).unwrap().in_flight,
+        "panic recovery must clear MarkdownRender in_flight"
+    );
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&doc_root).ok();
+}
+
+#[test]
+pub(crate) fn regression_gate2_r1_r4_archive_svg_paged_csv_stamp_media_and_xml() {
+    use std::io::Write as _;
+    let root = temporary_directory("gate2-r1-r4");
+
+    // 1. archive.rs: ZIP64 unchecked offset (z64_off > u64::MAX - 56) must not overflow/panic
+    {
+        let mut z = Vec::new();
+        // ZIP64 EOCD Locator (PK\x06\x07) with z64_off = u64::MAX - 10
+        z.extend_from_slice(b"PK\x06\x07");
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&(u64::MAX - 10).to_le_bytes());
+        z.extend_from_slice(&1u32.to_le_bytes());
+        // EOCD with u32::MAX markers
+        z.extend_from_slice(b"PK\x05\x06");
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&u16::MAX.to_le_bytes());
+        z.extend_from_slice(&u16::MAX.to_le_bytes());
+        z.extend_from_slice(&u32::MAX.to_le_bytes());
+        z.extend_from_slice(&u32::MAX.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        let p = root.join("z64_overflow.zip");
+        fs::write(&p, &z).unwrap();
+        let st = inspect_archive(
+            &p,
+            FileStamp {
+                len: z.len() as u64,
+                modified_nanos: 1,
+            },
+        );
+        assert!(st.error.is_some());
+    }
+
+    // 2. archive.rs: .tar.gz 50 MiB decompression bomb cap (compressed ~50 KB -> truncated == true)
+    {
+        let mut tar_bomb = Vec::new();
+        let name = b"zero_bomb.bin";
+        let payload_len = 50 * 1024 * 1024usize;
+        let mut hdr = [0u8; 512];
+        hdr[..name.len()].copy_from_slice(name);
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[108..116].copy_from_slice(b"0000000\0");
+        hdr[116..124].copy_from_slice(b"0000000\0");
+        let size_oct = format!("{payload_len:011o}\0");
+        hdr[124..136].copy_from_slice(size_oct.as_bytes());
+        hdr[136..148].copy_from_slice(b"00000000000\0");
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let checksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        hdr[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        tar_bomb.extend_from_slice(&hdr);
+
+        let tgz_path = root.join("bomb.tar.gz");
+        let f = fs::File::create(&tgz_path).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+        gz.write_all(&tar_bomb).unwrap();
+        let zeros = vec![0u8; 64 * 1024];
+        for _ in 0..(payload_len / zeros.len()) {
+            gz.write_all(&zeros).unwrap();
+        }
+        gz.write_all(&vec![0u8; 1024]).unwrap();
+        gz.finish().unwrap();
+
+        let stamp = FileStamp::from_metadata(&fs::metadata(&tgz_path).unwrap());
+        let st = inspect_archive(&tgz_path, stamp);
+        assert!(st.truncated, ".tar.gz bomb must set truncated == true");
+        let pv = preview_archive_entry(&tgz_path, ArchiveKind::TarGz, "zero_bomb.bin");
+        assert!(pv.error.is_some(), ".tar.gz bomb preview must fail safely");
+    }
+
+    // 3. archive.rs: PAX extended header >100-char filename & concatenated multi-stream .gz/.tar.gz
+    {
+        let long_name = format!("{}.txt", "a".repeat(116));
+        let pax_kv = format!("path={long_name}\n");
+        let mut total_len = pax_kv.len() + 2;
+        loop {
+            let rec = format!("{total_len} {pax_kv}");
+            if rec.len() == total_len {
+                break;
+            }
+            total_len = rec.len();
+        }
+        let pax_rec = format!("{total_len} {pax_kv}");
+        let mut tar_pax = Vec::new();
+        let mut pax_hdr = [0u8; 512];
+        pax_hdr[..11].copy_from_slice(b"PaxHeader/a");
+        pax_hdr[100..108].copy_from_slice(b"0000644\0");
+        pax_hdr[124..136].copy_from_slice(format!("{:011o}\0", pax_rec.len()).as_bytes());
+        pax_hdr[148..156].fill(b' ');
+        pax_hdr[156] = b'x';
+        pax_hdr[257..263].copy_from_slice(b"ustar\0");
+        pax_hdr[263..265].copy_from_slice(b"00");
+        let chk_x: u32 = pax_hdr.iter().map(|&b| u32::from(b)).sum();
+        pax_hdr[148..156].copy_from_slice(format!("{chk_x:06o}\0 ").as_bytes());
+        tar_pax.extend_from_slice(&pax_hdr);
+        tar_pax.extend_from_slice(pax_rec.as_bytes());
+        let rem_x = pax_rec.len() % 512;
+        if rem_x != 0 {
+            tar_pax.resize(tar_pax.len() + (512 - rem_x), 0);
+        }
+
+        let payload = b"pax long filename payload";
+        let mut file_hdr = [0u8; 512];
+        file_hdr[..9].copy_from_slice(b"truncated");
+        file_hdr[100..108].copy_from_slice(b"0000644\0");
+        file_hdr[124..136].copy_from_slice(format!("{:011o}\0", payload.len()).as_bytes());
+        file_hdr[148..156].fill(b' ');
+        file_hdr[156] = b'0';
+        file_hdr[257..263].copy_from_slice(b"ustar\0");
+        file_hdr[263..265].copy_from_slice(b"00");
+        let chk_f: u32 = file_hdr.iter().map(|&b| u32::from(b)).sum();
+        file_hdr[148..156].copy_from_slice(format!("{chk_f:06o}\0 ").as_bytes());
+        tar_pax.extend_from_slice(&file_hdr);
+        tar_pax.extend_from_slice(payload);
+        let rem_f = payload.len() % 512;
+        if rem_f != 0 {
+            tar_pax.resize(tar_pax.len() + (512 - rem_f), 0);
+        }
+        tar_pax.resize(tar_pax.len() + 1024, 0);
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&tar_pax).unwrap();
+        let pax_tgz = gz.finish().unwrap();
+        let pax_path = root.join("pax_long.tar.gz");
+        fs::write(&pax_path, &pax_tgz).unwrap();
+        let pax_state = inspect_archive(
+            &pax_path,
+            FileStamp {
+                len: pax_tgz.len() as u64,
+                modified_nanos: 1,
+            },
+        );
+        assert!(
+            pax_state.entries.iter().any(|e| e.path == long_name),
+            "PAX >100 char filename missing: {:?}",
+            pax_state.entries
+        );
+        let pax_preview = preview_archive_entry(&pax_path, ArchiveKind::TarGz, &long_name);
+        assert_eq!(
+            pax_preview.text.as_deref(),
+            Some("pax long filename payload")
+        );
+
+        // Concatenated multi-stream .gz & .tar.gz
+        let mut s1 = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        s1.write_all(b"part1-").unwrap();
+        let mut multi_gz = s1.finish().unwrap();
+        let mut s2 = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        s2.write_all(b"part2").unwrap();
+        multi_gz.extend_from_slice(&s2.finish().unwrap());
+        let mgz_path = root.join("multi.gz");
+        fs::write(&mgz_path, &multi_gz).unwrap();
+        let mgz_prev = preview_archive_entry(&mgz_path, ArchiveKind::Gzip, "multi");
+        assert_eq!(mgz_prev.text.as_deref(), Some("part1-part2"));
+
+        // Concatenated multi-stream .tar.gz (two gzip streams splitting a tar archive)
+        let mid = tar_pax.len() / 2;
+        let mut ts1 = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        ts1.write_all(&tar_pax[..mid]).unwrap();
+        let mut multi_tgz = ts1.finish().unwrap();
+        let mut ts2 = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        ts2.write_all(&tar_pax[mid..]).unwrap();
+        multi_tgz.extend_from_slice(&ts2.finish().unwrap());
+        let mtgz_path = root.join("multi.tar.gz");
+        fs::write(&mtgz_path, &multi_tgz).unwrap();
+        let mtgz_state = inspect_archive(
+            &mtgz_path,
+            FileStamp {
+                len: multi_tgz.len() as u64,
+                modified_nanos: 1,
+            },
+        );
+        assert!(mtgz_state.entries.iter().any(|e| e.path == long_name));
+    }
+
+    // 4. svg.rs: 25,000-vertex filled <path> fast cached triangulation + extreme 1e20/2e38 finite coords
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let mut app = test_app(root.join("store.json"));
+    let palette = app.store.theme.palette();
+
+    {
+        let mut d = String::from("M 500 500");
+        for i in 1..25_000usize {
+            let angle = (i as f64) * std::f64::consts::TAU / 25_000.0;
+            let r = if i % 2 == 0 { 400.0 } else { 350.0 };
+            let x = 500.0 + r * angle.cos();
+            let y = 500.0 + r * angle.sin();
+            d.push_str(&format!(" L {x:.2} {y:.2}"));
+        }
+        d.push_str(" Z");
+        let svg_25k = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\"><path d=\"{d}\" fill=\"#336699\"/></svg>"
+        );
+        let t_parse = Instant::now();
+        let doc_25k = parse_svg(&svg_25k);
+        assert!(
+            t_parse.elapsed() < Duration::from_secs(2),
+            "25k vertex SVG took too long: {:?}",
+            t_parse.elapsed()
+        );
+        let out_25k = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::viewer::svg::paint_svg(
+                    ui,
+                    &doc_25k,
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0)),
+                    palette,
+                );
+            });
+        });
+        assert!(!out_25k.shapes.is_empty());
+
+        let extreme_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 0 0 A 1e20 1e20 0 1 1 2e38 2e38 m 1e38 1e38 l 1e38 1e38\" fill=\"#ff0000\" stroke=\"#000000\"/></svg>";
+        let extreme_doc = parse_svg(extreme_svg);
+        let out_ext = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::viewer::svg::paint_svg(
+                    ui,
+                    &extreme_doc,
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 200.0)),
+                    palette,
+                );
+            });
+        });
+        for clipped in &out_ext.shapes {
+            gate2_assert_all_shapes_finite(&clipped.shape);
+        }
+    }
+
+    // 5. ui_paged_text_viewer uniform row height in show_rows (cached + uncached rows)
+    {
+        let paged_path = root.join("paged_uniform.txt");
+        let mut content = String::new();
+        for i in 0..4_000usize {
+            content.push_str(&format!("line {i:04}\n"));
+        }
+        fs::write(&paged_path, &content).unwrap();
+        let stamp = FileStamp::from_metadata(&fs::metadata(&paged_path).unwrap());
+        let source = Arc::new(PagedTextSource::open(&paged_path, stamp).unwrap());
+        let doc_id = DocumentId {
+            project: Uuid::new_v4(),
+            root: root.clone(),
+            path: PathBuf::from("paged_uniform.txt"),
+        };
+        let mut p_state = PagedTextViewerUiState::default();
+        // Jump past pre-warmed chunk 0 so visible rows are uncached placeholders ("読み込み中…")
+        p_state.pending_jump_row = Some(2500);
+        let out_uncached = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_paged_text_viewer(ui, &doc_id, &source, &mut p_state, palette, 400.0);
+            });
+        });
+        let mut y_tops: Vec<f32> = Vec::new();
+        for clipped in &out_uncached.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                y_tops.push(t.pos.y);
+            }
+        }
+        y_tops.sort_by(f32::total_cmp);
+        y_tops.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(
+            y_tops.len() >= 8,
+            "expected paged viewer rows, got {y_tops:?}"
+        );
+        let tail = &y_tops[y_tops.len() - 5..];
+        let expected_step = tail[1] - tail[0];
+        assert!(expected_step > 10.0, "unexpected row step {expected_step}");
+        for w in tail.windows(2) {
+            let step = w[1] - w[0];
+            assert!(
+                (step - expected_step).abs() < 1.0,
+                "paged viewer row spacing must be uniform: {step} vs {expected_step} in {tail:?}"
+            );
+        }
+    }
+
+    // 6. CSV/TSV total-order sort invariance on ["10", "2", "15px"] vs ["15px", "10", "2"]
+    {
+        let doc_a = Arc::new(parse_tabular("val\n10\n2\n15px\n", ','));
+        let doc_b = Arc::new(parse_tabular("val\n15px\n10\n2\n", ','));
+        let id_a = DocumentId {
+            project: Uuid::new_v4(),
+            root: root.clone(),
+            path: PathBuf::from("a.csv"),
+        };
+        let id_b = DocumentId {
+            project: Uuid::new_v4(),
+            root: root.clone(),
+            path: PathBuf::from("b.csv"),
+        };
+        let mut st_a = TabularViewerUiState::default();
+        st_a.sort_col = Some(0);
+        st_a.sort_ascending = Some(true);
+        let mut st_b = TabularViewerUiState::default();
+        st_b.sort_col = Some(0);
+        st_b.sort_ascending = Some(true);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_csv_table_viewer(ui, &id_a, &doc_a, &mut st_a, palette, 300.0);
+                ui_csv_table_viewer(ui, &id_b, &doc_b, &mut st_b, palette, 300.0);
+            });
+        });
+        let sorted_a: Vec<&str> = st_a
+            .visible_indices
+            .iter()
+            .map(|&i| doc_a.rows[i][0].as_str())
+            .collect();
+        let sorted_b: Vec<&str> = st_b
+            .visible_indices
+            .iter()
+            .map(|&i| doc_b.rows[i][0].as_str())
+            .collect();
+        assert_eq!(sorted_a, vec!["2", "10", "15px"]);
+        assert_eq!(sorted_a, sorted_b);
+    }
+
+    // 7. Split -> .rs fallback to EditorView::Edit
+    {
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: "split-rs".into(),
+            path: root.clone(),
+            added_at: now(),
+        };
+        app.store.projects.push(project.clone());
+        fs::write(root.join("note.md"), "# Hi").unwrap();
+        fs::write(root.join("lib.rs"), "pub fn x() {}\n").unwrap();
+
+        let md_id = project_document(&project, "note.md");
+        let rs_id = project_document(&project, "lib.rs");
+        app.open_document(&project, PathBuf::from("note.md"));
+        app.apply_opened_file(&md_id, Ok(FileOpenOutcome::Text("# Hi".into())));
+        app.background_tasks
+            .remove(&BackgroundKey::FileOpen(md_id.clone()));
+        app.editor_view = EditorView::Split;
+
+        app.open_document(&project, PathBuf::from("lib.rs"));
+        app.apply_opened_file(&rs_id, Ok(FileOpenOutcome::Text("pub fn x() {}\n".into())));
+        app.background_tasks
+            .remove(&BackgroundKey::FileOpen(rs_id.clone()));
+        app.active_document = Some(rs_id);
+
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_editor(ui, &project, palette, 400.0);
+            });
+        });
+        assert_eq!(app.editor_view, EditorView::Edit);
+
+        // 8. FileStamp fast-path on 128 KiB..2 MiB rich files + apply_saved_file stamp update
+        let big_json = format!(
+            "{{\"items\":[{}]}}",
+            vec!["123456"; 30_000].join(",") // ~210 KiB
+        );
+        fs::write(root.join("medium.json"), &big_json).unwrap();
+        let med_stamp = FileStamp::from_metadata(&fs::metadata(root.join("medium.json")).unwrap());
+        assert!(
+            read_file_for_editing_if_changed_with_stamp(
+                &root,
+                Path::new("medium.json"),
+                &big_json,
+                Some(med_stamp)
+            )
+            .unwrap()
+            .is_none(),
+            "matching FileStamp must fast-path 128 KiB..2 MiB rich files"
+        );
+
+        let new_stamp = FileStamp {
+            len: 999,
+            modified_nanos: 123_456_789,
+        };
+        app.apply_saved_file(&md_id, Some(new_stamp), Ok(String::from("# Saved")));
+        let md_doc = app.open_documents.iter().find(|d| d.id() == md_id).unwrap();
+        assert_eq!(md_doc.stamp, Some(new_stamp));
+    }
+
+    // 9. .m4a ftypM4A audio classification
+    let m4a_header = b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom";
+    assert_eq!(detect_magic_kind(m4a_header), FileMagicKind::M4a);
+    assert_eq!(
+        classify_rich_file(Path::new("audio.bin"), m4a_header),
+        RichFileKind::Audio
+    );
+
+    // 10. XML pretty escaping
+    let xml_escaped = parse_structured(
+        StructuredFormat::Xml,
+        "<root attr=\"a&quot;b&lt;c\">x &lt; y &amp; z</root>",
+    );
+    let pretty = xml_escaped.pretty.unwrap();
+    assert!(pretty.contains("attr=\"a&quot;b&lt;c\""), "{pretty}");
+    assert!(pretty.contains("x &lt; y &amp; z"), "{pretty}");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
+    let root = temporary_directory("gate2-r3-browser");
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "r3-reg".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
+    app.select_project(Some(project.id));
+
+    // 1. about:blank#top & URL space percent-encoding
+    assert_eq!(
+        normalize_browser_url("about:blank#top").unwrap(),
+        "about:blank#top"
+    );
+    assert_eq!(
+        normalize_browser_url("https://example.com/hello world?q=a b").unwrap(),
+        "https://example.com/hello%20world?q=a%20b"
+    );
+    assert_eq!(
+        normalize_browser_url("example.com/my page").unwrap(),
+        "https://example.com/my%20page"
+    );
+
+    // 2. open_local_html_in_operon_browser populates local_html_path immediately
+    let html_file = root.join("local_page.html");
+    fs::write(&html_file, "<title>Local</title><p>Body</p>").unwrap();
+    app.open_local_html_in_operon_browser(&html_file);
+    assert_eq!(app.page, Page::Browser);
+    assert_eq!(
+        app.browser
+            .active()
+            .and_then(|t| t.local_html_path.as_deref()),
+        Some(html_file.as_path())
+    );
+
+    // 3. webview_target_signature Back/Forward preservation after sync_from_native & root pop
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let tab_id = app.browser.active().unwrap().id;
+    assert!(app.browser.navigate_to("https://example.com/a").is_ok());
+    app.browser.sync_from_native(
+        tab_id,
+        &sys::WebViewSnapshot {
+            current_url: String::from("https://example.com/b"),
+            title: String::from("B"),
+            can_go_back: true,
+            can_go_forward: false,
+            is_loading: false,
+            estimated_progress: 1.0,
+            find_matches: None,
+            error: None,
+        },
+    );
+    assert!(app.browser.can_go_back());
+    assert!(!app.browser.can_go_forward());
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+    });
+    // Native back to root: native_can_go_back=false, native_can_go_forward=true
+    app.browser.sync_from_native(
+        tab_id,
+        &sys::WebViewSnapshot {
+            current_url: String::from("https://example.com/a"),
+            title: String::from("A"),
+            can_go_back: false,
+            can_go_forward: true,
+            is_loading: false,
+            estimated_progress: 1.0,
+            find_matches: None,
+            error: None,
+        },
+    );
+    assert!(!app.browser.can_go_back());
+    assert!(app.browser.can_go_forward());
+    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+    });
+    app.sync_native_overlays(&ctx);
+    assert_eq!(
+        app.webview_loaded_targets.get(&tab_id).map(String::as_str),
+        Some("url:https://example.com/a")
+    );
+
+    // 4. Cmd+F on Page::Browser is NOT swallowed by handle_terminal_search_keys when selected_session.is_some()
+    let sid = Uuid::new_v4();
+    app.selected_session = Some(sid);
+    app.page = Page::Browser;
+    let raw_cmd_f = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw_cmd_f, |ctx| {
+        app.handle_terminal_search_keys(ctx);
+        app.handle_app_shortcuts(ctx);
+    });
+    assert!(
+        app.browser.active().is_some_and(|t| t.find_open),
+        "Cmd+F on Page::Browser must open browser find bar"
+    );
+    assert!(
+        !app.terminal_search.get(&sid).is_some_and(|s| s.open),
+        "Cmd+F on Page::Browser must not open terminal search"
+    );
+
+    // 5. Reload/Close cleans up previous Html slots and active_media_tabs
+    let html_rel = PathBuf::from("doc.html");
+    fs::write(root.join(&html_rel), "<p>one</p>").unwrap();
+    let html_doc_id = project_document(&project, "doc.html");
+    app.open_document(&project, html_rel);
+    app.apply_opened_file(
+        &html_doc_id,
+        Ok(FileOpenOutcome::Html {
+            source: String::from("<p>one</p>"),
+            path: root.join("doc.html"),
+            stamp: FileStamp {
+                len: 10,
+                modified_nanos: 1,
+            },
+        }),
+    );
+    let first_html_tab = match &app
+        .open_documents
+        .iter()
+        .find(|d| d.id() == html_doc_id)
+        .unwrap()
+        .rich
+    {
+        Some(RichDocumentState::Html { tab_id, .. }) => *tab_id,
+        other => panic!("expected Html state, got {other:?}"),
+    };
+    app.webview_loaded_targets
+        .insert(first_html_tab, String::from("file:doc.html"));
+
+    // Reload replaces Html tab_id and removes previous tab_id from webview_loaded_targets
+    app.apply_opened_file(
+        &html_doc_id,
+        Ok(FileOpenOutcome::Html {
+            source: String::from("<p>two</p>"),
+            path: root.join("doc.html"),
+            stamp: FileStamp {
+                len: 10,
+                modified_nanos: 2,
+            },
+        }),
+    );
+    assert!(!app.webview_loaded_targets.contains_key(&first_html_tab));
+    let second_html_tab = match &app
+        .open_documents
+        .iter()
+        .find(|d| d.id() == html_doc_id)
+        .unwrap()
+        .rich
+    {
+        Some(RichDocumentState::Html { tab_id, .. }) => *tab_id,
+        _ => panic!("expected Html state after reload"),
+    };
+    app.webview_loaded_targets
+        .insert(second_html_tab, String::from("file:doc.html"));
+
+    let fake_media_tab = Uuid::new_v4();
+    app.active_media_tabs
+        .insert(html_doc_id.clone(), fake_media_tab);
+    app.on_document_closed_cleanup(&html_doc_id);
+    assert!(!app.webview_loaded_targets.contains_key(&second_html_tab));
+    assert!(!app.active_media_tabs.contains_key(&html_doc_id));
+
+    // 6. sys::media_player_sync audio retain/stop smoke on real WAV (no UAF/crash)
+    let wav_path = root.join("retain_smoke.wav");
+    fs::write(&wav_path, stage2_build_minimal_wav(44_100, 11_025)).unwrap();
+    let media_tab = Uuid::new_v4();
+    let snap1 = sys::media_player_sync(
+        media_tab,
+        &wav_path,
+        Some(true),
+        Some(0.0),
+        Some(0.25),
+        None,
+        false,
+    );
+    assert!(snap1.is_some(), "AVFoundation audio sync should initialize");
+    let _ = sys::media_player_sync(media_tab, &wav_path, Some(false), None, None, None, false);
+    sys::media_player_stop(media_tab);
+    sys::media_player_stop_all();
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn regression_gate2_targz_trailing_entry_past_8mb_and_bomb_cap() {
+    use std::io::Write as _;
+    let root = temporary_directory("gate2-targz-past8mb");
+
+    // 1. Legitimate .tar.gz with > 9 MiB low-ratio / incompressible data (ratio ~1x << 100x, <= 64 MiB)
+    // followed by a trailing "tail.txt" entry.
+    let mut big_random = vec![0u8; 9 * 1024 * 1024 + 512 * 1024];
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    for chunk in big_random.chunks_exact_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        chunk.copy_from_slice(&state.to_le_bytes());
+    }
+    let tail_payload = b"tail entry past 9 MiB";
+    let legit_bytes =
+        stage2_build_tar_gz(&[("blob_9_5mb.bin", &big_random), ("tail.txt", tail_payload)]);
+    let legit_path = root.join("legit_10mb.tar.gz");
+    fs::write(&legit_path, &legit_bytes).unwrap();
+    let legit_stamp = FileStamp::from_metadata(&fs::metadata(&legit_path).unwrap());
+
+    let listed = inspect_archive(&legit_path, legit_stamp);
+    assert!(
+        !listed.truncated && listed.error.is_none(),
+        "legitimate 9.5 MiB .tar.gz must not truncate: {listed:?}"
+    );
+    assert!(listed.entries.iter().any(|e| e.path == "tail.txt"));
+    let tail_preview = preview_archive_entry(&legit_path, ArchiveKind::TarGz, "tail.txt");
+    assert_eq!(
+        tail_preview.text.as_deref(),
+        Some("tail entry past 9 MiB"),
+        "preview_archive_entry must reach trailing entry past 8 MiB: {tail_preview:?}"
+    );
+
+    // 2. High-ratio (> 100x) .tar.gz bomb must still truncate on inspect and fail on preview
+    let bomb_zeros = vec![0u8; 20 * 1024 * 1024];
+    let mut tar_hdr = [0u8; 512];
+    let name = b"zero_bomb.bin";
+    tar_hdr[..name.len()].copy_from_slice(name);
+    tar_hdr[100..108].copy_from_slice(b"0000644\0");
+    tar_hdr[124..136].copy_from_slice(format!("{:011o}\0", bomb_zeros.len()).as_bytes());
+    tar_hdr[148..156].fill(b' ');
+    tar_hdr[156] = b'0';
+    tar_hdr[257..263].copy_from_slice(b"ustar\0");
+    tar_hdr[263..265].copy_from_slice(b"00");
+    let chk: u32 = tar_hdr.iter().map(|&b| u32::from(b)).sum();
+    tar_hdr[148..156].copy_from_slice(format!("{chk:06o}\0 ").as_bytes());
+
+    let bomb_path = root.join("ratio_bomb.tar.gz");
+    {
+        let f = fs::File::create(&bomb_path).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+        gz.write_all(&tar_hdr).unwrap();
+        gz.write_all(&bomb_zeros).unwrap();
+        gz.write_all(&vec![0u8; 1024]).unwrap();
+        gz.finish().unwrap();
+    }
+    let bomb_stamp = FileStamp::from_metadata(&fs::metadata(&bomb_path).unwrap());
+    let bomb_state = inspect_archive(&bomb_path, bomb_stamp);
+    assert!(bomb_state.truncated, "high-ratio >100x bomb must truncate");
+    let bomb_prev = preview_archive_entry(&bomb_path, ArchiveKind::TarGz, "zero_bomb.bin");
+    assert!(
+        bomb_prev.error.is_some() && bomb_prev.text.is_none(),
+        "high-ratio >100x bomb preview must be rejected: {bomb_prev:?}"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn regression_gate2_browser_focus_host_edge_triggered_only() {
+    let root = temporary_directory("gate2-browser-focus-edge");
+    let mut app = test_app(root.join("store.json"));
+    app.page = Page::Browser;
+    assert!(app.browser.navigate_to("https://example.com").is_ok());
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+
+    // 1. Cmd+L edge-triggers browser_url_needs_focus -> ui_browser_page focuses TextEdit & clears flag
+    let cmd_l = egui::RawInput {
+        screen_rect: Some(screen),
+        events: vec![egui::Event::Key {
+            key: egui::Key::L,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(cmd_l, |ctx| {
+        app.handle_app_shortcuts(ctx);
+        assert!(
+            app.browser_url_needs_focus,
+            "Cmd+L must edge-trigger browser_url_needs_focus"
+        );
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+        app.sync_native_overlays(ctx);
+    });
+    assert!(
+        !app.browser_url_needs_focus && !app.browser_find_needs_focus,
+        "ui_browser_page must consume focus trigger on the same frame"
+    );
+
+    // 2. Steady frames while URL TextEdit holds focus (ctx.egui_wants_keyboard_input() == true):
+    // neither focus flag re-arms and sync_native_overlays stays clean.
+    for _ in 0..3 {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(
+                    ctx.egui_wants_keyboard_input(),
+                    "focused URL TextEdit must keep egui_wants_keyboard_input == true"
+                );
+                assert!(
+                    !app.browser_url_needs_focus && !app.browser_find_needs_focus,
+                    "steady frames must not re-arm FocusHost triggers"
+                );
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_browser_page(ui, app.store.theme.palette());
+                });
+                app.sync_native_overlays(ctx);
+                assert!(!app.last_native_webview_active);
+            },
+        );
+    }
+
+    // 3. Cmd+F edge-triggers browser_find_needs_focus -> ui_browser_page focuses find input & clears flag
+    let cmd_f = egui::RawInput {
+        screen_rect: Some(screen),
+        events: vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(cmd_f, |ctx| {
+        app.handle_app_shortcuts(ctx);
+        assert!(
+            app.browser_find_needs_focus,
+            "Cmd+F must edge-trigger browser_find_needs_focus"
+        );
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.ui_browser_page(ui, app.store.theme.palette());
+        });
+        app.sync_native_overlays(ctx);
+    });
+    assert!(!app.browser_url_needs_focus && !app.browser_find_needs_focus);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 448 formal model check: exhaustively verifies `FileOpenOutcome`
+/// `raw_text()`/`stamp()` contracts, `apply_watched_file_with_stamp` dirty-edit
+/// preservation and stale-stamp rejection, and `EditorView` normalization across
+/// all 13 `FileOpenOutcome` variants, project/worktree roots, and view transitions.
+#[test]
+pub(crate) fn model_check_448_file_open_outcome_and_editor_view_invariants() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum OutcomeKind {
+        Text,
+        Image,
+        PagedText,
+        BinaryHex,
+        Svg,
+        Html,
+        Structured,
+        Tabular,
+        DiffDoc,
+        Pdf,
+        Media,
+        Archive,
+        Unopenable,
+    }
+
+    impl OutcomeKind {
+        const ALL: [Self; 13] = [
+            Self::Text,
+            Self::Image,
+            Self::PagedText,
+            Self::BinaryHex,
+            Self::Svg,
+            Self::Html,
+            Self::Structured,
+            Self::Tabular,
+            Self::DiffDoc,
+            Self::Pdf,
+            Self::Media,
+            Self::Archive,
+            Self::Unopenable,
+        ];
+
+        fn expects_raw_text(self) -> bool {
+            matches!(
+                self,
+                Self::Text
+                    | Self::Svg
+                    | Self::Html
+                    | Self::Structured
+                    | Self::Tabular
+                    | Self::DiffDoc
+            )
+        }
+
+        fn expects_stamp(self) -> bool {
+            !matches!(self, Self::Text | Self::Image | Self::Unopenable)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum ViewKind {
+        Edit,
+        Preview,
+        Split,
+        Diff,
+        Annotate,
+    }
+
+    impl ViewKind {
+        fn into_editor_view(self) -> EditorView {
+            match self {
+                Self::Edit => EditorView::Edit,
+                Self::Preview => EditorView::Preview,
+                Self::Split => EditorView::Split,
+                Self::Diff => EditorView::Diff,
+                Self::Annotate => EditorView::Annotate,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct ModelState {
+        outcome: OutcomeKind,
+        project_rooted: bool,
+        dirty: bool,
+        stamp_epoch: u8,
+        view: ViewKind,
+        external_change: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Event {
+        SwitchOutcome(OutcomeKind),
+        EditBuffer,
+        WatchUpdate { matching_stamp: bool },
+        Reload,
+        SelectView(ViewKind),
+    }
+
+    let root = temporary_directory("model-check-448");
+    let paged_path = root.join("paged.txt");
+    fs::write(&paged_path, "line 1\nline 2\n").unwrap();
+    let hex_path = root.join("blob.bin");
+    fs::write(&hex_path, b"\x00\x01\x02\x03").unwrap();
+    let svg_parsed = Arc::new(crate::viewer::parse_svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="5" height="5"/></svg>"#,
+    ));
+    let structured_parsed = Arc::new(crate::viewer::parse_structured(
+        crate::viewer::StructuredFormat::Json,
+        r#"{"a":1}"#,
+    ));
+    let tabular_parsed = Arc::new(crate::viewer::parse_tabular("a,b\n1,2\n", ','));
+    let diff_parsed = Arc::new(crate::viewer::parse_standalone_diff(""));
+    let base_stamp = FileStamp {
+        len: 10,
+        modified_nanos: 1,
+    };
+    let paged_src =
+        Arc::new(crate::viewer::PagedTextSource::open(&paged_path, base_stamp).unwrap());
+    let hex_src = Arc::new(
+        crate::viewer::PagedHexSource::open(&hex_path, base_stamp, FileMagicKind::Unknown).unwrap(),
+    );
+
+    let build_outcome = |kind: OutcomeKind, stamp_epoch: u8, tag: &str| -> FileOpenOutcome {
+        let stamp = FileStamp {
+            len: 10 + u64::from(stamp_epoch),
+            modified_nanos: 1 + u128::from(stamp_epoch),
+        };
+        match kind {
+            OutcomeKind::Text => FileOpenOutcome::Text(tag.to_owned()),
+            OutcomeKind::Image => FileOpenOutcome::Image {
+                bytes: vec![0x89, 0x50],
+                width: 2,
+                height: 2,
+            },
+            OutcomeKind::PagedText => FileOpenOutcome::PagedText(Arc::clone(&paged_src)),
+            OutcomeKind::BinaryHex => FileOpenOutcome::BinaryHex(Arc::clone(&hex_src)),
+            OutcomeKind::Svg => FileOpenOutcome::Svg {
+                source: tag.to_owned(),
+                parsed: Arc::clone(&svg_parsed),
+                stamp,
+            },
+            OutcomeKind::Html => FileOpenOutcome::Html {
+                source: tag.to_owned(),
+                path: root.join("index.html"),
+                stamp,
+            },
+            OutcomeKind::Structured => FileOpenOutcome::Structured {
+                text: tag.to_owned(),
+                parsed: Arc::clone(&structured_parsed),
+                stamp,
+            },
+            OutcomeKind::Tabular => FileOpenOutcome::Tabular {
+                text: tag.to_owned(),
+                table: Arc::clone(&tabular_parsed),
+                stamp,
+            },
+            OutcomeKind::DiffDoc => FileOpenOutcome::DiffDoc {
+                text: tag.to_owned(),
+                files: Arc::clone(&diff_parsed),
+                stamp,
+            },
+            OutcomeKind::Pdf => FileOpenOutcome::Pdf(Arc::new(crate::viewer::PdfDocumentState {
+                path: root.join("a.pdf"),
+                stamp,
+                page_count: 1,
+                encrypted: false,
+                error: None,
+            })),
+            OutcomeKind::Media => {
+                FileOpenOutcome::Media(Arc::new(crate::viewer::MediaDocumentState {
+                    path: root.join("a.mp4"),
+                    stamp,
+                    kind: crate::viewer::MediaKind::Video,
+                    metadata: crate::sys::MediaMetadata::default(),
+                    error: None,
+                }))
+            }
+            OutcomeKind::Archive => {
+                FileOpenOutcome::Archive(Arc::new(crate::viewer::ArchiveDocumentState {
+                    path: root.join("a.zip"),
+                    stamp,
+                    kind: crate::viewer::ArchiveKind::Zip,
+                    entries: Vec::new(),
+                    truncated: false,
+                    error: None,
+                }))
+            }
+            OutcomeKind::Unopenable => FileOpenOutcome::Unopenable(String::from("unopenable")),
+        }
+    };
+
+    let normalize_view = |view: ViewKind, project_rooted: bool, outcome: OutcomeKind| {
+        let supports_split = matches!(
+            outcome,
+            OutcomeKind::Text | OutcomeKind::Html | OutcomeKind::Svg
+        );
+        if !project_rooted && matches!(view, ViewKind::Diff | ViewKind::Annotate) {
+            ViewKind::Edit
+        } else if !supports_split && view == ViewKind::Split {
+            ViewKind::Edit
+        } else {
+            view
+        }
+    };
+
+    let mut events = vec![
+        Event::EditBuffer,
+        Event::WatchUpdate {
+            matching_stamp: true,
+        },
+        Event::WatchUpdate {
+            matching_stamp: false,
+        },
+        Event::Reload,
+        Event::SelectView(ViewKind::Edit),
+        Event::SelectView(ViewKind::Preview),
+        Event::SelectView(ViewKind::Split),
+        Event::SelectView(ViewKind::Diff),
+        Event::SelectView(ViewKind::Annotate),
+    ];
+    for kind in OutcomeKind::ALL {
+        events.push(Event::SwitchOutcome(kind));
+    }
+
+    let step = |s: &ModelState, ev: &Event| -> Option<ModelState> {
+        let mut next = *s;
+        match *ev {
+            Event::SwitchOutcome(kind) => {
+                next.outcome = kind;
+                next.dirty = false;
+                next.external_change = false;
+                next.view = normalize_view(next.view, next.project_rooted, kind);
+            }
+            Event::EditBuffer => {
+                if next.outcome.expects_raw_text() {
+                    next.dirty = true;
+                } else {
+                    return None;
+                }
+            }
+            Event::WatchUpdate { matching_stamp } => {
+                if matching_stamp {
+                    if next.dirty {
+                        next.external_change = true;
+                    } else {
+                        next.stamp_epoch = (next.stamp_epoch + 1) % 2;
+                        next.external_change = false;
+                    }
+                }
+            }
+            Event::Reload => {
+                next.dirty = false;
+                next.external_change = false;
+                next.stamp_epoch = (next.stamp_epoch + 1) % 2;
+            }
+            Event::SelectView(v) => {
+                next.view = normalize_view(v, next.project_rooted, next.outcome);
+            }
+        }
+        Some(next)
+    };
+
+    let app = std::cell::RefCell::new(test_app(root.join("store.json")));
+    let project_id = Uuid::new_v4();
+    let doc_id = DocumentId {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("sample.txt"),
+    };
+    app.borrow_mut().open_documents.push(OpenDocument {
+        project: project_id,
+        root: root.clone(),
+        path: PathBuf::from("sample.txt"),
+        branch: None,
+        project_rooted: false,
+        disk: String::from("v0"),
+        buffer: String::from("v0"),
+        read_only: None,
+        save_error: None,
+        external_change: false,
+        image_data: None,
+        viewer: None,
+        rich: None,
+        stamp: Some(base_stamp),
+    });
+
+    let invariant = |s: &ModelState| -> std::result::Result<(), String> {
+        let out = build_outcome(s.outcome, s.stamp_epoch, "v0");
+        if out.raw_text().is_some() != s.outcome.expects_raw_text() {
+            return Err(format!("raw_text mismatch for {:?}", s.outcome));
+        }
+        if out.stamp().is_some() != s.outcome.expects_stamp() {
+            return Err(format!("stamp mismatch for {:?}", s.outcome));
+        }
+        let editor_view = s.view.into_editor_view();
+        if !s.project_rooted && matches!(editor_view, EditorView::Diff | EditorView::Annotate) {
+            return Err(format!(
+                "non-project doc allowed {:?} on {:?}",
+                editor_view, s.outcome
+            ));
+        }
+        let supports_split = matches!(
+            s.outcome,
+            OutcomeKind::Text | OutcomeKind::Html | OutcomeKind::Svg
+        );
+        if !supports_split && editor_view == EditorView::Split {
+            return Err(format!("Split allowed on unsupported {:?}", s.outcome));
+        }
+        // Verify real `apply_watched_file_with_stamp` preserves dirty buffer and rejects stale stamps.
+        let doc_stamp = FileStamp {
+            len: 10 + u64::from(s.stamp_epoch),
+            modified_nanos: 1 + u128::from(s.stamp_epoch),
+        };
+        let stale_stamp = FileStamp {
+            len: doc_stamp.len + 99,
+            modified_nanos: doc_stamp.modified_nanos + 99,
+        };
+        let mut app = app.borrow_mut();
+        let doc = &mut app.open_documents[0];
+        doc.disk = String::from("disk-v0");
+        doc.buffer = if s.dirty {
+            String::from("user-edit")
+        } else {
+            String::from("disk-v0")
+        };
+        doc.read_only = None;
+        doc.external_change = false;
+        doc.stamp = Some(doc_stamp);
+        doc.project_rooted = s.project_rooted;
+
+        let incoming = build_outcome(s.outcome, s.stamp_epoch.wrapping_add(1), "disk-v1");
+        app.apply_watched_file_with_stamp(
+            &doc_id,
+            "disk-v0",
+            Some(stale_stamp),
+            Ok(Some(incoming.clone())),
+        );
+        let doc_after_stale = &app.open_documents[0];
+        if doc_after_stale.disk != "disk-v0"
+            || doc_after_stale.external_change
+            || doc_after_stale.stamp != Some(doc_stamp)
+        {
+            return Err(format!("stale stamp mutated document for {:?}", s.outcome));
+        }
+
+        app.apply_watched_file_with_stamp(&doc_id, "disk-v0", Some(doc_stamp), Ok(Some(incoming)));
+        let doc_after_live = &app.open_documents[0];
+        if s.dirty {
+            if doc_after_live.buffer != "user-edit" || !doc_after_live.external_change {
+                return Err(format!("dirty edit clobbered for {:?}", s.outcome));
+            }
+        } else if s.outcome.expects_raw_text() && doc_after_live.disk != "disk-v1" {
+            return Err(format!(
+                "clean watch did not adopt update for {:?}",
+                s.outcome
+            ));
+        }
+        Ok(())
+    };
+
+    for project_rooted in [false, true] {
+        let initial = ModelState {
+            outcome: OutcomeKind::Text,
+            project_rooted,
+            dirty: false,
+            stamp_epoch: 0,
+            view: ViewKind::Edit,
+            external_change: false,
+        };
+        let coverage = exhaustive_check(initial, &events, step, invariant, 4096);
+        assert!(
+            coverage.states >= 13 * 2,
+            "expected rich coverage across all 13 variants, got {}",
+            coverage.states
+        );
+    }
 
     fs::remove_dir_all(&root).ok();
 }

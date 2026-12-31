@@ -1,0 +1,11 @@
+# The evidence for Change 448: rich file viewer, Markdown extensions, built-in browser, and format support.
+digest: "208a1d7bbde41bf8"
+
+obligations:
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/448-rich-file-viewer-browser/mutations.py
+  - I2 formal-model :: cargo test --locked model_check_448_file_open_outcome_and_editor_view_invariants
+  - I3 empirical-test :: cargo test --locked perf_rich_viewer_
+  - I4 empirical-test :: cargo test --locked acceptance_
+  - I5 empirical-test :: cargo test --locked regression_gate2_
+  - I6 empirical-test :: cargo test --locked r1_right_pane_
+  - I7 empirical-test :: cargo test --locked r2_open_clicked_terminal_target_for_dispatch_and_context_menu

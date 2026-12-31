@@ -1,5 +1,23 @@
 use crate::*;
 
+/// Read-only asset state passed into `markdown_view_with_assets`.
+/// Actual file resolution and image decoding happen on background threads in
+/// `src/viewer/*` and `src/git.rs` so `src/ui/markdown_view.rs` never touches
+/// the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum MarkdownImageAsset {
+    Loaded {
+        texture_id: egui::TextureId,
+        size: [u32; 2],
+    },
+    Loading,
+    Error(String),
+}
+
+#[allow(dead_code)]
+pub(crate) type MarkdownAssetLookup = HashMap<String, MarkdownImageAsset>;
+
 /// One bounded cache for the one rendered document on screen, shaped like
 /// `EditorTextLayoutCache` next door and there for the same reason: parsing and
 /// highlighting are derived state, and the rendered view is the default for
@@ -46,6 +64,7 @@ enum CachedMarkdownLine {
 struct MarkdownBlockLayoutSlot {
     height: f32,
     galley: Option<CachedMarkdownLine>,
+    table_headers: Vec<Option<CachedMarkdownLine>>,
     table_cells: Vec<Option<CachedMarkdownLine>>,
 }
 
@@ -197,6 +216,10 @@ pub(crate) enum RenderedBlock {
         spans: Vec<MarkdownSpan>,
     },
     Quote(Vec<MarkdownSpan>),
+    NestedQuote {
+        depth: usize,
+        spans: Vec<MarkdownSpan>,
+    },
     Code {
         /// The info string as written, which is what the corner of the frame
         /// says. `fence_language` decides the colouring; this is the label.
@@ -205,14 +228,53 @@ pub(crate) enum RenderedBlock {
         /// did not — one field either way, because the frame draws one thing.
         job: LayoutJob,
     },
+    Mermaid(MermaidDocument),
+    MathBlock(LatexDocument),
     Rule,
     Table {
         header: Vec<String>,
+        header_spans: Vec<Vec<MarkdownSpan>>,
+        alignments: Vec<TableAlign>,
         rows: Vec<Vec<Vec<MarkdownSpan>>>,
+    },
+    FootnoteDef {
+        label: String,
+        spans: Vec<MarkdownSpan>,
     },
 }
 
 impl MarkdownPreviewCache {
+    #[allow(dead_code)]
+    pub(crate) fn matches_key(&self, text: &str, palette: &Palette) -> bool {
+        let colours = SyntaxColours::from(palette);
+        self.key
+            .as_ref()
+            .is_some_and(|key| key.text == text && key.colours == colours)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_rendered(
+        &mut self,
+        text: &str,
+        palette: &Palette,
+        document: RenderedMarkdown,
+    ) {
+        self.document = document;
+        self.key = Some(MarkdownPreviewKey {
+            text: text.to_owned(),
+            colours: SyntaxColours::from(palette),
+        });
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cached_document(&self) -> Option<&RenderedMarkdown> {
+        self.key.as_ref().map(|_| &self.document)
+    }
+
     pub(crate) fn document_for(&mut self, text: &str, palette: &Palette) -> &RenderedMarkdown {
         let colours = SyntaxColours::from(palette);
         let cache_hit = self
@@ -239,9 +301,19 @@ impl MarkdownPreviewCache {
     }
 }
 
+fn fence_keyword(info: &str) -> String {
+    info.split(|ch: char| ch.is_whitespace() || ch == ',')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 /// Parse a document all the way to the point where drawing it needs a frame.
 pub(crate) fn render_markdown(text: &str, palette: &Palette) -> RenderedMarkdown {
-    let blocks = parse_markdown(text)
+    let ast = parse_markdown_with_meta(text);
+    let mut table_idx = 0usize;
+    let blocks = ast
+        .blocks
         .into_iter()
         .map(|block| match block {
             MarkdownBlock::Heading { level, text } => RenderedBlock::Heading {
@@ -261,20 +333,52 @@ pub(crate) fn render_markdown(text: &str, palette: &Palette) -> RenderedMarkdown
                 spans: parse_markdown_spans(&text),
             },
             MarkdownBlock::Quote(text) => RenderedBlock::Quote(parse_markdown_spans(&text)),
-            MarkdownBlock::Code { language, lines } => RenderedBlock::Code {
-                // `Plain` is what `syntax_layout` reads as "leave this alone",
-                // and what it returns for it is the monospace body an
-                // unlabelled fence had before any of this existed.
-                job: syntax_layout(&lines.join("\n"), fence_language(&language), palette),
-                language,
+            MarkdownBlock::NestedQuote { depth, text } => RenderedBlock::NestedQuote {
+                depth,
+                spans: parse_markdown_spans(&text),
             },
+            MarkdownBlock::Code { language, lines } => {
+                let kw = fence_keyword(&language);
+                if kw == "mermaid" {
+                    RenderedBlock::Mermaid(parse_mermaid(&lines.join("\n")))
+                } else if matches!(kw.as_str(), "math" | "latex" | "katex") {
+                    RenderedBlock::MathBlock(parse_latex(&lines.join("\n"), true))
+                } else {
+                    // `Plain` is what `syntax_layout` reads as "leave this alone",
+                    // and what it returns for it is the monospace body an
+                    // unlabelled fence had before any of this existed.
+                    RenderedBlock::Code {
+                        job: syntax_layout(&lines.join("\n"), fence_language(&language), palette),
+                        language,
+                    }
+                }
+            }
+            MarkdownBlock::MathBlock(src) => RenderedBlock::MathBlock(parse_latex(&src, true)),
             MarkdownBlock::Rule => RenderedBlock::Rule,
-            MarkdownBlock::Table { header, rows } => RenderedBlock::Table {
-                header,
-                rows: rows
-                    .into_iter()
-                    .map(|row| row.iter().map(|cell| parse_markdown_spans(cell)).collect())
-                    .collect(),
+            MarkdownBlock::Table { header, rows } => {
+                let alignments = ast
+                    .table_alignments
+                    .get(table_idx)
+                    .cloned()
+                    .unwrap_or_default();
+                table_idx += 1;
+                let header_spans = header
+                    .iter()
+                    .map(|cell| parse_markdown_spans(cell))
+                    .collect();
+                RenderedBlock::Table {
+                    header,
+                    header_spans,
+                    alignments,
+                    rows: rows
+                        .into_iter()
+                        .map(|row| row.iter().map(|cell| parse_markdown_spans(cell)).collect())
+                        .collect(),
+                }
+            }
+            MarkdownBlock::FootnoteDef { label, text } => RenderedBlock::FootnoteDef {
+                label,
+                spans: parse_markdown_spans(&text),
             },
         })
         .collect();
@@ -282,6 +386,50 @@ pub(crate) fn render_markdown(text: &str, palette: &Palette) -> RenderedMarkdown
         blocks,
         layout_cache: std::sync::Mutex::default(),
     }
+}
+
+/// Collect unique image URLs/paths referenced in a rendered Markdown document so
+/// background workers can resolve and decode relative assets without any I/O in
+/// `src/ui/markdown_view.rs`.
+#[allow(dead_code)]
+pub(crate) fn collect_markdown_image_urls(document: &RenderedMarkdown) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut push_spans = |spans: &[MarkdownSpan]| {
+        for span in spans {
+            if let MarkdownSpan::Image { url, .. } = span {
+                if !url.is_empty() && !urls.iter().any(|existing| existing == url) {
+                    urls.push(url.clone());
+                }
+            }
+        }
+    };
+    for block in &document.blocks {
+        match block {
+            RenderedBlock::Heading { spans, .. }
+            | RenderedBlock::Paragraph(spans)
+            | RenderedBlock::Bullet { spans, .. }
+            | RenderedBlock::Quote(spans)
+            | RenderedBlock::NestedQuote { spans, .. }
+            | RenderedBlock::FootnoteDef { spans, .. } => push_spans(spans),
+            RenderedBlock::Table {
+                header_spans, rows, ..
+            } => {
+                for cell in header_spans {
+                    push_spans(cell);
+                }
+                for row in rows {
+                    for cell in row {
+                        push_spans(cell);
+                    }
+                }
+            }
+            RenderedBlock::Code { .. }
+            | RenderedBlock::Mermaid(_)
+            | RenderedBlock::MathBlock(_)
+            | RenderedBlock::Rule => {}
+        }
+    }
+    urls
 }
 
 fn estimated_block_height(block: &RenderedBlock) -> f32 {
@@ -293,9 +441,13 @@ fn estimated_block_height(block: &RenderedBlock) -> f32 {
                 32.0
             }
         }
-        RenderedBlock::Paragraph(_) => 26.0,
-        RenderedBlock::Bullet { .. } | RenderedBlock::Quote(_) => 24.0,
+        RenderedBlock::Paragraph(_) | RenderedBlock::FootnoteDef { .. } => 26.0,
+        RenderedBlock::Bullet { .. }
+        | RenderedBlock::Quote(_)
+        | RenderedBlock::NestedQuote { .. } => 24.0,
         RenderedBlock::Code { .. } => 64.0,
+        RenderedBlock::Mermaid(_) => 180.0,
+        RenderedBlock::MathBlock(_) => 56.0,
         RenderedBlock::Rule => 18.0,
         RenderedBlock::Table { rows, .. } => 28.0 + rows.len() as f32 * 24.0,
     }
@@ -308,6 +460,15 @@ fn estimated_block_height(block: &RenderedBlock) -> f32 {
 /// wrong format. It renders what agents write — headings, lists, checklists,
 /// fences, quotes, tables, links — and leaves anything else as the text it was.
 pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, palette: &Palette) {
+    markdown_view_with_assets(ui, document, palette, None);
+}
+
+pub(crate) fn markdown_view_with_assets(
+    ui: &mut egui::Ui,
+    document: &RenderedMarkdown,
+    palette: &Palette,
+    assets: Option<&MarkdownAssetLookup>,
+) {
     let avail_w = ui.available_width().max(1.0);
     let width_key = (avail_w.round() as u32).max(1);
     let ppp_bits = ui.ctx().pixels_per_point().to_bits();
@@ -389,6 +550,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         strong: true,
                         color: palette.text_strong,
                     },
+                    assets,
                     &mut slot.galley,
                     &mut frame_hits,
                     &mut frame_builds,
@@ -408,6 +570,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     spans,
                     palette,
                     MarkdownInk::body(palette),
+                    assets,
                     &mut slot.galley,
                     &mut frame_hits,
                     &mut frame_builds,
@@ -459,6 +622,7 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         spans,
                         palette,
                         MarkdownInk::body(palette),
+                        assets,
                         &mut slot.galley,
                         &mut frame_hits,
                         &mut frame_builds,
@@ -468,29 +632,34 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                 });
             }
             RenderedBlock::Quote(spans) => {
-                ui.add_space(SPACE_XS);
-                egui::Frame::new()
-                    .fill(palette.card)
-                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        markdown_line_cached(
-                            ui,
-                            (idx, 0),
-                            spans,
-                            palette,
-                            MarkdownInk {
-                                size: 14.0,
-                                strong: false,
-                                color: palette.text_muted,
-                            },
-                            &mut slot.galley,
-                            &mut frame_hits,
-                            &mut frame_builds,
-                            &mut frame_span_hits,
-                            &mut frame_span_builds,
-                        );
-                    });
+                paint_quote_block(
+                    ui,
+                    idx,
+                    1,
+                    spans,
+                    palette,
+                    assets,
+                    &mut slot.galley,
+                    &mut frame_hits,
+                    &mut frame_builds,
+                    &mut frame_span_hits,
+                    &mut frame_span_builds,
+                );
+            }
+            RenderedBlock::NestedQuote { depth, spans } => {
+                paint_quote_block(
+                    ui,
+                    idx,
+                    *depth,
+                    spans,
+                    palette,
+                    assets,
+                    &mut slot.galley,
+                    &mut frame_hits,
+                    &mut frame_builds,
+                    &mut frame_span_hits,
+                    &mut frame_span_builds,
+                );
             }
             RenderedBlock::Code { language, job } => {
                 ui.add_space(6.0);
@@ -528,12 +697,28 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                         }
                     });
             }
+            RenderedBlock::Mermaid(diagram) => {
+                ui.add_space(6.0);
+                paint_mermaid(ui, diagram, palette);
+            }
+            RenderedBlock::MathBlock(math) => {
+                ui.add_space(6.0);
+                paint_latex(ui, math, palette);
+            }
             RenderedBlock::Rule => {
                 ui.add_space(SPACE_SM);
                 ui.separator();
             }
-            RenderedBlock::Table { header, rows } => {
+            RenderedBlock::Table {
+                header,
+                header_spans,
+                alignments,
+                rows,
+            } => {
                 ui.add_space(SPACE_SM);
+                if slot.table_headers.len() != header.len() {
+                    slot.table_headers.resize_with(header.len(), || None);
+                }
                 let total_cells: usize = rows.iter().map(Vec::len).sum();
                 if slot.table_cells.len() != total_cells {
                     slot.table_cells.resize_with(total_cells, || None);
@@ -543,35 +728,97 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
                     .striped(true)
                     .spacing(egui::vec2(14.0, 5.0))
                     .show(ui, |ui| {
-                        for cell in header {
-                            let galley =
-                                aux_galleys.get_or_build(ui, 4, cell, 13.5, true, palette.text);
-                            ui.add(egui::Label::new(galley));
-                        }
-                        ui.end_row();
-                        for row in rows {
-                            for cell in row {
-                                if let Some(cell_slot) = slot.table_cells.get_mut(cell_idx) {
+                        let header_ink = MarkdownInk {
+                            size: 13.5,
+                            strong: true,
+                            color: palette.text_strong,
+                        };
+                        for (col_idx, h_spans) in header_spans.iter().enumerate() {
+                            let align =
+                                alignments.get(col_idx).copied().unwrap_or(TableAlign::None);
+                            paint_aligned_table_cell(ui, align, |ui| {
+                                if let Some(h_slot) = slot.table_headers.get_mut(col_idx) {
                                     markdown_line_cached(
                                         ui,
-                                        (idx, cell_idx + 1),
-                                        cell,
+                                        (idx, 10_000 + col_idx),
+                                        h_spans,
                                         palette,
-                                        MarkdownInk::body(palette),
-                                        cell_slot,
+                                        header_ink,
+                                        assets,
+                                        h_slot,
                                         &mut frame_hits,
                                         &mut frame_builds,
                                         &mut frame_span_hits,
                                         &mut frame_span_builds,
                                     );
                                 } else {
-                                    markdown_line(ui, cell, palette, MarkdownInk::body(palette));
+                                    markdown_line_with_assets(
+                                        ui, h_spans, palette, header_ink, assets,
+                                    );
                                 }
+                            });
+                        }
+                        ui.end_row();
+                        for row in rows {
+                            for (col_idx, cell) in row.iter().enumerate() {
+                                let align =
+                                    alignments.get(col_idx).copied().unwrap_or(TableAlign::None);
+                                paint_aligned_table_cell(ui, align, |ui| {
+                                    if let Some(cell_slot) = slot.table_cells.get_mut(cell_idx) {
+                                        markdown_line_cached(
+                                            ui,
+                                            (idx, cell_idx + 1),
+                                            cell,
+                                            palette,
+                                            MarkdownInk::body(palette),
+                                            assets,
+                                            cell_slot,
+                                            &mut frame_hits,
+                                            &mut frame_builds,
+                                            &mut frame_span_hits,
+                                            &mut frame_span_builds,
+                                        );
+                                    } else {
+                                        markdown_line_with_assets(
+                                            ui,
+                                            cell,
+                                            palette,
+                                            MarkdownInk::body(palette),
+                                            assets,
+                                        );
+                                    }
+                                });
                                 cell_idx += 1;
                             }
                             ui.end_row();
                         }
                     });
+            }
+            RenderedBlock::FootnoteDef { label, spans } => {
+                ui.add_space(SPACE_XS);
+                ui.horizontal_top(|ui| {
+                    let badge = format!("[^{label}]");
+                    let galley =
+                        aux_galleys.get_or_build(ui, 5, &badge, 12.0, true, palette.accent_soft);
+                    paint_aux(ui, galley, palette.accent_soft);
+                    markdown_line_cached(
+                        ui,
+                        (idx, 0),
+                        spans,
+                        palette,
+                        MarkdownInk {
+                            size: 13.0,
+                            strong: false,
+                            color: palette.text_muted,
+                        },
+                        assets,
+                        &mut slot.galley,
+                        &mut frame_hits,
+                        &mut frame_builds,
+                        &mut frame_span_hits,
+                        &mut frame_span_builds,
+                    );
+                });
             }
         }
         slot.height = (ui.cursor().top() - y_before - ui.spacing().item_spacing.y).max(0.0);
@@ -596,12 +843,109 @@ pub(crate) fn markdown_view(ui: &mut egui::Ui, document: &RenderedMarkdown, pale
 }
 
 #[allow(clippy::too_many_arguments)]
+fn paint_quote_block(
+    ui: &mut egui::Ui,
+    idx: usize,
+    depth: usize,
+    spans: &[MarkdownSpan],
+    palette: &Palette,
+    assets: Option<&MarkdownAssetLookup>,
+    slot: &mut Option<CachedMarkdownLine>,
+    hits: &mut usize,
+    builds: &mut usize,
+    span_hits: &mut usize,
+    span_builds: &mut usize,
+) {
+    ui.add_space(SPACE_XS);
+    ui.horizontal_top(|ui| {
+        if depth > 1 {
+            ui.add_space(((depth - 1) as f32) * 14.0);
+        }
+        let resp = egui::Frame::new()
+            .fill(palette.card)
+            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+            .inner_margin(egui::Margin {
+                left: 12,
+                right: 10,
+                top: 6,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                markdown_line_cached(
+                    ui,
+                    (idx, 0),
+                    spans,
+                    palette,
+                    MarkdownInk {
+                        size: 14.0,
+                        strong: false,
+                        color: palette.text_muted,
+                    },
+                    assets,
+                    slot,
+                    hits,
+                    builds,
+                    span_hits,
+                    span_builds,
+                );
+            })
+            .response;
+        let bar_x = resp.rect.left() + 3.0;
+        ui.painter().vline(
+            bar_x,
+            (resp.rect.top() + 4.0)..=(resp.rect.bottom() - 4.0),
+            egui::Stroke::new(2.5, palette.accent_soft),
+        );
+    });
+}
+
+fn paint_aligned_table_cell(
+    ui: &mut egui::Ui,
+    align: TableAlign,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    match align {
+        TableAlign::Center => {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), add_contents);
+        }
+        TableAlign::Right => {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), add_contents);
+        }
+        TableAlign::Left | TableAlign::None => {
+            add_contents(ui);
+        }
+    }
+}
+
+fn has_widget_spans(spans: &[MarkdownSpan]) -> bool {
+    spans.iter().any(|span| {
+        matches!(
+            span,
+            MarkdownSpan::Link { .. } | MarkdownSpan::Image { .. } | MarkdownSpan::MathInline(_)
+        )
+    })
+}
+
+fn has_only_link_widgets(spans: &[MarkdownSpan]) -> bool {
+    spans
+        .iter()
+        .any(|span| matches!(span, MarkdownSpan::Link { .. }))
+        && !spans.iter().any(|span| {
+            matches!(
+                span,
+                MarkdownSpan::Image { .. } | MarkdownSpan::MathInline(_)
+            )
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn markdown_line_cached(
     ui: &mut egui::Ui,
     line_salt: (usize, usize),
     spans: &[MarkdownSpan],
     palette: &Palette,
     ink: MarkdownInk,
+    assets: Option<&MarkdownAssetLookup>,
     slot: &mut Option<CachedMarkdownLine>,
     hits: &mut usize,
     builds: &mut usize,
@@ -610,10 +954,18 @@ fn markdown_line_cached(
 ) {
     let avail_w = ui.available_width();
     let width_bits = avail_w.to_bits();
-    if spans
-        .iter()
-        .any(|span| matches!(span, MarkdownSpan::Link { .. }))
-    {
+
+    if spans.iter().any(|span| {
+        matches!(
+            span,
+            MarkdownSpan::Image { .. } | MarkdownSpan::MathInline(_)
+        )
+    }) {
+        markdown_line_with_assets(ui, spans, palette, ink, assets);
+        return;
+    }
+
+    if has_only_link_widgets(spans) {
         let line_id = ui.scope_id().with(("md-line", line_salt));
         let paint_cached_spans = |ui: &mut egui::Ui,
                                   origin: egui::Pos2,
@@ -779,25 +1131,90 @@ pub(crate) struct MarkdownInk {
     pub(crate) color: Color32,
 }
 
+fn paint_inline_image(
+    ui: &mut egui::Ui,
+    alt: &str,
+    url: &str,
+    palette: &Palette,
+    assets: Option<&MarkdownAssetLookup>,
+) {
+    match assets.and_then(|map| map.get(url)) {
+        Some(MarkdownImageAsset::Loaded { texture_id, size }) => {
+            let max_w = ui.available_width().clamp(64.0, 640.0);
+            let max_h = 420.0;
+            let raw_w = (size[0].max(1)) as f32;
+            let raw_h = (size[1].max(1)) as f32;
+            let scale = (max_w / raw_w).min(max_h / raw_h).min(1.0);
+            let disp = egui::vec2(raw_w * scale, raw_h * scale);
+            let resp = ui.add(
+                egui::Image::new(egui::load::SizedTexture::new(*texture_id, disp))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+            );
+            let hover = if alt.is_empty() { url } else { alt };
+            let _ = resp.on_hover_text(hover);
+        }
+        Some(MarkdownImageAsset::Loading) => {
+            paint_image_placeholder(ui, alt, url, "...", palette, palette.text_muted);
+        }
+        Some(MarkdownImageAsset::Error(err)) => {
+            paint_image_placeholder(ui, alt, err, ICON_ATTENTION, palette, palette.warning);
+        }
+        None => {
+            paint_image_placeholder(ui, alt, url, ICON_IMAGE, palette, palette.text_muted);
+        }
+    }
+}
+
+fn paint_image_placeholder(
+    ui: &mut egui::Ui,
+    alt: &str,
+    detail: &str,
+    icon: &str,
+    palette: &Palette,
+    tint: Color32,
+) {
+    let label = if alt.is_empty() { detail } else { alt };
+    let resp = egui::Frame::new()
+        .fill(palette.card)
+        .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon).size(12.5).color(tint));
+                ui.label(RichText::new(label).size(12.5).color(palette.text));
+            });
+        })
+        .response;
+    if !detail.is_empty() && detail != label {
+        let _ = resp.on_hover_text(detail);
+    }
+}
+
 /// One line of Markdown with its inline markers applied.
 ///
 /// egui lays a paragraph out as one widget, so a line that mixes bold, code,
 /// and a link has to be one job rather than a row of labels — a row would let
-/// the line break between the pieces instead of inside them. A link is the one
-/// exception: it has to be its own widget to be clickable.
-///
-/// Takes runs rather than text: finding them is a parse, the parse does not
-/// depend on the frame, and this is called once per block per frame.
+/// the line break between the pieces instead of inside them. A link, inline
+/// image, or inline LaTeX run is its own widget inside `horizontal_wrapped`.
+#[allow(dead_code)]
 pub(crate) fn markdown_line(
     ui: &mut egui::Ui,
     spans: &[MarkdownSpan],
     palette: &Palette,
     ink: MarkdownInk,
 ) {
-    if spans
-        .iter()
-        .any(|span| matches!(span, MarkdownSpan::Link { .. }))
-    {
+    markdown_line_with_assets(ui, spans, palette, ink, None);
+}
+
+pub(crate) fn markdown_line_with_assets(
+    ui: &mut egui::Ui,
+    spans: &[MarkdownSpan],
+    palette: &Palette,
+    ink: MarkdownInk,
+    assets: Option<&MarkdownAssetLookup>,
+) {
+    if has_widget_spans(spans) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for span in spans {
@@ -807,6 +1224,13 @@ pub(crate) fn markdown_line(
                             RichText::new(text).size(ink.size).color(palette.link),
                             url,
                         );
+                    }
+                    MarkdownSpan::Image { alt, url } => {
+                        paint_inline_image(ui, alt, url, palette, assets);
+                    }
+                    MarkdownSpan::MathInline(expr) => {
+                        let doc = parse_latex(expr, false);
+                        crate::viewer::latex::paint_latex_inline(ui, &doc, palette, ink.size);
                     }
                     other => {
                         ui.label(markdown_span_text(other, palette, ink));
@@ -864,8 +1288,23 @@ pub(crate) fn markdown_span_text(
             .size(ink.size)
             .color(palette.accent_soft)
             .background_color(palette.code_bg),
+        MarkdownSpan::FootnoteRef(label) => RichText::new(format!("[^{label}]"))
+            .size((ink.size * 0.85).max(10.0))
+            .color(palette.accent_soft)
+            .background_color(palette.code_bg),
         // Handled by the caller, which needs a widget rather than a run.
         MarkdownSpan::Link { text, .. } => RichText::new(text).size(ink.size).color(palette.link),
+        MarkdownSpan::Image { alt, url } => {
+            let label = if alt.is_empty() { url } else { alt };
+            RichText::new(format!("[{label}]"))
+                .size(ink.size)
+                .color(palette.text_muted)
+        }
+        MarkdownSpan::MathInline(expr) => RichText::new(expr)
+            .monospace()
+            .size(ink.size)
+            .color(palette.text_strong)
+            .background_color(palette.code_bg),
     }
 }
 

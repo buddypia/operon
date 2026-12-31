@@ -703,7 +703,7 @@ Claude Code または Codex のセッションが始まると、その CLI に�
 | ⌘N | **新しいセッション** | |
 | ⌘J | 次の要対応セッションへ | 待ちの長い順。キーボードはそのターミナルに入ります。ツールバーの **要対応 N** も同じ |
 | ⌥⌘B | サイドパネルを開閉 | |
-| ⌘1 / ⌘2 / ⌘3 | **ホーム** / **プロジェクトを開く** / **セッション** | ⌘2 は選んでいるプロジェクトの詳細をセッションページの中央に開きます |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | **ホーム** / **プロジェクトを開く** / **セッション** / **ブラウザ** | ⌘2 は選んでいるプロジェクトの詳細をセッションページの中央に開きます |
 | ⌘, | **設定** | |
 | ⌘O | プロジェクトフォルダを選択 | |
 | ⌘F | ターミナル内を検索 | Enter で次、⇧Enter で前、Esc で閉じる。入力した内容はエージェントに届きません |
@@ -735,7 +735,7 @@ Claude Code または Codex のセッションが始まると、その CLI に�
 
 `Mod` は ⌘ を表し、ほかの修飾キーは `Shift`・`Alt`・`Ctrl` です。`null` はキーなしを意味します。
 操作 ID は `palette.open`・`session.new`・`attention.next`・`page.home`・`page.projects`・
-`page.sessions`・`page.settings`・`project.add`・`terminal.find`・`panel.toggle`・`tab.new`・`tab.close`・
+`page.sessions`・`page.browser`・`page.settings`・`project.add`・`terminal.find`・`panel.toggle`・`tab.new`・`tab.close`・
 `tab.reopen`・`tab.next`・`tab.previous` です。1 つのキーを 2 つの操作に割り当てたファイルや、未知の操作を含むファイルは
 ファイル全体が拒否され、既定のキーで起動して理由が表示されます。
 

@@ -2945,6 +2945,7 @@ dependencies = [
  "egui 0.37.0",
  "egui-phosphor",
  "egui_system_font_provider",
+ "flate2",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "image",
@@ -2954,6 +2955,7 @@ dependencies = [
  "qrcode",
  "rand_core 0.6.4",
  "rfd",
+ "roxmltree",
  "rusqlite",
  "rustix-openpty",
  "serde",
@@ -2964,6 +2966,7 @@ dependencies = [
  "toml",
  "tungstenite",
  "uuid",
+ "yaml-rust",
 ]
 
 [[package]]

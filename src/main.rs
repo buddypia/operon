@@ -47,6 +47,7 @@ mod tmux;
 mod transcript;
 mod ui;
 mod util;
+mod viewer;
 
 pub(crate) use agents::*;
 pub(crate) use app::*;
@@ -72,6 +73,8 @@ pub(crate) use tmux::*;
 pub(crate) use transcript::*;
 pub(crate) use ui::*;
 pub(crate) use util::*;
+#[allow(unused_imports)]
+pub(crate) use viewer::*;
 
 fn main() -> eframe::Result<()> {
     // `Operon knowledge search "…"`, for agents (change 157). Before the PATH

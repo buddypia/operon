@@ -62,7 +62,6 @@ impl ToolbarLabels {
             + attention
             + remote
             + gap
-            + SPACE_SM
     }
 }
 
@@ -129,7 +128,7 @@ impl OperonApp {
             .frame(
                 egui::Frame::new()
                     .fill(palette.raised)
-                    .inner_margin(egui::Margin::symmetric(SPACE_MD as i8, 0)),
+                    .inner_margin(egui::Margin::symmetric(SPACE_SM as i8, 0)),
             )
             .show(root, |ui| {
                 let panel_bounds = ui.clip_rect();
@@ -144,9 +143,9 @@ impl OperonApp {
                 );
 
                 // Zero-allocation stack buffer for topbar control exclusion bounds.
-                // 16 entries comfortably cover the traffic-lights inset, all navigation tabs,
+                // 24 entries comfortably cover the traffic-lights inset, all navigation tabs,
                 // brand mark, action buttons, and rate limit indicators without heap allocations.
-                let mut control_rects = [egui::Rect::NOTHING; 16];
+                let mut control_rects = [egui::Rect::NOTHING; 24];
                 let mut control_count = 0;
                 let mut register_control = |rect: egui::Rect| {
                     if control_count < control_rects.len() {
@@ -165,7 +164,7 @@ impl OperonApp {
                     ui.spacing_mut().item_spacing.x = SPACE_XS;
                     // The three window buttons live at the top left of this
                     // strip now, so the toolbar's own content starts after them.
-                    ui.add_space(TRAFFIC_LIGHT_INSET - SPACE_MD);
+                    ui.add_space(TRAFFIC_LIGHT_INSET - SPACE_SM - SPACE_XS);
                     let wordmark = RichText::new("Operon")
                         .size(14.0)
                         .strong()
@@ -188,7 +187,7 @@ impl OperonApp {
                     if brand_res.on_hover_text(tr("ホーム")).clicked() {
                         self.page = Page::Home;
                     }
-                    ui.add_space(SPACE_MD);
+                    ui.add_space(SPACE_XS);
                     // No プロジェクト tab: a project's detail opens beside the
                     // session column, so セッション is current on both
                     // (change 329).
@@ -203,6 +202,14 @@ impl OperonApp {
                         if tab_res.clicked() {
                             self.page = page;
                         }
+                    }
+                    let browser_res = icon_button(ui, palette, ICON_BROWSER, tr("ブラウザ"));
+                    if self.page == Page::Browser {
+                        paint_tab_mark(ui, browser_res.rect, palette);
+                    }
+                    register_control(browser_res.rect);
+                    if browser_res.clicked() {
+                        self.page = Page::Browser;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let usage = self.usage_entries(palette);
@@ -250,7 +257,6 @@ impl OperonApp {
                         // Left of the controls in this right-to-left row:
                         // a fact rather than a way somewhere, so it sits before
                         // the things that are.
-                        ui.add_space(SPACE_SM);
                         if let Some(pill) = bar.remote {
                             register_control(self.ui_remote_status_pill(ui, palette, pill));
                         }

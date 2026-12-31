@@ -25,6 +25,12 @@ impl OperonApp {
             },
             BackgroundKey::FileOpen(document) => BackgroundResult::FileOpened {
                 document: document.clone(),
+                generation: self
+                    .file_open_generations
+                    .get(document)
+                    .copied()
+                    .unwrap_or(0),
+                decoded_image: None,
                 result: Err(error),
             },
             BackgroundKey::ModelDownload => BackgroundResult::ModelChecked {
@@ -35,6 +41,34 @@ impl OperonApp {
                 if let Some(picker) = self.folder_picker.as_mut() {
                     picker.creating = false;
                     picker.question = None;
+                }
+                return;
+            }
+            BackgroundKey::MarkdownRender(document) => {
+                if let Some(entry) = self.markdown_async_renders.get_mut(document) {
+                    entry.in_flight = false;
+                }
+                return;
+            }
+            BackgroundKey::MarkdownAsset(key) => {
+                self.markdown_assets
+                    .insert(key.clone(), file_viewer::MarkdownAssetEntry::Error(error));
+                return;
+            }
+            BackgroundKey::ArchivePreview(document, _) => {
+                if let Some(RichViewerUiState::Archive(state)) =
+                    self.rich_viewer_states.get_mut(document)
+                {
+                    state.preview_loading = false;
+                }
+                return;
+            }
+            BackgroundKey::HexSearch(document) => {
+                if let Some(RichViewerUiState::BinaryHex(state)) =
+                    self.rich_viewer_states.get_mut(document)
+                {
+                    state.search_in_flight = false;
+                    state.search_error = Some(error);
                 }
                 return;
             }

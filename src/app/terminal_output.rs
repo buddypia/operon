@@ -1486,9 +1486,18 @@ impl OperonApp {
         let Some(session_id) = self.selected_session else {
             return;
         };
-        if self.dialog_is_open() {
-            // The dialog in front owns the keyboard: this runs before it is
-            // drawn, and would take the Esc that closes it.
+        if self.dialog_is_open()
+            || self.page == Page::Browser
+            || self.page == Page::Settings
+            || (self.page == Page::Sessions
+                && (self.session_library_open
+                    || self
+                        .workspace
+                        .active()
+                        .is_some_and(|tab| matches!(tab, WorkspaceTab::Document(_)))))
+        {
+            // A dialog, non-terminal page, or active editor/compare tab owns
+            // the keyboard rather than the terminal find bar.
             return;
         }
         if self.chord_consumed(ctx, "terminal.find") {
