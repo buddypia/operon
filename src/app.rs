@@ -182,6 +182,8 @@ pub(crate) enum BackgroundKey {
     KnowledgeRun,
     KnowledgeLoad(Uuid),
     KnowledgeEdit(Uuid),
+    KnowledgePromote(Uuid),
+    KnowledgeDismiss(Uuid, i64),
     /// Laying out one project's map (change 171).
     KnowledgeMap(Uuid),
     KnowledgeSearch,
@@ -527,6 +529,11 @@ pub(crate) enum BackgroundResult {
         key: BackgroundKey,
         project_id: Uuid,
         result: UiResult<KnowledgeSnapshot>,
+    },
+    KnowledgePromoted {
+        project_id: Uuid,
+        entry_id: i64,
+        result: UiResult<(KnowledgeSnapshot, PromotionApplyResult)>,
     },
     KnowledgeMapped {
         project_id: Uuid,
@@ -2440,6 +2447,13 @@ impl OperonApp {
                 } => {
                     self.background_tasks.remove(&key);
                     self.apply_knowledge_snapshot(project_id, result);
+                }
+                BackgroundResult::KnowledgePromoted {
+                    project_id,
+                    entry_id,
+                    result,
+                } => {
+                    self.apply_knowledge_promoted(project_id, entry_id, result);
                 }
                 BackgroundResult::KnowledgeMapped {
                     project_id,

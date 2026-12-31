@@ -1,5 +1,5 @@
 # The evidence for one change. `python3 scripts/change.py new` copies it.
-digest: "6d76249bbb81a020"
+digest: "a37ba14b5f0181f7"
 
 obligations:
   - R1 empirical-test :: cargo test --locked playbooks_builtin_templates_include_workflows_and_sort_custom

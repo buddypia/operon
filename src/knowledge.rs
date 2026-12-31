@@ -1182,6 +1182,9 @@ impl KnowledgeDatabase {
         if changed == 0 {
             return Ok(false);
         }
+        self.connection
+            .execute("DELETE FROM promotions WHERE entry_id = ?1", params![id])
+            .map_err(sql_error)?;
         self.insert_source(id, source, now)?;
         Ok(true)
     }
@@ -2775,6 +2778,7 @@ pub(crate) struct PromotionRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromotionReason {
     CrossCli(usize),
+    Pinned,
     VerifiedRepeated,
     Repeated(u32),
 }
@@ -2782,7 +2786,8 @@ pub(crate) enum PromotionReason {
 impl PromotionReason {
     fn priority(self) -> u8 {
         match self {
-            Self::CrossCli(_) => 3,
+            Self::CrossCli(_) => 4,
+            Self::Pinned => 3,
             Self::VerifiedRepeated => 2,
             Self::Repeated(_) => 1,
         }
@@ -2791,6 +2796,7 @@ impl PromotionReason {
     pub(crate) fn label(self) -> String {
         match self {
             Self::CrossCli(count) => tf!("{count} つの CLI で繰り返し出現", count = count),
+            Self::Pinned => tr("固定済み · 重要な学び").to_owned(),
             Self::VerifiedRepeated => tr("検証済み · 繰り返し参照").to_owned(),
             Self::Repeated(count) => {
                 tf!("複数セッションで繰り返し出現（{count} 回）", count = count)
@@ -2836,6 +2842,8 @@ pub(crate) fn promotion_proposals(
                 entry.sources.iter().map(|source| source.provider).collect();
             let reason = if distinct_clis.len() >= 2 {
                 PromotionReason::CrossCli(distinct_clis.len())
+            } else if entry.pinned {
+                PromotionReason::Pinned
             } else if entry.verified && (entry.recurrences >= 1 || entry.reference_count >= 2) {
                 PromotionReason::VerifiedRepeated
             } else if entry.recurrences >= 2 {
@@ -2868,12 +2876,20 @@ fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn default_promotion_draft(entry: &KnowledgeEntry, target: PromotionTarget) -> String {
-    let title = single_line(&entry.title);
+pub(crate) fn default_promotion_draft_from(
+    title: &str,
+    body: &str,
+    target: PromotionTarget,
+) -> String {
+    let title = single_line(title);
     match target {
-        PromotionTarget::AgentsMd => format!("- **{title}**: {}", single_line(&entry.body)),
-        PromotionTarget::PromptTemplate => format!("# {title}\n\n{}\n", entry.body.trim()),
+        PromotionTarget::AgentsMd => format!("- **{title}**: {}", single_line(body)),
+        PromotionTarget::PromptTemplate => format!("# {title}\n\n{}\n", body.trim()),
     }
+}
+
+pub(crate) fn default_promotion_draft(entry: &KnowledgeEntry, target: PromotionTarget) -> String {
+    default_promotion_draft_from(&entry.title, &entry.body, target)
 }
 
 pub(crate) fn promotion_prompt_slug(entry: &KnowledgeEntry) -> String {
@@ -2910,6 +2926,165 @@ pub(crate) fn is_safe_prompt_slug(slug: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaudeMdLinkStatus {
+    AlreadyLinked,
+    MissingLink,
+    NoClaudeMd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AgentsMdContext {
+    pub(crate) agents_md_exists: bool,
+    pub(crate) agents_md_lines: Option<usize>,
+    pub(crate) claude_md_link: ClaudeMdLinkStatus,
+}
+
+impl AgentsMdContext {
+    pub(crate) fn default_link_claude_md(self) -> bool {
+        match self.claude_md_link {
+            ClaudeMdLinkStatus::AlreadyLinked => false,
+            ClaudeMdLinkStatus::MissingLink => true,
+            ClaudeMdLinkStatus::NoClaudeMd => !self.agents_md_exists,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PromotionApplyResult {
+    pub(crate) written_path: PathBuf,
+    pub(crate) linked_claude_md: bool,
+}
+
+fn same_canonical_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn resolve_repo_write_target(project_path: &Path, relative_name: &str) -> Result<PathBuf> {
+    let path = project_path.join(relative_name);
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            let canonical_root = fs::canonicalize(project_path)?;
+            let canonical_target = fs::canonicalize(&path).map_err(|_| {
+                anyhow!(tf!(
+                    "{name} のシンボリックリンク先を読み取れません。",
+                    name = relative_name
+                ))
+            })?;
+            if !canonical_target.starts_with(&canonical_root) {
+                return Err(anyhow!(tr(
+                    "リポジトリ外を指すシンボリックリンクには書き込めません。"
+                )));
+            }
+            return Ok(canonical_target);
+        }
+    }
+    Ok(path)
+}
+
+fn check_repo_dir_not_escaping(project_path: &Path, dir: &Path) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            let canonical_root = fs::canonicalize(project_path)?;
+            let canonical_dir = fs::canonicalize(dir).map_err(|_| {
+                anyhow!(tr(
+                    "リポジトリ外を指すシンボリックリンクには書き込めません。"
+                ))
+            })?;
+            if !canonical_dir.starts_with(&canonical_root) {
+                return Err(anyhow!(tr(
+                    "リポジトリ外を指すシンボリックリンクには書き込めません。"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn update_markdown_fence(line: &str, active: &mut Option<(char, usize)>) -> bool {
+    let trimmed = line.trim_start();
+    let Some(first) = trimmed.chars().next().filter(|ch| matches!(ch, '`' | '~')) else {
+        return false;
+    };
+    let count = trimmed.chars().take_while(|ch| *ch == first).count();
+    if count < 3 {
+        return false;
+    }
+    match *active {
+        None => {
+            *active = Some((first, count));
+            true
+        }
+        Some((marker, open_count))
+            if marker == first
+                && count >= open_count
+                && trimmed[first.len_utf8() * count..].trim().is_empty() =>
+        {
+            *active = None;
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+fn insert_under_agents_md_heading(existing: &str, heading: &str, draft: &str) -> String {
+    if existing.trim().is_empty() {
+        return format!("{heading}\n\n{draft}\n");
+    }
+    let lines: Vec<&str> = existing.lines().collect();
+    let mut fence = None;
+    let mut heading_index = None;
+    for (index, line) in lines.iter().enumerate() {
+        if update_markdown_fence(line, &mut fence) || fence.is_some() {
+            continue;
+        }
+        if line.trim() == heading {
+            heading_index = Some(index);
+            break;
+        }
+    }
+    let Some(h) = heading_index else {
+        let base = existing.trim_end_matches('\n');
+        return format!("{base}\n\n{heading}\n\n{draft}\n");
+    };
+    let mut fence = None;
+    let mut section_end = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(h + 1) {
+        if update_markdown_fence(line, &mut fence) || fence.is_some() {
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("# ") || trimmed.starts_with("## ") {
+            section_end = index;
+            break;
+        }
+    }
+    let insert_after = (h..section_end)
+        .rev()
+        .find(|&idx| !lines[idx].trim().is_empty())
+        .unwrap_or(h);
+    let draft_lines: Vec<&str> = draft.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + draft_lines.len() + 3);
+    out.extend_from_slice(&lines[..=insert_after]);
+    if insert_after == h {
+        out.push("");
+    }
+    out.extend_from_slice(&draft_lines);
+    if insert_after + 1 == section_end && section_end < lines.len() {
+        out.push("");
+    }
+    out.extend_from_slice(&lines[insert_after + 1..]);
+    format!("{}\n", out.join("\n").trim_end_matches('\n'))
+}
+
+fn contains_agents_md_include(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim() == CLAUDE_MD_AGENTS_INCLUDE)
+}
+
 pub(crate) fn agents_md_line_count(project_path: &Path) -> Option<usize> {
     let path = project_path.join(AGENTS_MD_FILENAME);
     if !path.is_file() {
@@ -2920,21 +3095,80 @@ pub(crate) fn agents_md_line_count(project_path: &Path) -> Option<usize> {
         .map(|text| text.lines().count())
 }
 
+pub(crate) fn inspect_agents_md_context(project_path: &Path) -> AgentsMdContext {
+    let agents_path = project_path.join(AGENTS_MD_FILENAME);
+    let claude_path = project_path.join(CLAUDE_MD_FILENAME);
+    let agents_md_exists = agents_path.is_file();
+    let agents_md_lines = agents_md_line_count(project_path);
+    let claude_md_link = if agents_md_exists
+        && claude_path.is_file()
+        && same_canonical_file(&agents_path, &claude_path)
+    {
+        ClaudeMdLinkStatus::AlreadyLinked
+    } else if claude_path.is_file() {
+        match fs::read_to_string(&claude_path) {
+            Ok(text) if contains_agents_md_include(&text.replace("\r\n", "\n")) => {
+                ClaudeMdLinkStatus::AlreadyLinked
+            }
+            Ok(_) | Err(_) => ClaudeMdLinkStatus::MissingLink,
+        }
+    } else {
+        ClaudeMdLinkStatus::NoClaudeMd
+    };
+    AgentsMdContext {
+        agents_md_exists,
+        agents_md_lines,
+        claude_md_link,
+    }
+}
+
+fn write_claude_md_link(claude_path: &Path, agents_target_path: &Path) -> Result<bool> {
+    if same_canonical_file(claude_path, agents_target_path) {
+        return Ok(false);
+    }
+    let updated = if claude_path.is_file() {
+        let existing = fs::read_to_string(claude_path)?.replace("\r\n", "\n");
+        if contains_agents_md_include(&existing) {
+            return Ok(false);
+        }
+        if existing.trim().is_empty() {
+            format!("{CLAUDE_MD_AGENTS_INCLUDE}\n")
+        } else {
+            format!(
+                "{}\n\n{CLAUDE_MD_AGENTS_INCLUDE}\n",
+                existing.trim_end_matches('\n')
+            )
+        }
+    } else {
+        format!("{CLAUDE_MD_AGENTS_INCLUDE}\n")
+    };
+    write_file_atomically(claude_path, updated.as_bytes())?.accept_best_effort_dir_sync();
+    Ok(true)
+}
+
 pub(crate) fn apply_promotion_to_project(
     project_path: &Path,
     target: PromotionTarget,
     draft: &str,
     slug: &str,
-) -> Result<PathBuf> {
+    link_claude_md: bool,
+) -> Result<PromotionApplyResult> {
     let trimmed = draft.trim();
     if trimmed.is_empty() {
         return Err(anyhow!(tr("反映する内容を入力してください。")));
     }
     match target {
         PromotionTarget::AgentsMd => {
-            let path = project_path.join(AGENTS_MD_FILENAME);
-            let existing = if path.is_file() {
-                fs::read_to_string(&path)?.replace("\r\n", "\n")
+            let target_path = resolve_repo_write_target(project_path, AGENTS_MD_FILENAME)?;
+            // Validate CLAUDE.md target before writing AGENTS.md so an escaping
+            // symlink refuses the whole operation cleanly.
+            let claude_target = if link_claude_md {
+                Some(resolve_repo_write_target(project_path, CLAUDE_MD_FILENAME)?)
+            } else {
+                None
+            };
+            let existing = if target_path.is_file() {
+                fs::read_to_string(&target_path)?.replace("\r\n", "\n")
             } else {
                 String::new()
             };
@@ -2947,20 +3181,21 @@ pub(crate) fn apply_promotion_to_project(
             if duplicate {
                 return Err(anyhow!(tr("同じ内容がすでに AGENTS.md にあります。")));
             }
-            let updated = if existing.trim().is_empty() {
-                format!("{AGENTS_MD_LEARNED_HEADING}\n\n{normalized_draft}\n")
-            } else if existing
-                .lines()
-                .any(|line| line.trim() == AGENTS_MD_LEARNED_HEADING)
-            {
-                let base = existing.trim_end_matches('\n');
-                format!("{base}\n{normalized_draft}\n")
+            let updated = insert_under_agents_md_heading(
+                &existing,
+                AGENTS_MD_LEARNED_HEADING,
+                &normalized_draft,
+            );
+            write_file_atomically(&target_path, updated.as_bytes())?.accept_best_effort_dir_sync();
+            let linked_claude_md = if let Some(claude_path) = claude_target {
+                write_claude_md_link(&claude_path, &target_path)?
             } else {
-                let base = existing.trim_end_matches('\n');
-                format!("{base}\n\n{AGENTS_MD_LEARNED_HEADING}\n\n{normalized_draft}\n")
+                false
             };
-            write_file_atomically(&path, updated.as_bytes())?.accept_best_effort_dir_sync();
-            Ok(path)
+            Ok(PromotionApplyResult {
+                written_path: project_path.join(AGENTS_MD_FILENAME),
+                linked_claude_md,
+            })
         }
         PromotionTarget::PromptTemplate => {
             if !is_safe_prompt_slug(slug) {
@@ -2968,9 +3203,12 @@ pub(crate) fn apply_promotion_to_project(
                     "テンプレート名には半角英小文字・数字・ハイフン・アンダースコアのみ使えます。"
                 )));
             }
+            let operon_dir = project_path.join(".operon");
+            check_repo_dir_not_escaping(project_path, &operon_dir)?;
             let dir = project_path.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+            check_repo_dir_not_escaping(project_path, &dir)?;
             let path = dir.join(format!("{slug}.md"));
-            if path.exists() {
+            if path.exists() || fs::symlink_metadata(&path).is_ok() {
                 return Err(anyhow!(tf!(
                     ".operon/prompts/{slug}.md はすでに存在します。別の名前にしてください。",
                     slug = slug
@@ -2979,7 +3217,10 @@ pub(crate) fn apply_promotion_to_project(
             fs::create_dir_all(&dir)?;
             let contents = format!("{}\n", trimmed.replace("\r\n", "\n").trim_end());
             write_file_atomically(&path, contents.as_bytes())?.accept_best_effort_dir_sync();
-            Ok(path)
+            Ok(PromotionApplyResult {
+                written_path: path,
+                linked_claude_md: false,
+            })
         }
     }
 }
