@@ -798,11 +798,14 @@ From the editor:
 
 ## 6. Cross-CLI handoff
 
-A conversation from Claude Code, Codex CLI, or Antigravity can be handed off to
-any built-in agent, including OpenCode and Grok Build — or to the same CLI again,
-which starts a second conversation there without disturbing the original. OpenCode
-and Grok Build can receive a handoff but not be the source of one. Operon reads the transcript files the
-CLIs already saved and builds a compact **Handoff bundle** from them by rule.
+A conversation from Claude Code, Codex CLI, Antigravity, or OpenCode (read from
+its local SQLite database) can be handed off to any built-in agent, including
+OpenCode and Grok Build — or to the same CLI again, which starts a second
+conversation there without disturbing the original. Grok Build can receive a
+handoff and resume in the original CLI, but cannot be a handoff source or feed
+knowledge collection because it does not store assistant replies locally. Operon
+reads the transcript files or SQLite store the CLIs already saved and builds a
+compact **Handoff bundle** from them by rule.
 **No model runs and no tokens are spent** building it, and the destination CLI's
 own store is never modified; the destination starts a fresh session of its own
 with the bundle as its first message.

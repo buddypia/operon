@@ -96,7 +96,7 @@ To build `dist/Operon.app` instead, run `bash scripts/package-macos.sh`
 | Codex CLI | `codex` | Hooks | ✓ | ✓ | ✓ | Plan, API |
 | Antigravity CLI | `agy` | Hooks | ✓ | ✓ | ✓ | API |
 | Grok Build | `grok` | Hooks | — | ✓ | — | Plan, API |
-| OpenCode | `opencode` | Plugin | — | ✓ | — | Plan, API |
+| OpenCode | `opencode` | Plugin | ✓ | ✓ | — | Plan, API |
 | Custom | any command | Screen | — | — | — | — |
 
 Hooks are small entries that Operon adds to a CLI's own settings when you turn

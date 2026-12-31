@@ -93,7 +93,7 @@ cargo run --release
 | Codex CLI | `codex` | フック | ✓ | ✓ | ✓ | プラン・API |
 | Antigravity CLI | `agy` | フック | ✓ | ✓ | ✓ | API |
 | Grok Build | `grok` | フック | — | ✓ | — | プラン・API |
-| OpenCode | `opencode` | プラグイン | — | ✓ | — | プラン・API |
+| OpenCode | `opencode` | プラグイン | ✓ | ✓ | — | プラン・API |
 | カスタム | 任意のコマンド | 画面 | — | — | — | — |
 
 フックは、設定でオンにしたときに Operon が各 CLI の設定ファイルへ追加する小さな項目です。OpenCode には、

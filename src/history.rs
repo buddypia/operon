@@ -60,7 +60,17 @@ pub(crate) fn import_full_cli_history_with_note(
     // Taken before the copy. A turn appended while the copy runs leaves this
     // fingerprint behind the source, so the next handoff snapshots again
     // rather than reusing a copy that may hold less than the source does.
-    let fingerprint = transcript_fingerprint(&source_transcript);
+    let fingerprint = match source.provider {
+        CliProvider::OpenCode => {
+            read_opencode_session_stamp_in(&source_transcript, &source.native_id).map(
+                |(updated_secs, message_bytes)| TranscriptFingerprint {
+                    bytes: message_bytes,
+                    modified_ns: updated_secs,
+                },
+            )
+        }
+        _ => transcript_fingerprint(&source_transcript),
+    };
     let reused = fingerprint
         .and_then(|fingerprint| {
             reusable_handoff_archive(archive_root, source, &source_transcript, fingerprint, now)
@@ -88,6 +98,17 @@ pub(crate) fn import_full_cli_history_with_note(
                     Some(archive.created_at),
                     conversation,
                 )
+            }
+            None if source.provider == CliProvider::OpenCode => {
+                let conversation =
+                    read_opencode_conversation_in(&source_transcript, &source.native_id)?;
+                if conversation.0.is_empty() {
+                    return Err(tr("選択した元履歴には、復元できる記録がありません。").into());
+                }
+                let archive_path =
+                    materialize_opencode_transcript(&conversation.0, archive_root, import_id)
+                        .map_err(|error| format!("{error:#}"))?;
+                (archive_path, note.to_owned(), now, None, conversation)
             }
             None => {
                 let archive_path =
@@ -697,16 +718,36 @@ pub(crate) fn full_history_restore_destination(target: &str) -> UiResult<CliProv
 /// Codex and Claude keep one JSONL per conversation and the discovered session
 /// already points at it; Antigravity's `history.jsonl` is only a global index
 /// of submitted turns, so its per-conversation transcript has to be resolved.
-/// OpenCode keeps its conversations in SQLite and Grok Build in its agent host,
-/// so neither is a handoff source.
+/// OpenCode keeps its conversations in SQLite (`opencode.db`), while Grok
+/// Build stores assistant replies remotely rather than locally.
 pub(crate) fn full_history_restore_transcript(source: &CliSession) -> UiResult<PathBuf> {
     let transcript = match source.provider {
         CliProvider::Claude | CliProvider::Codex => source.path.clone(),
-        CliProvider::OpenCode | CliProvider::Grok => {
-            return Err(tf!(
-                "{p0} の会話はローカルの履歴ファイルから読めないため、引き継げません。",
-                p0 = source.provider.label()
-            ));
+        CliProvider::OpenCode => {
+            let database = if source.path.is_file() {
+                source.path.clone()
+            } else if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                opencode_database_path(&home)
+            } else {
+                source.path.clone()
+            };
+            if !is_safe_cli_session_id(&source.native_id)
+                || !opencode_session_exists_in(&database, &source.native_id)
+            {
+                return Err(tf!(
+                    "{p0} には、会話 {native_id}（{p2}）の読み取り可能な履歴がありません。",
+                    native_id = source.native_id,
+                    p0 = source.provider.label(),
+                    p2 = database.display()
+                ));
+            }
+            return Ok(database);
+        }
+        CliProvider::Grok => {
+            return Err(tr(
+                "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+            )
+            .into());
         }
         // Discovery already points at the transcript when Antigravity has
         // written one. A session resolved right after launch cannot, so fall
@@ -747,7 +788,12 @@ pub(crate) fn restore_source_last_user_message(
         .last_user_message
         .as_deref()
         .and_then(nonempty_transcript_text)
-        .or_else(|| transcript_last_user_message(transcript, source.provider))
+        .or_else(|| match source.provider {
+            CliProvider::OpenCode => {
+                read_opencode_last_user_message_in(transcript, &source.native_id)
+            }
+            _ => transcript_last_user_message(transcript, source.provider),
+        })
 }
 
 /// The last thing the person said in a conversation, read from its provider's
@@ -2682,11 +2728,9 @@ pub(crate) fn transcript_value_record(
         CliProvider::Claude => claude_transcript_record(value, summary),
         CliProvider::Codex => codex_transcript_record(value, summary),
         CliProvider::Gemini => antigravity_transcript_record(value, summary),
-        // No transcript file of theirs is ever read (see
-        // `full_history_restore_transcript`), so a record here is unexpected.
-        CliProvider::OpenCode | CliProvider::Grok => {
-            unclassified_record(provider, "unsupported-provider", value, summary)
-        }
+        CliProvider::OpenCode => opencode_snapshot_transcript_record(value, summary),
+        // Grok Build stores assistant replies remotely, so a record here is unexpected.
+        CliProvider::Grok => unclassified_record(provider, "unsupported-provider", value, summary),
     };
     // The one place that knows what became of the record, and therefore the
     // only place that can settle a kind whose arm the record's outcome decides.
@@ -3514,4 +3558,738 @@ pub(crate) fn matches_native_session_for_launch(
             .last_user_message
             .as_ref()
             .is_some_and(|message| message.contains(tracking_token))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenCodeReadError {
+    TooLarge(String),
+    NotFound(String),
+    Transient(String),
+}
+
+impl OpenCodeReadError {
+    fn into_message(self) -> String {
+        match self {
+            Self::TooLarge(message) | Self::NotFound(message) | Self::Transient(message) => message,
+        }
+    }
+}
+
+fn is_missing_table_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains("no such table")
+    ) || error.to_string().contains("no such table")
+}
+
+fn is_transient_sqlite_error(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(ffi, _) => matches!(
+            ffi.code,
+            rusqlite::ErrorCode::DatabaseBusy
+                | rusqlite::ErrorCode::DatabaseLocked
+                | rusqlite::ErrorCode::SystemIoFailure
+                | rusqlite::ErrorCode::OperationInterrupted
+                | rusqlite::ErrorCode::CannotOpen
+        ),
+        _ => false,
+    }
+}
+
+fn classify_opencode_sqlite_error(error: rusqlite::Error) -> OpenCodeReadError {
+    let message = error.to_string();
+    if is_transient_sqlite_error(&error) {
+        OpenCodeReadError::Transient(message)
+    } else {
+        OpenCodeReadError::NotFound(message)
+    }
+}
+
+fn opencode_database_missing_message(database: &Path) -> String {
+    tf!(
+        "OpenCode のデータベース {p0} が見つかりません。",
+        p0 = database.display()
+    )
+}
+
+fn opencode_database_open_error_message(database: &Path, error: &rusqlite::Error) -> String {
+    tf!(
+        "OpenCode のデータベース {p0} を開けません: {error}",
+        error = error,
+        p0 = database.display()
+    )
+}
+
+fn opencode_conversation_missing_message(session_id: &str) -> String {
+    tf!(
+        "OpenCode のデータベースに会話 {id} が見つかりません。",
+        id = session_id
+    )
+}
+
+fn opencode_record_limit_message() -> String {
+    tf!(
+        "この会話は {TRANSCRIPT_FILE_LINE_LIMIT} 件を超える記録を含むため、Operon は一度に復元できません。",
+        TRANSCRIPT_FILE_LINE_LIMIT = TRANSCRIPT_FILE_LINE_LIMIT
+    )
+}
+
+fn opencode_bytes_limit_message() -> String {
+    tf!(
+        "この会話は {p0} MiB を超えるターンを含むため、Operon は一度に復元できません。",
+        p0 = TRANSCRIPT_FILE_MAX_BYTES / (1024 * 1024)
+    )
+}
+
+fn opencode_snapshot_transcript_record(
+    value: &serde_json::Value,
+    summary: &mut RestoreClassification,
+) -> RecordOutcome {
+    if value.get("type").and_then(|v| v.as_str()) == Some("opencode_turn") {
+        let role = match value.get("role").and_then(|v| v.as_str()) {
+            Some("user") => "user",
+            Some("assistant") => "assistant",
+            _ => return RecordOutcome::Empty,
+        };
+        return match value
+            .get("text")
+            .and_then(|v| v.as_str())
+            .and_then(nonempty_transcript_text)
+        {
+            Some(text) => RecordOutcome::Turn(role, text),
+            None => RecordOutcome::Empty,
+        };
+    }
+    unclassified_record(
+        CliProvider::OpenCode,
+        "unsupported-provider",
+        value,
+        summary,
+    )
+}
+
+fn materialize_opencode_transcript(
+    turns: &[(&'static str, String)],
+    archive_root: &Path,
+    import_id: Uuid,
+) -> Result<PathBuf> {
+    let import_directory = archive_root.join(import_id.to_string());
+    create_private_directory(archive_root).with_context(|| {
+        tf!(
+            "共有セッションフォルダ {p0} の作成",
+            p0 = archive_root.display()
+        )
+    })?;
+    create_private_directory(&import_directory).with_context(|| {
+        tf!(
+            "共有セッションフォルダ {p0} の作成",
+            p0 = import_directory.display()
+        )
+    })?;
+    let destination = import_directory.join(SHARED_SESSION_SNAPSHOT_FILE_NAME);
+    let temporary = import_directory.join(format!(".source.jsonl.tmp-{}", Uuid::new_v4()));
+    let write_result = (|| -> Result<()> {
+        let mut destination_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(SHARED_SESSION_FILE_MODE)
+            .open(&temporary)
+            .with_context(|| tf!("履歴スナップショット {p0} の作成", p0 = temporary.display()))?;
+        for (role, text) in turns {
+            let line = serde_json::json!({
+                "type": "opencode_turn",
+                "role": role,
+                "text": text,
+            });
+            let encoded = serde_json::to_string(&line)?;
+            writeln!(destination_file, "{encoded}")?;
+        }
+        destination_file
+            .sync_all()
+            .with_context(|| tf!("履歴スナップショット {p0} の同期", p0 = temporary.display()))?;
+        drop(destination_file);
+        fs::rename(&temporary, &destination).with_context(|| {
+            tf!(
+                "履歴スナップショット {p0} の確定",
+                p0 = destination.display()
+            )
+        })?;
+        fs::File::open(&import_directory)
+            .and_then(|directory| directory.sync_all())
+            .with_context(|| {
+                tf!(
+                    "共有セッションフォルダ {p0} の同期",
+                    p0 = import_directory.display()
+                )
+            })?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result.map(|()| destination)
+}
+
+fn open_opencode_readonly_classified(
+    database: &Path,
+) -> std::result::Result<rusqlite::Connection, OpenCodeReadError> {
+    if !database.is_file() {
+        return Err(OpenCodeReadError::NotFound(
+            opencode_database_missing_message(database),
+        ));
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| {
+        let message = opencode_database_open_error_message(database, &error);
+        if is_transient_sqlite_error(&error) {
+            OpenCodeReadError::Transient(message)
+        } else {
+            OpenCodeReadError::NotFound(message)
+        }
+    })?;
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    Ok(connection)
+}
+
+fn open_opencode_readonly(database: &Path) -> UiResult<rusqlite::Connection> {
+    open_opencode_readonly_classified(database).map_err(OpenCodeReadError::into_message)
+}
+
+fn opencode_session_exists_with_connection(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+) -> std::result::Result<bool, OpenCodeReadError> {
+    for query in [
+        "SELECT 1 FROM session_v2 WHERE id = ?1 LIMIT 1",
+        "SELECT 1 FROM session WHERE id = ?1 LIMIT 1",
+    ] {
+        match connection.query_row(query, rusqlite::params![session_id], |_| Ok(())) {
+            Ok(()) => return Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+            Err(error) if is_missing_table_error(&error) => continue,
+            Err(error) => return Err(classify_opencode_sqlite_error(error)),
+        }
+    }
+    Ok(false)
+}
+
+/// Returns `(updated_secs, message_bytes)` for a single OpenCode session
+/// without consulting the shared `opencode.db` filesystem `mtime` or total
+/// database file size.
+pub(crate) fn read_opencode_session_stamp_in(
+    database: &Path,
+    session_id: &str,
+) -> Option<(u64, u64)> {
+    if !is_safe_cli_session_id(session_id) {
+        return None;
+    }
+    let connection = open_opencode_readonly(database).ok()?;
+    let mut updated_raw: Option<i64> = None;
+    for query in [
+        "SELECT time_updated FROM session_v2 WHERE id = ?1 LIMIT 1",
+        "SELECT time_updated FROM session WHERE id = ?1 LIMIT 1",
+    ] {
+        if let Ok(value) = connection.query_row(query, rusqlite::params![session_id], |row| {
+            row.get::<_, i64>(0)
+        }) {
+            updated_raw = Some(value);
+            break;
+        }
+    }
+    let updated_secs = normalize_opencode_epoch(updated_raw?);
+    if let Ok((sum_bytes, count)) = connection.query_row(
+        "SELECT COALESCE(SUM(LENGTH(data)), 0), COUNT(*) FROM session_message WHERE session_id = ?1",
+        rusqlite::params![session_id],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    ) {
+        if count > 0 {
+            let size = (sum_bytes.max(0) as u64).saturating_add(count.max(0) as u64);
+            return Some((updated_secs, size));
+        }
+    }
+    let msg_stats = connection
+        .query_row(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0), COUNT(*) FROM message WHERE session_id = ?1",
+            rusqlite::params![session_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap_or((0, 0));
+    let part_stats = connection
+        .query_row(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0), COUNT(*) FROM part WHERE session_id = ?1",
+            rusqlite::params![session_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap_or((0, 0));
+    let total = (msg_stats.0.max(0) as u64)
+        .saturating_add(msg_stats.1.max(0) as u64)
+        .saturating_add(part_stats.0.max(0) as u64)
+        .saturating_add(part_stats.1.max(0) as u64);
+    Some((updated_secs, total))
+}
+
+/// Resolves `database` if `session_id` exists inside it, allowing managed or
+/// resumed OpenCode sessions without a stored per-session transcript path to
+/// locate their SQLite history for zero-cost handoff.
+pub(crate) fn opencode_db_path_for_session_in(
+    database: &Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    read_opencode_session_stamp_in(database, session_id).map(|_| database.to_path_buf())
+}
+
+/// Resolves the active OpenCode database path (`$OPENCODE_DB` or
+/// `~/.local/share/opencode/opencode.db`) when `session_id` exists in it.
+pub(crate) fn opencode_db_path_for_session(session_id: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let database = opencode_database_path(&home);
+    opencode_db_path_for_session_in(&database, session_id)
+}
+
+pub(crate) type OpenCodeConversation = (Vec<(&'static str, String)>, RestoreClassification);
+
+/// Reads all turns of `session_id` directly from OpenCode's SQLite store,
+/// distinguishing oversized conversations (`TooLarge`), missing sessions or
+/// databases (`NotFound`), and transient SQLite errors such as `SQLITE_BUSY`
+/// or `SQLITE_LOCKED` (`Transient`).
+pub(crate) fn read_opencode_conversation_classified_in(
+    database: &Path,
+    session_id: &str,
+) -> std::result::Result<OpenCodeConversation, OpenCodeReadError> {
+    if !is_safe_cli_session_id(session_id) {
+        return Err(OpenCodeReadError::NotFound(
+            tr("OpenCode のセッション ID が不正です。").into(),
+        ));
+    }
+    let connection = open_opencode_readonly_classified(database)?;
+    let mut turns = Vec::new();
+    let mut summary = RestoreClassification::default();
+    let mut retained_bytes = 0_u64;
+    let mut saw_v2_rows = false;
+
+    match connection.prepare(
+        "SELECT type, data FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC",
+    ) {
+        Ok(mut stmt) => {
+            let rows = stmt
+                .query_map(rusqlite::params![session_id], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(classify_opencode_sqlite_error)?;
+            for row in rows {
+                let (msg_type, data_json) = row.map_err(classify_opencode_sqlite_error)?;
+                saw_v2_rows = true;
+                summary.records += 1;
+                if summary.records > TRANSCRIPT_FILE_LINE_LIMIT {
+                    return Err(OpenCodeReadError::TooLarge(opencode_record_limit_message()));
+                }
+                match opencode_message_to_outcome(
+                    msg_type.as_deref(),
+                    &data_json,
+                    &[],
+                    &mut summary,
+                ) {
+                    RecordOutcome::Turn(role, text) => {
+                        summary.restored += 1;
+                        retained_bytes = retained_bytes.saturating_add(text.len() as u64);
+                        if retained_bytes > TRANSCRIPT_FILE_MAX_BYTES {
+                            return Err(OpenCodeReadError::TooLarge(opencode_bytes_limit_message()));
+                        }
+                        turns.push((role, text));
+                    }
+                    RecordOutcome::Operational => summary.operational += 1,
+                    RecordOutcome::Empty => summary.empty += 1,
+                    RecordOutcome::Unclassified => summary.unclassified += 1,
+                }
+            }
+        }
+        Err(error) if is_missing_table_error(&error) => {}
+        Err(error) => return Err(classify_opencode_sqlite_error(error)),
+    }
+
+    if !saw_v2_rows {
+        let mut part_stmt = match connection
+            .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created ASC")
+        {
+            Ok(stmt) => Some(stmt),
+            Err(error) if is_missing_table_error(&error) => None,
+            Err(error) => return Err(classify_opencode_sqlite_error(error)),
+        };
+        match connection
+            .prepare("SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC")
+        {
+            Ok(mut stmt) => {
+                let rows = stmt
+                    .query_map(rusqlite::params![session_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(classify_opencode_sqlite_error)?;
+                for row in rows {
+                    let (msg_id, msg_data) = row.map_err(classify_opencode_sqlite_error)?;
+                    summary.records += 1;
+                    if summary.records > TRANSCRIPT_FILE_LINE_LIMIT {
+                        return Err(OpenCodeReadError::TooLarge(opencode_record_limit_message()));
+                    }
+                    let mut part_rows = Vec::new();
+                    if let Some(part_stmt) = part_stmt.as_mut() {
+                        let mapped = part_stmt
+                            .query_map(rusqlite::params![msg_id], |part_row| {
+                                part_row.get::<_, String>(0)
+                            })
+                            .map_err(classify_opencode_sqlite_error)?;
+                        for part in mapped {
+                            part_rows.push(part.map_err(classify_opencode_sqlite_error)?);
+                        }
+                    }
+                    match opencode_message_to_outcome(None, &msg_data, &part_rows, &mut summary) {
+                        RecordOutcome::Turn(role, text) => {
+                            summary.restored += 1;
+                            retained_bytes = retained_bytes.saturating_add(text.len() as u64);
+                            if retained_bytes > TRANSCRIPT_FILE_MAX_BYTES {
+                                return Err(OpenCodeReadError::TooLarge(
+                                    opencode_bytes_limit_message(),
+                                ));
+                            }
+                            turns.push((role, text));
+                        }
+                        RecordOutcome::Operational => summary.operational += 1,
+                        RecordOutcome::Empty => summary.empty += 1,
+                        RecordOutcome::Unclassified => summary.unclassified += 1,
+                    }
+                }
+            }
+            Err(error) if is_missing_table_error(&error) => {}
+            Err(error) => return Err(classify_opencode_sqlite_error(error)),
+        }
+    }
+
+    if summary.records == 0 && !opencode_session_exists_with_connection(&connection, session_id)? {
+        return Err(OpenCodeReadError::NotFound(
+            opencode_conversation_missing_message(session_id),
+        ));
+    }
+
+    Ok((turns, summary))
+}
+
+/// Reads all turns of `session_id` directly from OpenCode's SQLite store,
+/// supporting both `session_v2`/`session_message` and legacy
+/// `session`/`message`/`part` schemas.
+pub(crate) fn read_opencode_conversation_in(
+    database: &Path,
+    session_id: &str,
+) -> UiResult<(Vec<(&'static str, String)>, RestoreClassification)> {
+    read_opencode_conversation_classified_in(database, session_id)
+        .map_err(OpenCodeReadError::into_message)
+}
+
+pub(crate) fn read_opencode_last_user_message_in(
+    database: &Path,
+    session_id: &str,
+) -> Option<String> {
+    if !is_safe_cli_session_id(session_id) {
+        return None;
+    }
+    let connection = open_opencode_readonly(database).ok()?;
+    read_opencode_last_user_message_with_connection(&connection, session_id)
+}
+
+pub(crate) fn read_opencode_last_user_message_with_connection(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+) -> Option<String> {
+    if !is_safe_cli_session_id(session_id) {
+        return None;
+    }
+    if let Ok(mut stmt) = connection.prepare(
+        "SELECT type, data FROM session_message WHERE session_id = ?1 ORDER BY seq DESC, time_created DESC LIMIT 64",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![session_id], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+        }) {
+            let mut saw_rows = false;
+            for (msg_type, data_json) in rows.flatten() {
+                saw_rows = true;
+                let mut summary = RestoreClassification::default();
+                if let RecordOutcome::Turn("user", text) =
+                    opencode_message_to_outcome(msg_type.as_deref(), &data_json, &[], &mut summary)
+                {
+                    return Some(text);
+                }
+            }
+            if saw_rows {
+                return None;
+            }
+        }
+    }
+    let mut part_stmt = connection
+        .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created ASC")
+        .ok();
+    if let Ok(mut stmt) = connection.prepare(
+        "SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 64",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (msg_id, msg_data) in rows.flatten() {
+                let part_rows: Vec<String> = part_stmt
+                    .as_mut()
+                    .and_then(|stmt| {
+                        stmt.query_map(rusqlite::params![msg_id], |part_row| {
+                            part_row.get::<_, String>(0)
+                        })
+                        .ok()
+                        .map(|iter| iter.flatten().collect())
+                    })
+                    .unwrap_or_default();
+                let mut summary = RestoreClassification::default();
+                if let RecordOutcome::Turn("user", text) =
+                    opencode_message_to_outcome(None, &msg_data, &part_rows, &mut summary)
+                {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn opencode_message_to_outcome(
+    msg_type: Option<&str>,
+    data_json: &str,
+    part_rows: &[String],
+    summary: &mut RestoreClassification,
+) -> RecordOutcome {
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(data_json) else {
+        summary.count_unclassified_kind(
+            CliProvider::OpenCode,
+            "unparsable-row",
+            UnclassifiedOutcome::Dropped,
+        );
+        return RecordOutcome::Unclassified;
+    };
+    let declared_role = data
+        .get("role")
+        .and_then(|v| v.as_str())
+        .or_else(|| data.pointer("/info/role").and_then(|v| v.as_str()))
+        .or_else(|| data.pointer("/message/role").and_then(|v| v.as_str()))
+        .or(msg_type)
+        .or_else(|| data.get("type").and_then(|v| v.as_str()));
+
+    let role = match declared_role {
+        Some("user") => Some("user"),
+        Some("assistant" | "model" | "tool" | "tool_use" | "tool_result" | "reasoning") => {
+            Some("assistant")
+        }
+        Some(
+            "system" | "developer" | "step-start" | "step-finish" | "snapshot" | "patch"
+            | "compaction" | "session-meta" | "metadata" | "retry",
+        ) => {
+            return RecordOutcome::Operational;
+        }
+        Some(other) => {
+            let text = extract_opencode_message_text(&data, part_rows, summary);
+            return match text {
+                Some(text) => {
+                    summary.count_unclassified_kind(
+                        CliProvider::OpenCode,
+                        other,
+                        UnclassifiedOutcome::Carried,
+                    );
+                    unclassified_turn(CliProvider::OpenCode, other, &text)
+                }
+                None => {
+                    summary.count_unclassified_kind(
+                        CliProvider::OpenCode,
+                        other,
+                        UnclassifiedOutcome::Dropped,
+                    );
+                    RecordOutcome::Unclassified
+                }
+            };
+        }
+        None => {
+            if data.get("summary").is_some() {
+                Some("assistant")
+            } else {
+                let text = extract_opencode_message_text(&data, part_rows, summary);
+                return match text {
+                    Some(text) => {
+                        summary.count_unclassified_kind(
+                            CliProvider::OpenCode,
+                            "message-without-role",
+                            UnclassifiedOutcome::Carried,
+                        );
+                        unclassified_turn(CliProvider::OpenCode, "message-without-role", &text)
+                    }
+                    None => {
+                        summary.count_unclassified_kind(
+                            CliProvider::OpenCode,
+                            "message-without-role",
+                            UnclassifiedOutcome::Dropped,
+                        );
+                        RecordOutcome::Unclassified
+                    }
+                };
+            }
+        }
+    };
+
+    let Some(role) = role else {
+        return RecordOutcome::Empty;
+    };
+    match extract_opencode_message_text(&data, part_rows, summary) {
+        Some(text) => RecordOutcome::Turn(role, text),
+        None => RecordOutcome::Empty,
+    }
+}
+
+fn extract_opencode_message_text(
+    data: &serde_json::Value,
+    part_rows: &[String],
+    summary: &mut RestoreClassification,
+) -> Option<String> {
+    let mut chunks = Vec::new();
+    for raw_part in part_rows {
+        let Ok(part) = serde_json::from_str::<serde_json::Value>(raw_part) else {
+            continue;
+        };
+        extract_opencode_part_chunks(&part, summary, &mut chunks);
+    }
+    if chunks.is_empty() {
+        if let Some(parts) = data.get("parts").and_then(|v| v.as_array()) {
+            for part in parts {
+                extract_opencode_part_chunks(part, summary, &mut chunks);
+            }
+        }
+    }
+    if chunks.is_empty() {
+        let content = data
+            .get("content")
+            .or_else(|| data.pointer("/message/content"));
+        if let Some(content) = content {
+            match content {
+                serde_json::Value::String(text) => {
+                    if let Some(text) = nonempty_transcript_text(text) {
+                        chunks.push(text);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        extract_opencode_part_chunks(item, summary, &mut chunks);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if chunks.is_empty() {
+        extract_opencode_part_chunks(data, summary, &mut chunks);
+    }
+    if chunks.is_empty() {
+        if let Some(summary_text) = data.get("summary").and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("title").and_then(|v| v.as_str()))
+        }) {
+            if let Some(text) = nonempty_transcript_text(summary_text) {
+                chunks.push(text);
+            }
+        }
+    }
+    nonempty_transcript_text(&chunks.join("\n\n"))
+}
+
+fn extract_opencode_part_chunks(
+    part: &serde_json::Value,
+    summary: &mut RestoreClassification,
+    chunks: &mut Vec<String>,
+) {
+    match part.get("type").and_then(|v| v.as_str()) {
+        Some("text" | "input_text" | "output_text") => {
+            if let Some(text) = part
+                .get("text")
+                .or_else(|| part.get("content"))
+                .and_then(|v| v.as_str())
+                .and_then(nonempty_transcript_text)
+            {
+                chunks.push(text);
+            }
+        }
+        Some("reasoning" | "thinking") => {
+            if let Some(text) = part
+                .get("text")
+                .or_else(|| part.get("thinking"))
+                .and_then(|v| v.as_str())
+                .and_then(nonempty_transcript_text)
+            {
+                summary.reasoning_fragments += 1;
+                chunks.push(format!("{RESTORED_REASONING_LABEL}\n{text}"));
+            }
+        }
+        Some("tool" | "tool-invocation" | "tool_use" | "function_call") => {
+            let name = part
+                .get("tool")
+                .or_else(|| part.get("toolName"))
+                .or_else(|| part.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("unnamed tool");
+            let input = part
+                .pointer("/state/input")
+                .or_else(|| part.get("input"))
+                .or_else(|| part.get("args"))
+                .or_else(|| part.get("arguments"))
+                .map(transcript_json_value_text)
+                .unwrap_or_default();
+            if !input.trim().is_empty() {
+                chunks.push(format!("[Tool call: {name}]\n{input}"));
+            } else {
+                chunks.push(format!("[Tool call: {name}]"));
+            }
+            let output = part
+                .pointer("/state/output")
+                .or_else(|| part.get("output"))
+                .or_else(|| part.get("result"))
+                .map(transcript_json_value_text)
+                .unwrap_or_default();
+            if !output.trim().is_empty() {
+                chunks.push(format!("[Tool result]\n{output}"));
+            }
+        }
+        Some("tool_result" | "tool-result" | "function_call_output") => {
+            let output = part
+                .get("output")
+                .or_else(|| part.get("content"))
+                .or_else(|| part.get("result"))
+                .map(transcript_json_value_text)
+                .unwrap_or_default();
+            if !output.trim().is_empty() {
+                chunks.push(format!("[Tool result]\n{output}"));
+            }
+        }
+        Some("step-start" | "step-finish" | "snapshot" | "patch" | "compaction" | "retry") => {}
+        Some("file" | "image") => {
+            let label = part
+                .get("filename")
+                .or_else(|| part.get("name"))
+                .and_then(|v| v.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| format!("[file: {name}]"))
+                .unwrap_or_else(|| "[file]".to_owned());
+            chunks.push(label);
+        }
+        _ => {
+            if let Some(text) = part
+                .get("text")
+                .or_else(|| part.get("content"))
+                .and_then(|v| v.as_str())
+                .and_then(nonempty_transcript_text)
+            {
+                chunks.push(text);
+            }
+        }
+    }
 }

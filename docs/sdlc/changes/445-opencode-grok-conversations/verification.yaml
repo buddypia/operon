@@ -1,0 +1,7 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+digest: "f844021c06fd019e"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked opencode_174
+  - R2 empirical-test :: cargo test --locked grok_174
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/445-opencode-grok-conversations/mutations.py
