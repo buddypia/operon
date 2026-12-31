@@ -1332,7 +1332,71 @@ impl OperonApp {
         if let Some(session_id) = session_id {
             self.close_command_palette();
             self.open_session_in_terminal(session_id);
+            self.reveal_session_in_column(session_id);
         }
+    }
+
+    /// Where a macOS notification came from: `group › project` when the
+    /// session's project belongs to a group, `project` otherwise, and
+    /// `APP_NAME` when the session or project is missing or unnamed.
+    pub(crate) fn notification_title(&self, session_id: Uuid) -> String {
+        let Some(project_id) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.project_id)
+        else {
+            return APP_NAME.to_owned();
+        };
+        let Some(project) = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+        else {
+            return APP_NAME.to_owned();
+        };
+        let project_name = project_display_name(project);
+        let project_name = project_name.trim();
+        if project_name.is_empty() {
+            return APP_NAME.to_owned();
+        }
+        match self
+            .project_group(project.id)
+            .map(|group| group.name.trim())
+            .filter(|name| !name.is_empty())
+        {
+            Some(group_name) => format!("{group_name} › {project_name}"),
+            None => project_name.to_owned(),
+        }
+    }
+
+    /// Synchronizes the left session column to `session_id`: clears sidebar
+    /// filters that would hide the session, unfolds its project group and
+    /// project, and asks the column to scroll the session row into view.
+    pub(crate) fn reveal_session_in_column(&mut self, session_id: Uuid) {
+        let Some((project_id, hidden_by_filter)) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| {
+                (
+                    session.project_id,
+                    self.has_session_filters() && !self.session_matches_filters(session),
+                )
+            })
+        else {
+            return;
+        };
+        if hidden_by_filter {
+            self.clear_session_filters();
+        }
+        self.reveal_in_column(session_crumb::CrumbStep::Session {
+            project: project_id,
+            session: session_id,
+        });
     }
 
     /// Takes in what macOS answers about notifications. A refusal is said once,

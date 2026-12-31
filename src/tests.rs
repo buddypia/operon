@@ -164123,3 +164123,242 @@ fn r2_open_clicked_terminal_target_for_dispatch_and_context_menu() {
         fs::remove_dir_all(&root).ok();
     });
 }
+
+#[test]
+pub(crate) fn notification_450_title_names_group_and_project() {
+    let root = temporary_directory("notification-450-title");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.store.projects[0].name = "alpha".to_owned();
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("beta"),
+        name: "beta".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.session_arrangement
+        .groups
+        .push(crate::app::project_groups::ProjectGroup {
+            id: Uuid::new_v4(),
+            name: "Work".to_owned(),
+            projects: vec![other],
+            folded: true,
+        });
+
+    app.store.projects.push(Project {
+        id: UNSORTED_PROJECT_ID,
+        path: root.join("unsorted"),
+        name: "未分類".to_owned(),
+        added_at: now(),
+    });
+    let unsorted_session = Uuid::new_v4();
+    let mut unsorted = test_session(unsorted_session, SessionStatus::Active);
+    unsorted.project_id = UNSORTED_PROJECT_ID;
+    app.store.sessions.push(unsorted);
+
+    let orphan_session = Uuid::new_v4();
+    let mut orphan = test_session(orphan_session, SessionStatus::Active);
+    orphan.project_id = Uuid::new_v4();
+    app.store.sessions.push(orphan);
+
+    assert_eq!(app.notification_title(second), "Work › beta");
+    assert_eq!(app.notification_title(first), "alpha");
+    assert_eq!(
+        crate::i18n::with_test_language(Language::Ja, || app.notification_title(unsorted_session)),
+        "未分類"
+    );
+    assert_eq!(
+        crate::i18n::with_test_language(Language::En, || app.notification_title(unsorted_session)),
+        "Unsorted"
+    );
+    assert_eq!(
+        crate::i18n::with_test_language(Language::Ko, || app.notification_title(unsorted_session)),
+        "미분류"
+    );
+    assert_eq!(app.notification_title(Uuid::new_v4()), APP_NAME);
+    assert_eq!(app.notification_title(orphan_session), APP_NAME);
+
+    let send_fn = include_str!("app.rs")
+        .split_once("pub(crate) fn send_notification(")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("send_notification");
+    assert!(send_fn.contains("self.notification_title(session)"));
+    assert!(send_fn.contains("send_macos_notification(&title, &body, session)"));
+    assert!(!send_fn.contains("APP_NAME"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn notification_450_click_syncs_left_sidebar() {
+    let root = temporary_directory("notification-450-sync");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    let group_id = Uuid::new_v4();
+    app.session_arrangement
+        .groups
+        .push(crate::app::project_groups::ProjectGroup {
+            id: group_id,
+            name: "Work".to_owned(),
+            projects: vec![other],
+            folded: true,
+        });
+    app.session_arrangement.unfolded.clear();
+    app.commit_session_arrangement(app.session_arrangement.clone());
+    app.open_session_in_terminal(first);
+    app.agent_filter[session_agent_filter_index("codex")] = true;
+
+    let (click_sender, click_receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(click_receiver);
+    let (handoff_sender, handoff_receiver) = std::sync::mpsc::channel();
+    app.handoffs = Some(handoff_receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+    };
+    let fold_group_and_project = |app: &mut OperonApp| {
+        let mut arrangement = app.session_arrangement.clone();
+        arrangement
+            .groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded = true;
+        arrangement.unfolded.retain(|id| *id != other);
+        app.commit_session_arrangement(arrangement);
+        app.column_reveal = None;
+    };
+
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+    assert_eq!(app.selected_project, Some(other));
+    assert_eq!(app.selected_session, Some(second));
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    let saved = load_session_arrangement(&app.data_file);
+    assert!(
+        !saved
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(saved.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+    assert!(!app.has_session_filters());
+    let cache = app.ensure_sidebar_view_cache();
+    let other_data = cache.projects.iter().find(|p| p.id == other).unwrap();
+    assert!(other_data.unfolded);
+    assert!(other_data.rows.iter().any(|row| row.id == second));
+
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.ui_workspace_projects(ui);
+    });
+    assert_eq!(app.column_reveal, None);
+
+    // An unread idle session hidden once opened under the NeedsYou filter clears the filter.
+    app.open_session_in_terminal(first);
+    fold_group_and_project(&mut app);
+    app.unread_hold = None;
+    app.unread_sessions.insert(second);
+    app.status_filter[SessionStatusGroup::NeedsYou.index()] = true;
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(!app.is_session_unread(second));
+    let second_record = app
+        .store
+        .sessions
+        .iter()
+        .find(|session| session.id == second)
+        .unwrap();
+    assert!(!app.session_in_status_group(second_record, SessionStatusGroup::NeedsYou));
+    assert!(!app.has_session_filters());
+    let cache = app.ensure_sidebar_view_cache();
+    assert!(cache
+        .projects
+        .iter()
+        .find(|p| p.id == other)
+        .is_some_and(|p| p.unfolded && p.rows.iter().any(|row| row.id == second)));
+
+    // A matching filter stays in place while the group and project unfold.
+    fold_group_and_project(&mut app);
+    app.agent_filter[session_agent_filter_index("claude")] = true;
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.has_session_filters());
+    assert!(app.agent_filter[session_agent_filter_index("claude")]);
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+
+    // A handed-off notification click also unfolds and reveals the session.
+    app.clear_session_filters();
+    fold_group_and_project(&mut app);
+    handoff_sender.send(Handoff::Open(second)).unwrap();
+    frame(&mut app);
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+
+    // An unknown session leaves folds, filters, and column_reveal untouched.
+    fold_group_and_project(&mut app);
+    app.agent_filter[session_agent_filter_index("codex")] = true;
+    click_sender.send(Uuid::new_v4()).unwrap();
+    frame(&mut app);
+    assert!(
+        app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(!app.session_arrangement.unfolded.contains(&other));
+    assert!(app.agent_filter[session_agent_filter_index("codex")]);
+    assert_eq!(app.column_reveal, None);
+    fs::remove_dir_all(&root).ok();
+}
