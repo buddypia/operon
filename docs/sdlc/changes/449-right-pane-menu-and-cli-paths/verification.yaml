@@ -1,0 +1,35 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+digest: "8b16f7eefeb4987a"
+
+obligations:
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/449-right-pane-menu-and-cli-paths/mutations.py
+  - I2 empirical-test :: cargo test --locked r1_right_pane_file_actions_matrix
+  - I3 empirical-test :: cargo test --locked r1_right_pane_context_menu_localization_and_surfaces
+  - I4 empirical-test :: cargo test --locked r1_apply_right_pane_file_action_behavior
+  - I5 empirical-test :: cargo test --locked r2_terminal_targets_enhanced_recognition
+  - I6 empirical-test :: cargo test --locked r2_wrapped_terminal_lines_and_grid_hover
+  - I7 empirical-test :: cargo test --locked r2_resolve_terminal_session_path_with_cwd_and_split_panes
+  - I8 empirical-test :: cargo test --locked r2_open_clicked_terminal_target_for_dispatch_and_context_menu

@@ -202,29 +202,25 @@ pub(crate) fn terminal_path_menu_closes(
     chosen || escape_pressed || pressed_outside
 }
 
-/// The file a name printed in a terminal means: the usual resolution against
-/// the worktree and the project, and then — for a name with no folder in it,
-/// which is how agents tend to report what they wrote — the one file of that
-/// name in the scan of the session's folder. Several files of that name mean
-/// nothing: underlining the wrong one is worse than underlining none.
-pub(crate) fn resolve_terminal_path_with_scan(
+/// Resolve a terminal output path against `worktree`, live `cwd`, optional
+/// `project_root`, and an optional unique-filename scan.
+pub(crate) fn resolve_terminal_path_with_cwd_and_scan(
     worktree: Option<&Path>,
-    project_root: &Path,
+    cwd: Option<&Path>,
+    project_root: Option<&Path>,
     scan: Option<&FileScanSnapshot>,
     path: &str,
 ) -> Option<PathBuf> {
-    if let Some(resolved) = resolve_terminal_session_path(worktree, project_root, path) {
+    if let Some(resolved) =
+        resolve_terminal_session_path_with_cwd(worktree, cwd, project_root, path)
+    {
         return Some(resolved);
     }
     if path.contains('/') {
         return None;
     }
     let relative = unique_scanned_file(scan?, path)?;
-    let root = worktree.unwrap_or(project_root);
-    // The scan may be older than the file system; only a file still there
-    // counts. Canonical, like every other resolution, so one file is one tab,
-    // and inside the root: a symlink out of it is not underlined, because the
-    // click would refuse it.
+    let root = worktree.or(project_root)?;
     let root = root.canonicalize().ok()?;
     root.join(relative)
         .canonicalize()
@@ -233,6 +229,32 @@ pub(crate) fn resolve_terminal_path_with_scan(
 }
 
 impl OperonApp {
+    /// Live working directory known for `session_id`: `PaneFacts::cwd`,
+    /// falling back to `native_session_cwd`, then `worktree_path`.
+    pub(crate) fn session_cwd_for(&self, session_id: Uuid) -> Option<PathBuf> {
+        let session = self.store.sessions.iter().find(|s| s.id == session_id);
+        self.pane_facts
+            .get(&session_id)
+            .and_then(|facts| facts.cwd.clone())
+            .or_else(|| session.and_then(|s| s.native_session_cwd.clone()))
+            .or_else(|| session.and_then(|s| s.worktree_path.clone()))
+    }
+
+    /// Invalidate cached negative path misses for `session_id` (e.g. when `cwd` changes).
+    pub(crate) fn invalidate_terminal_path_misses_for(&mut self, session_id: Uuid) {
+        if let Some(cache) = self.terminal_path_caches.get_mut(&session_id) {
+            cache.retain(|_, resolved| resolved.is_some());
+        }
+        self.pane_negative_path_probed_at
+            .retain(|(sid, _), _| *sid != session_id);
+        if self.resolved_paths_session == Some(session_id)
+            || self.selected_session == Some(session_id)
+        {
+            self.resolved_paths.retain(|_, resolved| resolved.is_some());
+            self.negative_path_probed_at.clear();
+            self.resolved_paths_generation += 1;
+        }
+    }
     /// The scan of the folder `session` works in, when one has been read: the
     /// worktree's for a worktree session, the project's otherwise — the same
     /// one the files tab beside the terminal shows.
@@ -282,6 +304,7 @@ impl OperonApp {
             cache.retain(|_, resolved| resolved.is_some());
         }
         self.negative_path_probed_at.clear();
+        self.pane_negative_path_probed_at.clear();
         if self.resolved_paths.len() != before {
             self.resolved_paths_generation += 1;
         }
@@ -295,11 +318,19 @@ impl OperonApp {
     /// screen that had stopped changing, beside names that opened (change 374).
     pub(crate) fn expire_terminal_path_misses(&mut self, now: Instant) {
         let probed = &self.negative_path_probed_at;
+        let pane_probed = &mut self.pane_negative_path_probed_at;
+        let selected_sid = self.resolved_paths_session;
         let keep = |path: &String, resolved: &mut Option<PathBuf>| {
-            resolved.is_some()
+            let kept = resolved.is_some()
                 || probed.get(path).is_some_and(|probed_at| {
                     now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
-                })
+                });
+            if !kept {
+                if let Some(sid) = selected_sid {
+                    pane_probed.remove(&(sid, path.clone()));
+                }
+            }
+            kept
         };
         let before = self.resolved_paths.len();
         self.resolved_paths.retain(keep);
@@ -307,7 +338,12 @@ impl OperonApp {
             .resolved_paths_session
             .and_then(|session| self.terminal_path_caches.get_mut(&session))
         {
-            cache.retain(keep);
+            cache.retain(|path, resolved| {
+                resolved.is_some()
+                    || probed.get(path).is_some_and(|probed_at| {
+                        now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
+                    })
+            });
         }
         if self.resolved_paths.len() != before {
             self.resolved_paths_generation += 1;
@@ -315,17 +351,133 @@ impl OperonApp {
         self.negative_path_probed_at.retain(|_, probed_at| {
             now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
         });
+        for (&sid, cache) in self.terminal_path_caches.iter_mut() {
+            if Some(sid) == selected_sid {
+                continue;
+            }
+            cache.retain(|path, resolved| {
+                resolved.is_some()
+                    || self
+                        .pane_negative_path_probed_at
+                        .get(&(sid, path.clone()))
+                        .is_some_and(|probed_at| {
+                            now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
+                        })
+            });
+        }
+        self.pane_negative_path_probed_at.retain(|_, probed_at| {
+            now.saturating_duration_since(*probed_at) < TERMINAL_NEGATIVE_PATH_TTL
+        });
     }
 
-    /// A primary click on an openable target. ⌘ and ⌥ both open it inside
-    /// Operon; a plain click opens nothing, because the pane owns typing.
+    /// A primary click on an openable target. ⌘ and ⌥ both open it by file type
+    /// (for `selected_session`); a plain click opens nothing, because the pane owns typing.
+    #[cfg(test)]
     pub(crate) fn open_clicked_terminal_target(
         &mut self,
         modifiers: &egui::Modifiers,
         kind: TerminalTargetKind,
     ) {
-        if super::screens::is_terminal_open_modifier(modifiers) {
+        if let Some(session_id) = self.selected_session {
+            self.open_clicked_terminal_target_for(session_id, modifiers, kind);
+        } else if super::screens::is_terminal_open_modifier(modifiers) {
             self.open_terminal_target(kind);
+        }
+    }
+
+    /// A primary click with open modifier (`⌘` / `⌥`) for a specific pane `session_id`,
+    /// dispatching URLs to the browser and resolved paths by `TerminalFileKind`.
+    pub(crate) fn open_clicked_terminal_target_for(
+        &mut self,
+        session_id: Uuid,
+        modifiers: &egui::Modifiers,
+        kind: TerminalTargetKind,
+    ) {
+        if !super::screens::is_terminal_open_modifier(modifiers) {
+            return;
+        }
+        match kind {
+            TerminalTargetKind::Url(url) => {
+                self.request_system_action_for_path(tr("ブラウザで開く"), None, move || {
+                    open_url(&url)
+                });
+            }
+            TerminalTargetKind::Path { path, line } => {
+                self.dispatch_terminal_path_by_type(session_id, &path, line);
+            }
+        }
+    }
+
+    /// Dispatch a clicked terminal path for `session_id` according to its `TerminalFileKind`.
+    pub(crate) fn dispatch_terminal_path_by_type(
+        &mut self,
+        session_id: Uuid,
+        path: &str,
+        line: Option<usize>,
+    ) {
+        let Some(resolved) = self.resolve_session_terminal_file_for(session_id, path) else {
+            return;
+        };
+        let kind = terminal_file_kind(&resolved);
+        let in_project = self.resolve_file_in_session_project(session_id, &resolved);
+        match kind {
+            TerminalFileKind::Html => {
+                let owned = resolved.clone();
+                self.request_system_action_for_path(
+                    tr("ブラウザで開く"),
+                    Some(resolved),
+                    move || open_html_in_browser(&owned),
+                );
+            }
+            TerminalFileKind::Video => {
+                let owned = resolved.clone();
+                self.request_system_action_for_path(
+                    tr("動画ソフトで再生"),
+                    Some(resolved),
+                    move || open_path_or_reveal(&owned),
+                );
+            }
+            TerminalFileKind::Audio => {
+                let owned = resolved.clone();
+                self.request_system_action_for_path(
+                    tr("オーディオプレーヤーで再生"),
+                    Some(resolved),
+                    move || open_path_or_reveal(&owned),
+                );
+            }
+            TerminalFileKind::PdfOrDocument | TerminalFileKind::Other => {
+                let owned = resolved.clone();
+                self.request_system_action_for_path(
+                    tr("既定のアプリで開く"),
+                    Some(resolved),
+                    move || open_path_or_reveal(&owned),
+                );
+            }
+            TerminalFileKind::CodeOrText | TerminalFileKind::Markdown => {
+                if let Some((project, root, relative)) = in_project {
+                    self.navigate_to_file(&project, root, relative, line);
+                } else {
+                    let owned = resolved.clone();
+                    self.request_system_action_for_path(
+                        tr("既定のアプリで開く"),
+                        Some(resolved),
+                        move || open_path_or_reveal(&owned),
+                    );
+                }
+            }
+            TerminalFileKind::Image => {
+                if let Some((project, root, relative)) = in_project.filter(|_| is_image(&resolved))
+                {
+                    self.navigate_to_file(&project, root, relative, line);
+                } else {
+                    let owned = resolved.clone();
+                    self.request_system_action_for_path(
+                        tr("既定のアプリで開く"),
+                        Some(resolved),
+                        move || open_path_or_reveal(&owned),
+                    );
+                }
+            }
         }
     }
 
@@ -347,7 +499,7 @@ impl OperonApp {
         let TerminalTargetKind::Path { path, line } = kind else {
             return;
         };
-        if let Some(resolved) = self.resolve_session_terminal_file(path) {
+        if let Some(resolved) = self.resolve_session_terminal_file_for(session_id, path) {
             self.terminal_path_menu = Some((session_id, resolved));
             self.terminal_path_menu_at = pointer;
             self.terminal_path_menu_line = *line;
@@ -355,7 +507,7 @@ impl OperonApp {
         }
     }
 
-    fn resolve_file_in_session_project(
+    pub(crate) fn resolve_file_in_session_project(
         &self,
         session_id: Uuid,
         resolved: &Path,
@@ -394,28 +546,35 @@ impl OperonApp {
         match action {
             TerminalPathAction::OpenInBrowser => {
                 let owned = path.to_path_buf();
-                self.request_system_action(tr("ブラウザで開く"), move || {
-                    open_html_in_browser(&owned)
-                });
+                self.request_system_action_for_path(
+                    tr("ブラウザで開く"),
+                    Some(owned.clone()),
+                    move || open_html_in_browser(&owned),
+                );
             }
             TerminalPathAction::PlayVideo => {
                 let owned = path.to_path_buf();
-                self.request_system_action(tr("動画ソフトで再生"), move || {
-                    open_path(&owned)
-                });
+                self.request_system_action_for_path(
+                    tr("動画ソフトで再生"),
+                    Some(owned.clone()),
+                    move || open_path_or_reveal(&owned),
+                );
             }
             TerminalPathAction::PlayAudio => {
                 let owned = path.to_path_buf();
-                self.request_system_action(
+                self.request_system_action_for_path(
                     tr("オーディオプレーヤーで再生"),
-                    move || open_path(&owned),
+                    Some(owned.clone()),
+                    move || open_path_or_reveal(&owned),
                 );
             }
             TerminalPathAction::OpenWithDefaultApp => {
                 let owned = path.to_path_buf();
-                self.request_system_action(tr("既定のアプリで開く"), move || {
-                    open_path_or_reveal(&owned)
-                });
+                self.request_system_action_for_path(
+                    tr("既定のアプリで開く"),
+                    Some(owned.clone()),
+                    move || open_path_or_reveal(&owned),
+                );
             }
             TerminalPathAction::PreviewInOperon => {
                 if let Some((project, root, relative)) =
@@ -454,7 +613,11 @@ impl OperonApp {
             }
             TerminalPathAction::RevealInFinder => {
                 let owned = path.to_path_buf();
-                self.request_system_action(tr("Finder で表示"), move || reveal_path(&owned));
+                self.request_system_action_for_path(
+                    tr("Finder で表示"),
+                    Some(owned.clone()),
+                    move || reveal_path(&owned),
+                );
             }
             TerminalPathAction::CopyPath => {
                 ctx.copy_text(path.display().to_string());
@@ -672,73 +835,102 @@ impl OperonApp {
         self.resolved_paths_session = self.selected_session;
         let probed_at = Instant::now();
         self.expire_terminal_path_misses(probed_at);
-        if self.unresolved_paths.is_empty() {
+        if self.unresolved_paths.is_empty() && self.unresolved_pane_paths.is_empty() {
             return;
         }
-        let candidates = std::mem::take(&mut self.unresolved_paths);
-        let Some((project, worktree_path)) = self
-            .selected_session
-            .and_then(|id| self.store.sessions.iter().find(|session| session.id == id))
-            .and_then(|session| {
-                let project = self.store.projects.iter().find(|candidate| {
-                    candidate.id == session.project_id && candidate.has_folder()
-                })?;
-                Some((project.clone(), session.worktree_path.clone()))
-            })
-        else {
-            // Nothing to resolve against. Recording the miss stops the pane
-            // asking about the same names on every frame.
-            for candidate in candidates {
-                self.resolved_paths.insert(candidate.clone(), None);
-                if self.negative_path_probed_at.len() >= MAX_CACHED_TERMINAL_ROW_GALLEYS {
-                    self.negative_path_probed_at.clear();
+        let legacy_candidates = std::mem::take(&mut self.unresolved_paths);
+        let pane_candidates = std::mem::take(&mut self.unresolved_pane_paths);
+        let mut queue: Vec<(Uuid, String)> = Vec::new();
+        let mut seen: HashSet<(Uuid, String)> = HashSet::new();
+        if let Some(session_id) = self.selected_session {
+            for candidate in legacy_candidates {
+                let key = (session_id, candidate.clone());
+                if seen.insert(key) {
+                    queue.push((session_id, candidate));
                 }
-                self.negative_path_probed_at
-                    .insert(candidate.clone(), probed_at);
-                if let Some(session_id) = self.selected_session {
-                    self.terminal_path_caches
-                        .entry(session_id)
-                        .or_default()
-                        .insert(candidate, None);
-                }
-                self.resolved_paths_generation += 1;
             }
+        }
+        for (session_id, candidate) in pane_candidates {
+            let key = (session_id, candidate.clone());
+            if seen.insert(key) {
+                queue.push((session_id, candidate));
+            }
+        }
+        if queue.is_empty() {
             return;
-        };
-        let mut scan_needed = false;
-        for candidate in candidates {
-            let scan =
-                self.terminal_session_scan(project.id, &project.path, worktree_path.as_deref());
-            let scan_missing = scan.is_none();
-            let resolved = resolve_terminal_path_with_scan(
+        }
+
+        let mut scans_to_request: Vec<(Project, Option<PathBuf>)> = Vec::new();
+        for (session_id, candidate) in queue {
+            let session_info = self
+                .store
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .map(|session| (session.project_id, session.worktree_path.clone()));
+            let Some((project_id, worktree_path)) = session_info else {
+                continue;
+            };
+            let project = self
+                .store
+                .projects
+                .iter()
+                .find(|candidate| candidate.id == project_id && candidate.has_folder())
+                .cloned();
+            let cwd = self.session_cwd_for(session_id);
+            let scan = project.as_ref().and_then(|proj| {
+                self.terminal_session_scan(proj.id, &proj.path, worktree_path.as_deref())
+            });
+            let scan_missing = project.is_some() && scan.is_none();
+            let resolved = resolve_terminal_path_with_cwd_and_scan(
                 worktree_path.as_deref(),
-                &project.path,
+                cwd.as_deref(),
+                project.as_ref().map(|proj| proj.path.as_path()),
                 scan,
                 &candidate,
             );
-            scan_needed |= resolved.is_none() && scan_missing && !candidate.contains('/');
-            if resolved.is_some() {
-                self.negative_path_probed_at.remove(&candidate);
-            } else {
-                if self.negative_path_probed_at.len() >= MAX_CACHED_TERMINAL_ROW_GALLEYS {
-                    self.negative_path_probed_at.clear();
+            if resolved.is_none() && scan_missing && !candidate.contains('/') {
+                if let Some(proj) = project {
+                    if !scans_to_request
+                        .iter()
+                        .any(|(existing, wt)| existing.id == proj.id && wt == &worktree_path)
+                    {
+                        scans_to_request.push((proj, worktree_path.clone()));
+                    }
                 }
-                self.negative_path_probed_at
-                    .insert(candidate.clone(), probed_at);
             }
-            self.resolved_paths
+            if resolved.is_some() {
+                self.pane_negative_path_probed_at
+                    .remove(&(session_id, candidate.clone()));
+                if self.selected_session == Some(session_id) {
+                    self.negative_path_probed_at.remove(&candidate);
+                }
+            } else {
+                if self.pane_negative_path_probed_at.len() >= MAX_CACHED_TERMINAL_ROW_GALLEYS * 4 {
+                    self.pane_negative_path_probed_at.clear();
+                }
+                self.pane_negative_path_probed_at
+                    .insert((session_id, candidate.clone()), probed_at);
+                if self.selected_session == Some(session_id) {
+                    if self.negative_path_probed_at.len() >= MAX_CACHED_TERMINAL_ROW_GALLEYS {
+                        self.negative_path_probed_at.clear();
+                    }
+                    self.negative_path_probed_at
+                        .insert(candidate.clone(), probed_at);
+                }
+            }
+            self.terminal_path_caches
+                .entry(session_id)
+                .or_default()
                 .insert(candidate.clone(), resolved.clone());
-            if let Some(session_id) = self.selected_session {
-                self.terminal_path_caches
-                    .entry(session_id)
-                    .or_default()
-                    .insert(candidate, resolved);
+            if self.selected_session == Some(session_id) {
+                self.resolved_paths.insert(candidate, resolved);
+                self.resolved_paths_generation += 1;
             }
-            self.resolved_paths_generation += 1;
         }
         // A bare name can only mean a file once the folder has been read; when
         // it lands, `forget_terminal_path_misses` lets the name be asked again.
-        if scan_needed {
+        for (project, worktree_path) in scans_to_request {
             self.request_terminal_session_scan(&project, worktree_path.as_deref());
         }
     }
@@ -780,38 +972,46 @@ impl OperonApp {
         self.project_tab = ProjectTab::Files;
     }
 
-    /// Resolve a terminal path against the active session's worktree or project root,
-    /// Resolve a path found in terminal output to an existing canonical file on disk,
-    /// respecting session worktree, project root, and home/tilde expansion while
-    /// preventing directory traversal attempts (`..`). Caches the resolution.
-    pub(crate) fn resolve_session_terminal_file(&mut self, path: &str) -> Option<PathBuf> {
-        // A path that climbs out of the root is refused before it is looked
-        // up, and says so: a click that does nothing reads as a broken link,
-        // not as a boundary.
-        if path.starts_with("..") || path.contains("/../") {
-            self.notice = Some(tf!("{p0} はこのプロジェクトの外にあります。", p0 = path));
+    /// Resolve a path found in terminal output for `session_id` to an existing
+    /// canonical file on disk, respecting session worktree, live `cwd`, project
+    /// root, and home/tilde expansion while blocking `..` escapes outside the
+    /// session boundary. Caches the resolution per session.
+    pub(crate) fn resolve_session_terminal_file_for(
+        &mut self,
+        session_id: Uuid,
+        path: &str,
+    ) -> Option<PathBuf> {
+        let Some(session) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .cloned()
+        else {
+            self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
             return None;
-        }
-        let (project, worktree) = match self
-            .selected_session
-            .and_then(|id| self.store.sessions.iter().find(|session| session.id == id))
-            .and_then(|session| {
-                let project = self
-                    .store
-                    .projects
-                    .iter()
-                    .find(|candidate| candidate.id == session.project_id && candidate.has_folder())
-                    .cloned()?;
-                Some((project, session.worktree_path.clone()))
-            }) {
-            Some(pair) => pair,
-            None => {
-                self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
-                return None;
-            }
         };
 
-        if self.resolved_paths_session.is_some()
+        let worktree = session.worktree_path.clone();
+        let cwd = self.session_cwd_for(session_id);
+        let project = self
+            .store
+            .projects
+            .iter()
+            .find(|candidate| candidate.id == session.project_id && candidate.has_folder())
+            .cloned();
+        let project_root = project.as_ref().map(|p| p.path.as_path());
+        let clean = strip_file_url_prefix(path);
+        let clean_str = clean.as_ref();
+        let is_abs_or_tilde =
+            clean_str.starts_with('/') || clean_str.starts_with("~/") || clean_str == "~";
+        if project.is_none() && cwd.is_none() && !is_abs_or_tilde {
+            self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
+            return None;
+        }
+
+        if self.selected_session == Some(session_id)
+            && self.resolved_paths_session.is_some()
             && self.resolved_paths_session != self.selected_session
         {
             if let Some(prev) = self.resolved_paths_session {
@@ -828,67 +1028,96 @@ impl OperonApp {
             self.negative_path_probed_at.clear();
             self.resolved_paths_generation += 1;
         }
-        self.resolved_paths_session = self.selected_session;
+        if self.selected_session == Some(session_id) {
+            self.resolved_paths_session = self.selected_session;
+        }
 
-        let resolved = match self.resolved_paths.get(path).cloned().flatten() {
-            Some(r) => {
-                if r.is_file() {
-                    Some(r)
-                } else {
-                    let fresh = resolve_terminal_path_with_scan(
-                        worktree.as_deref(),
-                        &project.path,
-                        self.terminal_session_scan(project.id, &project.path, worktree.as_deref()),
-                        path,
-                    );
-                    if fresh.is_some() {
-                        self.negative_path_probed_at.remove(path);
-                        self.resolved_paths.insert(path.to_owned(), fresh.clone());
-                        if let Some(session_id) = self.selected_session {
-                            self.terminal_path_caches
-                                .entry(session_id)
-                                .or_default()
-                                .insert(path.to_owned(), fresh.clone());
-                        }
-                        self.resolved_paths_generation += 1;
-                        fresh
-                    } else {
-                        Some(r)
-                    }
-                }
+        let is_dotdot = clean_str.starts_with("..") || clean_str.contains("/../");
+        let boundary_roots: Vec<PathBuf> = if project_root.is_some() || worktree.is_some() {
+            [worktree.as_deref(), project_root]
+                .into_iter()
+                .flatten()
+                .map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()))
+                .collect()
+        } else {
+            cwd.as_deref()
+                .into_iter()
+                .map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()))
+                .collect()
+        };
+
+        let cached = if self.resolved_paths_session == Some(session_id) {
+            self.resolved_paths.get(path).cloned().flatten()
+        } else {
+            self.terminal_path_caches
+                .get(&session_id)
+                .and_then(|cache| cache.get(path))
+                .cloned()
+                .flatten()
+        };
+        if let Some(ref hit) = cached {
+            if is_dotdot && !boundary_roots.iter().any(|root| hit.starts_with(root)) {
+                self.notice = Some(tf!("{p0} はこのプロジェクトの外にあります。", p0 = path));
+                return None;
             }
-            None => {
-                let fresh = resolve_terminal_path_with_scan(
+        }
+
+        let scan = project
+            .as_ref()
+            .and_then(|proj| self.terminal_session_scan(proj.id, &proj.path, worktree.as_deref()));
+        let resolved = match cached {
+            Some(r) if r.is_file() => Some(r),
+            _ => {
+                let fresh = resolve_terminal_path_with_cwd_and_scan(
                     worktree.as_deref(),
-                    &project.path,
-                    self.terminal_session_scan(project.id, &project.path, worktree.as_deref()),
+                    cwd.as_deref(),
+                    project_root,
+                    scan,
                     path,
                 );
                 if fresh.is_some() {
-                    self.negative_path_probed_at.remove(path);
-                    self.resolved_paths.insert(path.to_owned(), fresh.clone());
-                    if let Some(session_id) = self.selected_session {
-                        self.terminal_path_caches
-                            .entry(session_id)
-                            .or_default()
-                            .insert(path.to_owned(), fresh.clone());
+                    self.pane_negative_path_probed_at
+                        .remove(&(session_id, path.to_owned()));
+                    self.terminal_path_caches
+                        .entry(session_id)
+                        .or_default()
+                        .insert(path.to_owned(), fresh.clone());
+                    if self.selected_session == Some(session_id) {
+                        self.negative_path_probed_at.remove(path);
+                        self.resolved_paths.insert(path.to_owned(), fresh.clone());
+                        self.resolved_paths_generation += 1;
                     }
-                    self.resolved_paths_generation += 1;
                 }
                 fresh
             }
         };
 
         let Some(resolved) = resolved else {
-            self.notice_failed(tf!("ファイルが見つかりません: {p0}", p0 = path));
+            if is_dotdot {
+                self.notice = Some(tf!("{p0} はこのプロジェクトの外にあります。", p0 = path));
+            } else {
+                self.notice_failed(tf!("ファイルが見つかりません: {p0}", p0 = path));
+            }
             return None;
         };
 
         Some(resolved)
     }
 
+    /// Resolve a path found in terminal output for `selected_session` to an existing
+    /// canonical file on disk.
+    #[cfg(test)]
+    pub(crate) fn resolve_session_terminal_file(&mut self, path: &str) -> Option<PathBuf> {
+        let Some(session_id) = self.selected_session else {
+            self.notice_failed(tr("このセッションのプロジェクトが見つかりません。"));
+            return None;
+        };
+        self.resolve_session_terminal_file_for(session_id, path)
+    }
+
     /// Resolve a path found in terminal output against the active session's worktree or project root,
     /// ensuring it exists and is contained within the project or worktree boundary.
+    #[cfg(test)]
     pub(crate) fn resolve_session_terminal_path(
         &mut self,
         path: &str,
@@ -929,6 +1158,7 @@ impl OperonApp {
 
     /// Open a target inside Operon: ⌘- or ⌥-click, or the path menu's 「Operon で開く」.
     /// A URL still goes to the browser.
+    #[cfg(test)]
     pub(crate) fn open_terminal_target(&mut self, kind: TerminalTargetKind) {
         match kind {
             TerminalTargetKind::Url(url) => {
@@ -949,14 +1179,19 @@ impl OperonApp {
     pub(crate) fn open_terminal_target_external(&mut self, kind: TerminalTargetKind) {
         match kind {
             TerminalTargetKind::Url(url) => {
-                self.request_system_action(tr("ブラウザで開く"), move || open_url(&url));
+                self.request_system_action_for_path(tr("ブラウザで開く"), None, move || {
+                    open_url(&url)
+                });
             }
             TerminalTargetKind::Path { path, .. } => {
                 if let Some(resolved) = self.resolve_session_terminal_file(&path) {
                     self.notice = None;
-                    self.request_system_action(tr("ファイルを開く"), move || {
-                        open_path(&resolved)
-                    });
+                    let owned = resolved.clone();
+                    self.request_system_action_for_path(
+                        tr("ファイルを開く"),
+                        Some(resolved),
+                        move || open_path(&owned),
+                    );
                 }
             }
         }

@@ -3439,6 +3439,20 @@ impl OperonApp {
                         self.expanded_directories.insert(key);
                     }
                 }
+                FileTreeAction::Context {
+                    path,
+                    is_dir,
+                    action,
+                } => {
+                    self.apply_right_pane_file_action(
+                        project,
+                        project.path.clone(),
+                        path,
+                        is_dir,
+                        action,
+                        ui.ctx(),
+                    );
+                }
             }
         }
     }
@@ -3450,8 +3464,19 @@ impl OperonApp {
         palette: &'static Palette,
         height: f32,
     ) {
+        self.ui_editor_body(ui, project, palette, height, self.page != Page::Sessions);
+    }
+
+    pub(crate) fn ui_editor_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        palette: &'static Palette,
+        height: f32,
+        show_tabs: bool,
+    ) {
         let top = ui.cursor().top();
-        if self.page != Page::Sessions {
+        if show_tabs {
             self.ui_editor_tabs(ui, project, palette);
         }
         let Some(document) = self.active_document.clone() else {
@@ -3613,10 +3638,12 @@ impl OperonApp {
             );
             return;
         }
-        if let Some(reason) = read_only {
-            ui.add_space(SPACE_MD);
-            ui.label(RichText::new(reason).color(palette.text_muted));
-            return;
+        if !matches!(self.editor_view, EditorView::Diff | EditorView::Annotate) {
+            if let Some(reason) = read_only {
+                ui.add_space(SPACE_MD);
+                ui.label(RichText::new(reason).color(palette.text_muted));
+                return;
+            }
         }
         // Measured, because the notices above come and go: with one of them
         // showing, the last lines of the file lay below the pane.
@@ -3650,6 +3677,222 @@ impl OperonApp {
                 self.ui_editor_annotate(ui, project, &document, palette, remaining);
             }
         }
+    }
+
+    pub(crate) fn ui_detached_document_windows(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &'static Palette,
+    ) {
+        if self.detached_documents.is_empty() {
+            return;
+        }
+        let mut windows = std::mem::take(&mut self.detached_documents);
+        let mut retained = Vec::with_capacity(windows.len());
+        for mut win in windows.drain(..) {
+            let Some(project) = self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == win.id.project)
+                .cloned()
+            else {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                continue;
+            };
+            let Some(doc_index) = self.document_index(&win.id) else {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                continue;
+            };
+            let file_name = win
+                .id
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| win.id.path.display().to_string());
+            let branch = self.open_documents[doc_index].branch.clone();
+            let title = match branch.as_deref() {
+                Some(branch) => format!("{file_name} — {branch}"),
+                None => file_name,
+            };
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([860.0, 680.0])
+                .with_min_inner_size([480.0, 320.0]);
+            let mut should_close = false;
+            let mut open_in_main = false;
+            ctx.show_viewport_immediate(win.viewport_id, builder, |ui, class| {
+                if win.focus_requested {
+                    if class != egui::ViewportClass::EmbeddedWindow {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    win.focus_requested = false;
+                }
+                if !self.dialog_is_open()
+                    && ui
+                        .ctx()
+                        .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+                {
+                    self.save_document_by_id(&win.id);
+                }
+                let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
+                if close_requested {
+                    should_close = true;
+                }
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::central_panel(ui.style())
+                                .fill(palette.panel)
+                                .inner_margin(egui::Margin::same(SPACE_MD as i8)),
+                        )
+                        .show(ui, |ui| {
+                            self.ui_detached_document_inner(
+                                ui,
+                                &project,
+                                &mut win,
+                                palette,
+                                branch.as_deref(),
+                                &mut open_in_main,
+                                &mut should_close,
+                            );
+                        });
+                } else {
+                    self.ui_detached_document_inner(
+                        ui,
+                        &project,
+                        &mut win,
+                        palette,
+                        branch.as_deref(),
+                        &mut open_in_main,
+                        &mut should_close,
+                    );
+                }
+                if should_close && !open_in_main {
+                    let in_workspace = self
+                        .workspace
+                        .groups
+                        .iter()
+                        .any(|g| g.tabs.contains(&WorkspaceTab::Document(win.id.clone())));
+                    let is_modified = self
+                        .document_index(&win.id)
+                        .is_some_and(|i| self.open_documents[i].modified());
+                    if is_modified && !in_workspace {
+                        if close_requested {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
+                        self.notice = Some(
+                            tr("未保存の変更があります。保存するか、ディスクから読み直してから閉じてください。")
+                                .into(),
+                        );
+                        should_close = false;
+                    }
+                }
+            });
+            if open_in_main {
+                self.navigate_to_file(
+                    &project,
+                    win.id.root.clone(),
+                    win.id.path.clone(),
+                    win.focus_line,
+                );
+                should_close = true;
+            }
+            if should_close {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                let in_workspace = self
+                    .workspace
+                    .groups
+                    .iter()
+                    .any(|g| g.tabs.contains(&WorkspaceTab::Document(win.id.clone())));
+                let is_active = self.active_document.as_ref() == Some(&win.id);
+                let is_modified = self
+                    .document_index(&win.id)
+                    .is_some_and(|i| self.open_documents[i].modified());
+                if !in_workspace && !is_active && !is_modified {
+                    self.close_document(&win.id);
+                }
+            } else {
+                retained.push(win);
+            }
+        }
+        let extra = std::mem::take(&mut self.detached_documents);
+        retained.extend(extra);
+        self.detached_documents = retained;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ui_detached_document_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        win: &mut DetachedDocumentWindow,
+        palette: &'static Palette,
+        branch: Option<&str>,
+        open_in_main: &mut bool,
+        should_close: &mut bool,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_SM;
+            ui.label(
+                RichText::new(friendly_path(Path::new(&win.id.absolute_display())))
+                    .size(12.0)
+                    .color(palette.text_muted),
+            );
+            if let Some(branch) = branch {
+                ui.label(RichText::new(branch).size(11.5).color(palette.accent_text));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tr("閉じる")).clicked() {
+                    *should_close = true;
+                }
+                if ui.button(tr("メインで開く")).clicked() {
+                    *open_in_main = true;
+                }
+            });
+        });
+        hairline(ui, palette);
+        ui.add_space(SPACE_XS);
+
+        let saved_active = self.active_document.take();
+        let saved_view = self.editor_view;
+        let saved_jump = self.editor_jump_line.take();
+        let saved_focus = self.editor_focus_line.take();
+        let saved_cursor_cache = self.editor_cursor_line_cache.take();
+
+        self.active_document = Some(win.id.clone());
+        self.editor_view = win.view;
+        self.editor_jump_line = win.jump_line.take();
+        self.editor_focus_line = win.focus_line;
+        self.editor_cursor_line_cache = win.cursor_line_cache;
+
+        let caches = self
+            .detached_editor_caches
+            .entry(win.viewport_id)
+            .or_default();
+        std::mem::swap(&mut self.editor_text_layout_cache, &mut caches.0);
+        std::mem::swap(&mut self.markdown_preview_cache, &mut caches.1);
+
+        let height = ui.available_height().max(120.0);
+        self.ui_editor_body(ui, project, palette, height, false);
+
+        let caches = self
+            .detached_editor_caches
+            .entry(win.viewport_id)
+            .or_default();
+        std::mem::swap(&mut self.editor_text_layout_cache, &mut caches.0);
+        std::mem::swap(&mut self.markdown_preview_cache, &mut caches.1);
+
+        win.view = self.editor_view;
+        win.jump_line = self.editor_jump_line.take();
+        win.focus_line = self.editor_focus_line.take();
+        win.cursor_line_cache = self.editor_cursor_line_cache.take();
+
+        self.active_document = saved_active;
+        self.editor_view = saved_view;
+        self.editor_jump_line = saved_jump;
+        self.editor_focus_line = saved_focus;
+        self.editor_cursor_line_cache = saved_cursor_cache;
     }
 
     /// What can be done with the document in front, drawn from the right.
@@ -6535,7 +6778,10 @@ impl OperonApp {
                         ui.ctx().request_repaint_after(wait);
                     }
                     if focused {
-                        self.unresolved_paths.extend(unresolved);
+                        self.unresolved_paths.extend(unresolved.iter().cloned());
+                    }
+                    for path in unresolved {
+                        self.unresolved_pane_paths.push((session_id, path));
                     }
                     let terminal_response =
                         ui.interact(terminal_rect, terminal_id, egui::Sense::click());
@@ -6562,7 +6808,11 @@ impl OperonApp {
                         }
                         if terminal_response.clicked() {
                             if has_open_modifier {
-                                self.open_clicked_terminal_target(&modifiers, kind.clone());
+                                self.open_clicked_terminal_target_for(
+                                    session_id,
+                                    &modifiers,
+                                    kind.clone(),
+                                );
                             } else if !modifiers.shift
                                 && !modifiers.ctrl
                                 && !terminal_response.double_clicked()
@@ -9121,10 +9371,13 @@ impl OperonApp {
             }
         }
         let target = path.to_path_buf();
+        let recorded = target.clone();
         let label = ide.label();
-        self.request_system_action(&tf!("{label} で開く", label = label), move || {
-            open_in_external_ide(&target, ide, line)
-        });
+        self.request_system_action_for_path(
+            tf!("{label} で開く", label = label),
+            Some(recorded),
+            move || open_in_external_ide(&target, ide, line),
+        );
     }
 
     pub(crate) fn send_editor_context_to_agent(&mut self, project_id: Uuid, doc_index: usize) {
