@@ -2440,6 +2440,15 @@ impl OperonApp {
                     .size(12.0)
                     .color(palette.text),
                 );
+                if self.tools.grok {
+                    ui.label(
+                        RichText::new(tr(
+                            "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+                        ))
+                        .size(11.5)
+                        .color(palette.text_muted),
+                    );
+                }
                 ui.add(
                     egui::TextEdit::multiline(&mut self.handoff_note_input)
                         .hint_text(tr("Handoff メモ（任意）"))
@@ -2532,67 +2541,78 @@ impl OperonApp {
                                 .color(palette.text),
                         );
                     }
-                    let target = ui.horizontal_wrapped(|ui| {
+                    if cli_session.provider == CliProvider::Grok {
                         ui.label(
-                            RichText::new(tr("復元先"))
-                                .size(12.0)
-                                .color(palette.text_muted),
+                            RichText::new(tr(
+                                "Grok Build は元の CLI で再開のみ対応しています（会話の応答をローカルに保存しないため、Handoff・ナレッジ収集には非対応）。",
+                            ))
+                            .size(12.0)
+                            .color(palette.text_muted),
                         );
-                        // Every card offers its own picker: the listed sessions
-                        // can come from different CLIs, and one shared choice
-                        // would keep flipping as their cards render.
-                        let mut target = self
-                            .handoff_target_inputs
-                            .get(&cli_session.id)
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                default_handoff_target(cli_session.provider, &self.tools).to_owned()
-                            });
-                        choice_box(("handoff-target", &cli_session.id))
-                            .selected_text(restore_target_label(&target, cli_session.provider))
-                            .truncate()
-                            .show_ui(ui, |ui| {
-                                // The CLI this conversation already lives in is
-                                // on the list too: restoring there forks it into
-                                // a second conversation of that CLI's own, which
-                                // is how a person keeps a branch of the work
-                                // without abandoning the one they are in.
-                                for agent in FULL_HISTORY_RESTORE_TARGETS.iter().copied() {
-                                    ui.selectable_value(
-                                        &mut target,
-                                        agent.to_owned(),
-                                        restore_target_label(agent, cli_session.provider),
-                                    );
-                                }
-                            });
-                        // The picker beside it already names the destination, so
-                        // the button says what happens rather than repeating it.
-                        let hand_over = tr("Handoff バンドルで引き継ぐ");
-                        let room = button_width(ui, &format!("{ICON_RESTORE}  {hand_over}"));
-                        keep_together(ui, room);
-                        if is_safe_cli_session_id(&cli_session.id)
-                            && icon_text_button(ui, ICON_RESTORE, hand_over)
-                                .on_hover_text(if target == cli_session.provider.agent() {
-                                    tf!(
-                                        "同じ {p0} にコンパクトな Handoff バンドルで新しい会話を開始します",
-                                        p0 = cli_session.provider.label()
-                                    )
-                                } else {
-                                    tf!(
-                                        "{p0} へコンパクトな Handoff バンドルで引き継ぎます",
-                                        p0 = agent_choice_copy(&target).0
-                                    )
-                                })
-                                .clicked()
-                        {
-                            self.handoff_cli_session(project, &cli_session, &target);
-                        }
-                        target
-                    })
-                    .inner;
-                    self.ui_handoff_launch_options(ui, palette, &cli_session.id, &target);
-                    self.handoff_target_inputs
-                        .insert(cli_session.id.clone(), target);
+                    } else {
+                        let target = ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr("復元先"))
+                                    .size(12.0)
+                                    .color(palette.text_muted),
+                            );
+                            // Every card offers its own picker: the listed sessions
+                            // can come from different CLIs, and one shared choice
+                            // would keep flipping as their cards render.
+                            let mut target = self
+                                .handoff_target_inputs
+                                .get(&cli_session.id)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    default_handoff_target(cli_session.provider, &self.tools)
+                                        .to_owned()
+                                });
+                            choice_box(("handoff-target", &cli_session.id))
+                                .selected_text(restore_target_label(&target, cli_session.provider))
+                                .truncate()
+                                .show_ui(ui, |ui| {
+                                    // The CLI this conversation already lives in is
+                                    // on the list too: restoring there forks it into
+                                    // a second conversation of that CLI's own, which
+                                    // is how a person keeps a branch of the work
+                                    // without abandoning the one they are in.
+                                    for agent in FULL_HISTORY_RESTORE_TARGETS.iter().copied() {
+                                        ui.selectable_value(
+                                            &mut target,
+                                            agent.to_owned(),
+                                            restore_target_label(agent, cli_session.provider),
+                                        );
+                                    }
+                                });
+                            // The picker beside it already names the destination, so
+                            // the button says what happens rather than repeating it.
+                            let hand_over = tr("Handoff バンドルで引き継ぐ");
+                            let room = button_width(ui, &format!("{ICON_RESTORE}  {hand_over}"));
+                            keep_together(ui, room);
+                            if is_safe_cli_session_id(&cli_session.id)
+                                && icon_text_button(ui, ICON_RESTORE, hand_over)
+                                    .on_hover_text(if target == cli_session.provider.agent() {
+                                        tf!(
+                                            "同じ {p0} にコンパクトな Handoff バンドルで新しい会話を開始します",
+                                            p0 = cli_session.provider.label()
+                                        )
+                                    } else {
+                                        tf!(
+                                            "{p0} へコンパクトな Handoff バンドルで引き継ぎます",
+                                            p0 = agent_choice_copy(&target).0
+                                        )
+                                    })
+                                    .clicked()
+                            {
+                                self.handoff_cli_session(project, &cli_session, &target);
+                            }
+                            target
+                        })
+                        .inner;
+                        self.ui_handoff_launch_options(ui, palette, &cli_session.id, &target);
+                        self.handoff_target_inputs
+                            .insert(cli_session.id.clone(), target);
+                    }
                 });
                 ui.add_space(SPACE_XS);
             }
@@ -4655,6 +4675,7 @@ impl OperonApp {
     /// These were three places on the old page, with English verdicts.
     fn ui_settings_agents(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let tools = self.tools.clone();
+        let db_status = self.opencode_db_status;
         let present = [
             tools.tmux,
             tools.codex,
@@ -4772,6 +4793,42 @@ impl OperonApp {
                         if let Some(count) = accounts {
                             let accounts = tf!("アカウント {p0}", p0 = count);
                             meta_fact(ui, palette, &accounts, palette.text_muted);
+                        }
+                        if agent == "opencode" {
+                            let (word, ink, tip) = match db_status {
+                                OpenCodeDbStatus::Readable => (
+                                    tr("会話・ナレッジ収集: 対応"),
+                                    palette.success,
+                                    tr("OpenCode のローカル SQLite データベース（OPENCODE_DB または ~/.local/share/opencode/opencode.db）から会話を読み取ります。"),
+                                ),
+                                OpenCodeDbStatus::NotFound => (
+                                    tr("会話・ナレッジ収集: DB 未検出"),
+                                    palette.warning,
+                                    tr("OPENCODE_DB または ~/.local/share/opencode/opencode.db が見つからないため、会話・ナレッジ収集を実行できません。"),
+                                ),
+                                OpenCodeDbStatus::Unreadable => (
+                                    tr("会話・ナレッジ収集: DB 読取不可"),
+                                    palette.warning,
+                                    tr("OPENCODE_DB または ~/.local/share/opencode/opencode.db を読み取れないため、会話・ナレッジ収集を実行できません。"),
+                                ),
+                            };
+                            if available || word == tr("会話・ナレッジ収集: 対応") {
+                                meta_fact(ui, palette, word, ink).on_hover_text(tip);
+                            }
+                        } else if agent == "grok" {
+                            meta_fact(
+                                ui,
+                                palette,
+                                tr("会話・ナレッジ収集: 非対応"),
+                                if available {
+                                    palette.warning
+                                } else {
+                                    palette.text_muted
+                                },
+                            )
+                            .on_hover_text(tr(
+                                "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+                            ));
                         }
                         let Some(install) = hook else {
                             return;

@@ -89,7 +89,7 @@ cargo run --release
 | Codex CLI | `codex` | 훅 | ✓ | ✓ | ✓ | 플랜·API |
 | Antigravity CLI | `agy` | 훅 | ✓ | ✓ | ✓ | API |
 | Grok Build | `grok` | 훅 | — | ✓ | — | 플랜·API |
-| OpenCode | `opencode` | 플러그인 | — | ✓ | — | 플랜·API |
+| OpenCode | `opencode` | 플러그인 | ✓ | ✓ | — | 플랜·API |
 | 커스텀 | 임의의 명령 | 화면 | — | — | — | — |
 
 훅은 설정에서 켰을 때 Operon이 각 CLI의 설정 파일에 추가하는 작은 항목입니다. OpenCode에는 같은 일을

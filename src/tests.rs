@@ -161299,3 +161299,738 @@ fn status_440_the_opencode_plugin_leaves_the_others_alone() {
     assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+pub(crate) fn opencode_174_scans_sessions_and_reads_conversation_turns_from_sqlite() {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-opencode-174-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    let wt_dir = root.join("wt-feature-oc");
+    let other_dir = root.join("other-project");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "opencode\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/oc",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let missing_db = root.join("missing.db");
+    assert_eq!(
+        detect_opencode_db_status_in(&missing_db),
+        OpenCodeDbStatus::NotFound
+    );
+    assert_eq!(
+        detect_opencode_db_status_in(&project_dir),
+        OpenCodeDbStatus::Unreadable
+    );
+    let corrupt_db = root.join("corrupt.db");
+    fs::write(&corrupt_db, b"not a sqlite header").unwrap();
+    assert_eq!(
+        detect_opencode_db_status_in(&corrupt_db),
+        OpenCodeDbStatus::Unreadable
+    );
+
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE session (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE part (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+
+        let project_str = project_dir.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+        let other_str = other_dir.to_string_lossy().into_owned();
+
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-v2-main",
+                project_str,
+                "OpenCode V2 Main",
+                1_760_000_200_000_i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-v2-wt",
+                wt_str,
+                "OpenCode V2 Worktree",
+                1_760_000_100_i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-other-repo",
+                other_str,
+                "Other Repo Session",
+                1_760_000_300_000_i64
+            ],
+        )
+        .unwrap();
+
+        let v2_user = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Fix SQLite session indexing in OpenCode" }]
+        })
+        .to_string();
+        let v2_assistant = serde_json::json!({
+            "role": "assistant",
+            "parts": [
+                { "type": "reasoning", "text": "Inspect schema first" },
+                { "type": "text", "text": "Updated SQLite reader for v2 and legacy schemas." }
+            ]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m1", "oc-v2-main", 1_i64, 1_760_000_150_i64, "user", v2_user],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m2", "oc-v2-main", 2_i64, 1_760_000_200_i64, "assistant", v2_assistant],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO session (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-legacy",
+                project_str,
+                "OpenCode Legacy",
+                1_760_000_050_i64
+            ],
+        )
+        .unwrap();
+        let legacy_user_msg = serde_json::json!({ "role": "user" }).to_string();
+        let legacy_user_part =
+            serde_json::json!({ "type": "text", "text": "Legacy prompt" }).to_string();
+        let legacy_ast_msg = serde_json::json!({ "role": "assistant" }).to_string();
+        let legacy_ast_part =
+            serde_json::json!({ "type": "text", "text": "Legacy reply" }).to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["lm1", "oc-legacy", 10_i64, legacy_user_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["lp1", "oc-legacy", "lm1", 11_i64, legacy_user_part],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["lm2", "oc-legacy", 20_i64, legacy_ast_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["lp2", "oc-legacy", "lm2", 21_i64, legacy_ast_part],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        detect_opencode_db_status_in(&db_path),
+        OpenCodeDbStatus::Readable
+    );
+
+    let scan = scan_opencode_cli_sessions_in(&db_path, &project_dir, 10);
+    let ids: Vec<&str> = scan.sessions.iter().map(|s| s.native_id.as_str()).collect();
+    assert!(ids.contains(&"oc-v2-main"));
+    assert!(ids.contains(&"oc-v2-wt"));
+    assert!(ids.contains(&"oc-legacy"));
+    assert!(!ids.contains(&"oc-other-repo"));
+
+    let main_sess = scan
+        .sessions
+        .iter()
+        .find(|s| s.native_id == "oc-v2-main")
+        .unwrap()
+        .clone();
+    assert_eq!(main_sess.updated_at, 1_760_000_200);
+
+    let (v2_turns, v2_summary) = read_opencode_conversation_in(&db_path, "oc-v2-main").unwrap();
+    assert_eq!(v2_turns.len(), 2);
+    assert_eq!(v2_turns[0].0, "user");
+    assert!(v2_turns[0].1.contains("Fix SQLite session indexing"));
+    assert_eq!(v2_turns[1].0, "assistant");
+    assert!(v2_turns[1].1.contains("Updated SQLite reader"));
+    assert_eq!(v2_summary.restored, 2);
+    assert_eq!(v2_summary.reasoning_fragments, 1);
+
+    let (legacy_turns, _) = read_opencode_conversation_in(&db_path, "oc-legacy").unwrap();
+    assert_eq!(
+        legacy_turns,
+        vec![
+            ("user", "Legacy prompt".to_owned()),
+            ("assistant", "Legacy reply".to_owned()),
+        ]
+    );
+
+    let stamp_before = read_opencode_session_stamp_in(&db_path, "oc-v2-main").unwrap();
+    assert_eq!(stamp_before.0, 1_760_000_200);
+
+    let kb_root = root.join("kb");
+    let (mut db, _) = enabled_knowledge_database(&kb_root);
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(vec![
+        JudgeOutcome::Answer("[]".to_owned()),
+        JudgeOutcome::Answer("[]".to_owned()),
+    ]);
+    let report1 = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&main_sess),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report1.processed, 1);
+
+    let report2 = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&main_sess),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report2.processed, 0);
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let next_user = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Verify incremental re-index" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m3", "oc-v2-main", 3_i64, 1_760_000_250_i64, "user", next_user],
+        )
+        .unwrap();
+    }
+    let stamp_after = read_opencode_session_stamp_in(&db_path, "oc-v2-main").unwrap();
+    assert!(stamp_after.1 > stamp_before.1);
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "opencode-proj".into(),
+        added_at: now(),
+    };
+    let archive_root = root.join("archives");
+    let imported = import_full_cli_history_with_note(
+        &project,
+        &main_sess,
+        "codex",
+        "Continue in Codex",
+        &HandoffLaunchSettings::default(),
+        &archive_root,
+        Uuid::new_v4(),
+    )
+    .unwrap();
+    let materialized = fs::read_to_string(&imported.archive_path).unwrap();
+    assert!(materialized.contains("Fix SQLite session indexing"));
+    assert!(!materialized.contains("Other Repo Session"));
+    assert!(imported.handoff_bundle.contains("Continue in Codex"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn grok_174_surfaces_unreadable_transcript_and_settings_disclosure() {
+    let root = temporary_root().join(format!("operon-grok-174-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    let other_dir = root.join("elsewhere");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    let encode_percent = |path: &Path| -> String {
+        let mut out = String::new();
+        for b in path.to_string_lossy().as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                out.push(char::from(*b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+
+    let grok_root = root.join("grok-sessions");
+    let proj_session_dir = grok_root.join(encode_percent(&project_dir));
+    let other_session_dir = grok_root.join(encode_percent(&other_dir));
+    fs::create_dir_all(&proj_session_dir).unwrap();
+    fs::create_dir_all(&other_session_dir).unwrap();
+
+    fs::write(
+        proj_session_dir.join("prompt_history.jsonl"),
+        concat!(
+            "{\"session_id\":\"grok-s1\",\"timestamp\":\"2026-12-31T01:00:00Z\",\"prompt\":\"Investigate latency\",\"is_bash\":false}\n",
+            "{\"session_id\":\"grok-s2\",\"timestamp\":\"2026-12-31T02:00:00Z\",\"prompt\":\"Run suite\",\"is_bash\":false}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        other_session_dir.join("prompt_history.jsonl"),
+        "{\"session_id\":\"grok-other\",\"timestamp\":\"2026-12-31T03:00:00Z\",\"prompt\":\"Unrelated\",\"is_bash\":false}\n",
+    )
+    .unwrap();
+
+    let scan = scan_grok_cli_sessions_in(&grok_root, &project_dir, 10);
+    let ids: Vec<&str> = scan.sessions.iter().map(|s| s.native_id.as_str()).collect();
+    assert!(ids.contains(&"grok-s1"));
+    assert!(ids.contains(&"grok-s2"));
+    assert!(!ids.contains(&"grok-other"));
+
+    let grok_session = scan
+        .sessions
+        .iter()
+        .find(|s| s.native_id == "grok-s1")
+        .unwrap()
+        .clone();
+    let transcript_err = full_history_restore_transcript(&grok_session).unwrap_err();
+    assert!(transcript_err.contains("Grok Build"));
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "grok-proj".into(),
+        added_at: now(),
+    };
+    let import_err = import_full_cli_history_with_note(
+        &project,
+        &grok_session,
+        "codex",
+        "",
+        &HandoffLaunchSettings::default(),
+        &root.join("archives"),
+        Uuid::new_v4(),
+    )
+    .unwrap_err();
+    assert!(import_err.contains("Grok Build"));
+    assert!(!root.join("archives").exists());
+
+    let (mut db, _) = enabled_knowledge_database(&root.join("kb"));
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(Vec::new());
+    let report = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&grok_session),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report.processed, 0);
+    assert_eq!(
+        db.conversation(CliProvider::Grok, &grok_session.id)
+            .unwrap(),
+        None
+    );
+
+    let keys = [
+        "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+        "会話・ナレッジ収集: 非対応",
+        "会話・ナレッジ収集: 対応",
+        "会話・ナレッジ収集: DB 未検出",
+        "会話・ナレッジ収集: DB 読取不可",
+    ];
+    for key in keys {
+        let ja = crate::i18n::with_test_language(Language::Ja, || tr(key).to_owned());
+        let en = crate::i18n::with_test_language(Language::En, || tr(key).to_owned());
+        let ko = crate::i18n::with_test_language(Language::Ko, || tr(key).to_owned());
+        assert_eq!(ja, key);
+        assert!(
+            !en.is_empty() && en != ja,
+            "missing EN translation for {key}"
+        );
+        assert!(
+            !ko.is_empty() && ko != ja,
+            "missing KO translation for {key}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_managed_session_handoff_resolves_sqlite_db() {
+    static OPENCODE_DB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prev) => std::env::set_var("OPENCODE_DB", prev),
+                None => std::env::remove_var("OPENCODE_DB"),
+            }
+        }
+    }
+
+    let root = temporary_root().join(format!("operon-oc-managed-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    fs::create_dir_all(&project_dir).unwrap();
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "ses_oc_managed",
+                project_dir.to_string_lossy().into_owned(),
+                "Managed OpenCode Session",
+                1_767_182_400_000_i64,
+            ],
+        )
+        .unwrap();
+        let u_msg = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Handoff managed OpenCode session" }]
+        })
+        .to_string();
+        let a_msg = serde_json::json!({
+            "role": "assistant",
+            "parts": [{ "type": "text", "text": "Ready for handoff to Codex" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["om1", "ses_oc_managed", 1_i64, 1_767_182_300_i64, "user", u_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["om2", "ses_oc_managed", 2_i64, 1_767_182_400_i64, "assistant", a_msg],
+        )
+        .unwrap();
+    }
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "repo".into(),
+        added_at: now(),
+    };
+    let source_id = Uuid::new_v4();
+    let mut app = test_app(root.join("store.json"));
+    app.store.projects.push(project.clone());
+    app.store.sessions.push(Session {
+        id: source_id,
+        project_id: project.id,
+        name: "opencode-managed".into(),
+        goal: String::new(),
+        agent: "opencode".into(),
+        tmux_name: format!("operon-{}", Uuid::new_v4().simple()),
+        created_at: now(),
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(project_dir.clone()),
+        branch: Some("main".into()),
+        agent_command: "opencode --session ses_oc_managed".into(),
+        native_session_id: Some("ses_oc_managed".into()),
+        native_session_path: None,
+        native_session_cwd: Some(project_dir),
+        origin: None,
+        depends_on: Vec::new(),
+        auto_named: false,
+    });
+    app.tools.tmux = true;
+    app.tools.codex = true;
+
+    let import_key = {
+        let _lock = OPENCODE_DB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = EnvRestore(std::env::var_os("OPENCODE_DB"));
+        std::env::set_var("OPENCODE_DB", &db_path);
+
+        app.handoff_managed_session(source_id, "codex");
+
+        assert_eq!(app.notice, None);
+        assert!(app.restore_progress.is_some());
+        app.background_tasks
+            .iter()
+            .find(|k| matches!(k, BackgroundKey::FullHistoryImport(_)))
+            .cloned()
+            .expect("FullHistoryImport must be spawned for OpenCode managed handoff")
+    };
+
+    app.tools.tmux = false;
+    wait_for_background_task(&mut app, &import_key, Duration::from_secs(5));
+    assert_eq!(app.store.sessions.len(), 2);
+    assert!(app
+        .store
+        .sessions
+        .iter()
+        .any(|s| s.id != source_id && s.agent == "codex"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_scan_filters_by_directory_and_respects_limit() {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-oc-filter-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    let wt_dir = root.join("wt-feature");
+    let other_dir = root.join("unrelated");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "filter\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/filter",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT, time_updated INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let proj_str = project_dir.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+        let other_str = other_dir.to_string_lossy().into_owned();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-old", proj_str, "Old", 1_760_000_100_000_i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-new-wt", wt_str, "New Worktree", 1_760_000_200_000_i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-other-newest", other_str, "Other", 1_760_000_999_000_i64],
+        )
+        .unwrap();
+    }
+
+    let scan = scan_opencode_cli_sessions_in(&db_path, &project_dir, 1);
+    assert!(scan.truncated);
+    assert_eq!(scan.sessions.len(), 1);
+    assert_eq!(scan.sessions[0].native_id, "oc-new-wt");
+
+    let scan_all = scan_opencode_cli_sessions_in(&db_path, &project_dir, 10);
+    assert!(!scan_all.truncated);
+    let ids: Vec<&str> = scan_all
+        .sessions
+        .iter()
+        .map(|s| s.native_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["oc-new-wt", "oc-old"]);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_transient_sqlite_error_is_not_marked_too_large() {
+    let root = temporary_root().join(format!("operon-oc-busy-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+        let proj_str = project_dir.to_string_lossy().into_owned();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-busy", proj_str, "Busy Session", 1_760_000_200_000_i64],
+        )
+        .unwrap();
+        let u_msg = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Wait for lock release" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["bm1", "oc-busy", 1_i64, 1_760_000_200_i64, "user", u_msg],
+        )
+        .unwrap();
+    }
+
+    let locker = rusqlite::Connection::open(&db_path).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+
+    let err = read_opencode_conversation_classified_in(&db_path, "oc-busy").unwrap_err();
+    assert!(
+        matches!(err, OpenCodeReadError::Transient(_)),
+        "expected Transient error while locked, got {err:?}"
+    );
+
+    let session = CliSession {
+        provider: CliProvider::OpenCode,
+        native_id: "oc-busy".into(),
+        id: "oc-busy".into(),
+        title: Some("Busy Session".into()),
+        last_user_message: Some("Wait for lock release".into()),
+        branch: None,
+        updated_at: 1_760_000_200,
+        path: db_path.clone(),
+        cwd: Some(project_dir),
+    };
+    let (mut db, _) = enabled_knowledge_database(&root.join("kb"));
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(Vec::new());
+    let report = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&session),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report.processed, 0);
+    let stored = db.conversation(CliProvider::OpenCode, &session.id).unwrap();
+    assert!(
+        !matches!(
+            stored.as_ref().map(|r| r.state),
+            Some(ConversationState::TooLarge | ConversationState::Unreadable)
+        ),
+        "transient SQLite lock must not persist TooLarge or Unreadable: {stored:?}"
+    );
+
+    locker.execute_batch("ROLLBACK;").unwrap();
+    fs::remove_dir_all(&root).ok();
+}

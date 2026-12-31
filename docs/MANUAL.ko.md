@@ -580,10 +580,12 @@ Operon은 에이전트의 작업을 조용히 덮어쓰지 않습니다. 연 뒤
 
 ## 6. CLI 간 Handoff
 
-Claude Code, Codex CLI, Antigravity의 대화는 OpenCode와 Grok Build를 포함한 모든 내장 에이전트로, 또는 같은 CLI로
-다시 인계할 수 있으며, 같은 CLI로 하면 원래 대화에 영향을 주지 않고 거기에 두 번째 대화가 시작됩니다. OpenCode와
-Grok Build는 인계받을 수만 있고 인계할 수는 없습니다. Operon은 각 CLI가
-이미 로컬에 저장해 둔 transcript 파일을 읽어 규칙으로 컴팩트한 Handoff 번들을 만듭니다. 번들을 만들 때
+Claude Code, Codex CLI, Antigravity, OpenCode(로컬 SQLite 데이터베이스)의 대화는 OpenCode와
+Grok Build를 포함한 모든 내장 에이전트로, 또는 같은 CLI로 다시 인계할 수 있으며, 같은 CLI로 하면
+원래 대화에 영향을 주지 않고 거기에 두 번째 대화가 시작됩니다. Grok Build는 어시스턴트 응답을 로컬에
+저장하지 않으므로 원래 CLI에서 재개하거나 인계를 받을 수만 있고, 인계 원본이나 지식 수집 대상은
+될 수 없습니다. Operon은 각 CLI가 이미 로컬에 저장해 둔 transcript 파일이나 SQLite 저장소를 읽어
+규칙으로 컴팩트한 Handoff 번들을 만듭니다. 번들을 만들 때
 **모델은 실행되지 않고 토큰도 소모되지 않으며**, 대상 CLI 자체의 저장소는 수정하지 않습니다. 대상은
 번들을 첫 메시지로 삼아 자신의 새 세션을 시작합니다.
 

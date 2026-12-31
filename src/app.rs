@@ -473,6 +473,7 @@ pub(crate) enum BackgroundResult {
     },
     ToolStatus {
         status: ToolStatus,
+        opencode_db_status: OpenCodeDbStatus,
         path_notice: Option<String>,
     },
     MeterRefreshed(MeterSnapshot),
@@ -828,6 +829,7 @@ pub(crate) struct OperonApp {
     pub(crate) command_search: String,
     pub(crate) orphaned_tmux_sessions: Vec<OrphanedTmuxSession>,
     pub(crate) tools: ToolStatus,
+    pub(crate) opencode_db_status: OpenCodeDbStatus,
     pub(crate) meter: MeterSnapshot,
     pub(crate) meter_jobs: meter_view::MeterJobs,
     pub(crate) notice: Option<String>,
@@ -1268,7 +1270,10 @@ impl OperonApp {
         if fresh_install {
             store.language = detected_language();
         }
-        Self::from_state(loaded.data_file, store, ToolStatus::detect(), loaded.notice)
+        let mut app =
+            Self::from_state(loaded.data_file, store, ToolStatus::detect(), loaded.notice);
+        app.opencode_db_status = detect_opencode_db_status();
+        app
     }
 
     pub(crate) fn new_with_instance_locks(
@@ -1605,6 +1610,7 @@ impl OperonApp {
             command_search: String::new(),
             orphaned_tmux_sessions: Vec::new(),
             tools,
+            opencode_db_status: OpenCodeDbStatus::NotFound,
             meter: MeterSnapshot::default(),
             meter_jobs: meter_view::MeterJobs::default(),
             // Everything said so far is about a file that could not be read.
@@ -3242,10 +3248,12 @@ impl OperonApp {
                 }
                 BackgroundResult::ToolStatus {
                     status,
+                    opencode_db_status,
                     path_notice,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::ToolStatus);
                     self.tools = status;
+                    self.opencode_db_status = opencode_db_status;
                     self.refresh_agent_models();
                     if let Some(notice) = path_notice {
                         self.brief_notice = None;
@@ -4835,6 +4843,7 @@ impl OperonApp {
             let path_notice = refresh_command_path();
             BackgroundResult::ToolStatus {
                 status: ToolStatus::detect(),
+                opencode_db_status: detect_opencode_db_status(),
                 path_notice,
             }
         });
@@ -6085,6 +6094,12 @@ impl OperonApp {
             );
             return;
         };
+        if source_provider == CliProvider::Grok {
+            self.notice_failed(tr(
+                "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+            ));
+            return;
+        }
         let Some(project) = self
             .store
             .projects
@@ -6204,6 +6219,13 @@ impl OperonApp {
                     &expanded_workspaces,
                     &native_session_id,
                 )
+            })
+            .or_else(|| {
+                if source_provider == CliProvider::OpenCode {
+                    opencode_db_path_for_session(&native_session_id)
+                } else {
+                    None
+                }
             });
         let Some(native_session_path) = native_session_path else {
             self.notice_failed(tr(
@@ -6213,28 +6235,29 @@ impl OperonApp {
         };
         // Restoring the wrong conversation is indistinguishable from a restore
         // that did nothing, so re-read the terminal's own conversation whenever
-        // the stored identity cannot be its.
-        let (native_session_id, native_session_path) = match (
-            claude_session_registry_root(),
-            claude_projects_root(),
-        ) {
-            (Some(registry_root), Some(projects_root)) => {
-                match corrected_managed_claude_conversation_in_workspaces(
-                    &registry_root,
-                    &projects_root,
-                    &source,
-                    &expanded_workspaces,
-                    Some(&native_session_path),
-                ) {
-                    Ok(Some(corrected)) => (corrected.native_id, corrected.path),
-                    Ok(None) => (native_session_id, native_session_path),
-                    Err(error) => {
-                        self.notice_failed(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
-                        return;
+        // the stored identity cannot be its (Claude Code only).
+        let (native_session_id, native_session_path) = if source_provider == CliProvider::Claude {
+            match (claude_session_registry_root(), claude_projects_root()) {
+                (Some(registry_root), Some(projects_root)) => {
+                    match corrected_managed_claude_conversation_in_workspaces(
+                        &registry_root,
+                        &projects_root,
+                        &source,
+                        &expanded_workspaces,
+                        Some(&native_session_path),
+                    ) {
+                        Ok(Some(corrected)) => (corrected.native_id, corrected.path),
+                        Ok(None) => (native_session_id, native_session_path),
+                        Err(error) => {
+                            self.notice_failed(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
+                            return;
+                        }
                     }
                 }
+                _ => (native_session_id, native_session_path),
             }
-            _ => (native_session_id, native_session_path),
+        } else {
+            (native_session_id, native_session_path)
         };
         if source.native_session_id.as_deref() != Some(&native_session_id)
             || source.native_session_path.as_deref() != Some(native_session_path.as_path())

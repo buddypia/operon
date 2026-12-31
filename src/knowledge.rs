@@ -1954,6 +1954,11 @@ pub(crate) fn run_project(
 
     let mut queue = Vec::new();
     for session in sessions.iter().take(KNOWLEDGE_SESSIONS_LISTED_PER_RUN) {
+        // Grok Build stores assistant replies remotely rather than locally, so
+        // skip it instead of marking sessions as unexpectedly unreadable.
+        if session.provider == CliProvider::Grok {
+            continue;
+        }
         let row = database.conversation(session.provider, &session.id)?;
         queue.push((session.clone(), row.and_then(|row| row.paused_at)));
     }
@@ -2015,9 +2020,22 @@ fn process_conversation(
     paused_providers: &mut Vec<CliProvider>,
     report: &mut RunReport,
 ) -> Result<Processed> {
+    if session.provider == CliProvider::Grok {
+        return Ok(Processed::Skipped);
+    }
+    let opencode_id = if session.native_id.is_empty() {
+        session.id.as_str()
+    } else {
+        session.native_id.as_str()
+    };
     let existing = database.conversation(session.provider, &session.id)?;
     let transcript = full_history_restore_transcript(session).ok();
-    let stamp = transcript.as_deref().and_then(file_stamp);
+    let stamp = transcript
+        .as_deref()
+        .and_then(|path| match session.provider {
+            CliProvider::OpenCode => read_opencode_session_stamp_in(path, opencode_id),
+            _ => file_stamp(path),
+        });
     let mut row = existing.clone().unwrap_or(ConversationRow {
         provider: session.provider,
         session_id: session.id.clone(),
@@ -2033,6 +2051,11 @@ fn process_conversation(
         indexed: false,
     });
     let (Some(transcript), Some((mtime, size))) = (transcript, stamp) else {
+        // A busy OpenCode SQLite database can momentarily fail the stamp check;
+        // leave it untouched so the next run retries instead of recording Unreadable.
+        if session.provider == CliProvider::OpenCode && session.path.is_file() {
+            return Ok(Processed::Skipped);
+        }
         if row.state != ConversationState::Unreadable {
             row.state = ConversationState::Unreadable;
             row.processed_at = now;
@@ -2073,25 +2096,50 @@ fn process_conversation(
     row.state = ConversationState::Pending;
     row.transcript_path = transcript.clone();
     row.title = session.title.clone().or(row.title);
-    let turns = match read_transcript_conversation(&transcript, session.provider) {
-        Ok((turns, _)) => turns,
-        Err(_) => {
-            row.state = if fs::File::open(&transcript).is_ok() {
-                ConversationState::TooLarge
-            } else {
-                ConversationState::Unreadable
-            };
-            row.mtime = mtime;
-            row.size = size;
-            row.processed_at = now;
-            if database
-                .write_if_enabled(|database| database.save_conversation(&row))?
-                .is_none()
-            {
-                return Ok(Processed::Disabled);
+    let turns = match session.provider {
+        CliProvider::OpenCode => {
+            match read_opencode_conversation_classified_in(&transcript, opencode_id) {
+                Ok((turns, _)) => turns,
+                Err(OpenCodeReadError::Transient(_)) => return Ok(Processed::Skipped),
+                Err(error) => {
+                    row.state = match error {
+                        OpenCodeReadError::TooLarge(_) => ConversationState::TooLarge,
+                        OpenCodeReadError::NotFound(_) => ConversationState::Unreadable,
+                        OpenCodeReadError::Transient(_) => return Ok(Processed::Skipped),
+                    };
+                    row.mtime = mtime;
+                    row.size = size;
+                    row.processed_at = now;
+                    if database
+                        .write_if_enabled(|database| database.save_conversation(&row))?
+                        .is_none()
+                    {
+                        return Ok(Processed::Disabled);
+                    }
+                    return Ok(Processed::Skipped);
+                }
             }
-            return Ok(Processed::Skipped);
         }
+        _ => match read_transcript_conversation(&transcript, session.provider) {
+            Ok((turns, _)) => turns,
+            Err(_) => {
+                row.state = if fs::File::open(&transcript).is_ok() {
+                    ConversationState::TooLarge
+                } else {
+                    ConversationState::Unreadable
+                };
+                row.mtime = mtime;
+                row.size = size;
+                row.processed_at = now;
+                if database
+                    .write_if_enabled(|database| database.save_conversation(&row))?
+                    .is_none()
+                {
+                    return Ok(Processed::Disabled);
+                }
+                return Ok(Processed::Skipped);
+            }
+        },
     };
     let exchanges = split_exchanges(&turns);
     // The conversation's own vector, for 「ローカル履歴」: its title and opening.

@@ -619,6 +619,8 @@ pub(crate) fn scan_native_cli_sessions(project: &Path, limit: usize) -> CliSessi
             project,
             limit,
         ),
+        scan_opencode_cli_sessions_in(&opencode_database_path(&home), project, limit),
+        scan_grok_cli_sessions_in(&grok_config_root(&home).join("sessions"), project, limit),
     ];
     let mut sessions = Vec::new();
     let mut truncated = false;
@@ -1004,6 +1006,25 @@ fn sanitize_transcript_tail_if_needed(
     Some(removed_bytes)
 }
 
+/// Whether OpenCode's local SQLite store is readable on this Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenCodeDbStatus {
+    Readable,
+    NotFound,
+    Unreadable,
+}
+
+/// Normalizes OpenCode SQLite timestamps (stored as milliseconds or seconds)
+/// into whole UNIX seconds.
+pub(crate) fn normalize_opencode_epoch(raw: i64) -> u64 {
+    let secs = raw.max(0) as u64;
+    if secs > 100_000_000_000 {
+        secs / 1_000
+    } else {
+        secs
+    }
+}
+
 /// OpenCode's database: `OPENCODE_DB` when set, as OpenCode itself reads it,
 /// otherwise its default under the home folder.
 pub(crate) fn opencode_database_path(home: &Path) -> PathBuf {
@@ -1011,6 +1032,380 @@ pub(crate) fn opencode_database_path(home: &Path) -> PathBuf {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(OPENCODE_DB_RELATIVE_PATH))
+}
+
+pub(crate) fn detect_opencode_db_status_in(database: &Path) -> OpenCodeDbStatus {
+    if !database.exists() {
+        return OpenCodeDbStatus::NotFound;
+    }
+    if !database.is_file() {
+        return OpenCodeDbStatus::Unreadable;
+    }
+    let Ok(connection) = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return OpenCodeDbStatus::Unreadable;
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(50));
+    match connection.query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(())) {
+        Ok(()) => OpenCodeDbStatus::Readable,
+        Err(_) => OpenCodeDbStatus::Unreadable,
+    }
+}
+
+pub(crate) fn detect_opencode_db_status() -> OpenCodeDbStatus {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return OpenCodeDbStatus::NotFound;
+    };
+    detect_opencode_db_status_in(&opencode_database_path(&home))
+}
+
+const OPENCODE_DISTINCT_DIRECTORY_LIMIT: i64 = 5_000;
+
+/// Lists recent OpenCode conversations belonging to `project` or its linked
+/// worktrees from `database` (checking both `session_v2` and legacy `session`).
+///
+/// Queries each matching directory with a bounded, parameterized SQL clause
+/// (`WHERE directory = ?1 ORDER BY time_updated DESC LIMIT ?2`) and caches
+/// `canonicalize()` once per unique directory string so multi-gigabyte
+/// cross-project databases never incur an unbounded full-table row sort or
+/// per-row `realpath` syscalls.
+pub(crate) fn scan_opencode_cli_sessions_in(
+    database: &Path,
+    project: &Path,
+    limit: usize,
+) -> CliSessionScan {
+    if limit == 0 || !database.exists() {
+        return CliSessionScan::default();
+    }
+    if !database.is_file() {
+        return CliSessionScan {
+            unreadable_entries: 1,
+            ..CliSessionScan::default()
+        };
+    }
+    let Ok(connection) = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return CliSessionScan {
+            unreadable_entries: 1,
+            ..CliSessionScan::default()
+        };
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let allowed_paths = project_and_worktree_paths(project);
+    let mut allowed_canonical = allowed_paths.clone();
+    for path in &allowed_paths {
+        if let Ok(canonical) = path.canonicalize() {
+            allowed_canonical.insert(canonical);
+        }
+    }
+    let mut candidate_dirs: Vec<String> = allowed_canonical
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    candidate_dirs.sort();
+    candidate_dirs.dedup();
+    let queried_exact: HashSet<String> = candidate_dirs.iter().cloned().collect();
+    let mut canonical_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
+    let fetch_limit =
+        i64::try_from(limit.saturating_mul(2).saturating_add(1).max(1)).unwrap_or(i64::MAX);
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut sessions = Vec::new();
+    let mut saw_table = false;
+    let mut truncated = false;
+    let table_queries = [
+        (
+            "SELECT DISTINCT directory FROM session_v2 LIMIT ?1",
+            "SELECT id, directory, title, time_updated FROM session_v2 WHERE directory = ?1 ORDER BY time_updated DESC LIMIT ?2",
+        ),
+        (
+            "SELECT DISTINCT directory FROM session LIMIT ?1",
+            "SELECT id, directory, title, time_updated FROM session WHERE directory = ?1 ORDER BY time_updated DESC LIMIT ?2",
+        ),
+    ];
+
+    for (distinct_sql, rows_sql) in table_queries {
+        let Ok(mut stmt) = connection.prepare(rows_sql) else {
+            continue;
+        };
+        saw_table = true;
+
+        let mut dirs_for_table = candidate_dirs.clone();
+        if let Ok(mut distinct_stmt) = connection.prepare(distinct_sql) {
+            if let Ok(dir_rows) = distinct_stmt.query_map(
+                rusqlite::params![OPENCODE_DISTINCT_DIRECTORY_LIMIT],
+                |row| row.get::<_, String>(0),
+            ) {
+                let mut distinct_count = 0_i64;
+                for dir in dir_rows.flatten() {
+                    distinct_count += 1;
+                    if dir.is_empty() || queried_exact.contains(&dir) {
+                        continue;
+                    }
+                    let canonical = canonical_cache
+                        .entry(dir.clone())
+                        .or_insert_with(|| Path::new(&dir).canonicalize().ok());
+                    if canonical
+                        .as_ref()
+                        .is_some_and(|path| allowed_canonical.contains(path))
+                    {
+                        dirs_for_table.push(dir);
+                    }
+                }
+                if distinct_count >= OPENCODE_DISTINCT_DIRECTORY_LIMIT {
+                    truncated = true;
+                }
+            }
+        }
+        dirs_for_table.sort();
+        dirs_for_table.dedup();
+
+        for dir_key in &dirs_for_table {
+            let Ok(rows) = stmt.query_map(rusqlite::params![dir_key, fetch_limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            }) else {
+                continue;
+            };
+            let mut dir_rows_seen = 0_i64;
+            for row in rows.flatten() {
+                dir_rows_seen += 1;
+                let (id, directory, title, time_updated) = row;
+                if !is_safe_cli_session_id(&id) || directory.is_empty() || seen.contains(&id) {
+                    continue;
+                }
+                seen.insert(id.clone());
+                sessions.push(CliSession {
+                    provider: CliProvider::OpenCode,
+                    native_id: id.clone(),
+                    id,
+                    title: title.filter(|value| !value.trim().is_empty()),
+                    last_user_message: None,
+                    branch: None,
+                    updated_at: normalize_opencode_epoch(time_updated),
+                    path: database.to_path_buf(),
+                    cwd: Some(PathBuf::from(directory)),
+                });
+            }
+            if dir_rows_seen >= fetch_limit {
+                truncated = true;
+            }
+        }
+    }
+    if !saw_table {
+        return CliSessionScan {
+            unreadable_entries: 1,
+            ..CliSessionScan::default()
+        };
+    }
+    sessions.sort_by(|left, right| {
+        Reverse(left.updated_at)
+            .cmp(&Reverse(right.updated_at))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    if sessions.len() > limit {
+        truncated = true;
+    }
+    sessions.truncate(limit);
+    for session in &mut sessions {
+        session.last_user_message =
+            read_opencode_last_user_message_with_connection(&connection, &session.id);
+        session.branch = session.cwd.as_deref().and_then(|cwd| git_branch(cwd).ok());
+    }
+    CliSessionScan {
+        sessions,
+        truncated,
+        unreadable_entries: 0,
+    }
+}
+
+fn decode_grok_session_directory_name(name: &str) -> Option<PathBuf> {
+    let bytes = name.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = *bytes.get(index + 1)?;
+            let low = *bytes.get(index + 2)?;
+            let hex = |byte: u8| -> Option<u8> {
+                match byte {
+                    b'0'..=b'9' => Some(byte - b'0'),
+                    b'a'..=b'f' => Some(byte - b'a' + 10),
+                    b'A'..=b'F' => Some(byte - b'A' + 10),
+                    _ => None,
+                }
+            };
+            decoded.push((hex(high)? << 4) | hex(low)?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Lists recent Grok Build session IDs from local `prompt_history.jsonl` files
+/// (`grok --resume <id>` works via Grok's agent host, even though assistant
+/// replies are stored remotely rather than locally).
+pub(crate) fn scan_grok_cli_sessions_in(
+    sessions_root: &Path,
+    project: &Path,
+    limit: usize,
+) -> CliSessionScan {
+    if limit == 0 {
+        return CliSessionScan::default();
+    }
+    let entries = match fs::read_dir(sessions_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return CliSessionScan::default();
+        }
+        Err(_) => {
+            return CliSessionScan {
+                unreadable_entries: 1,
+                ..CliSessionScan::default()
+            };
+        }
+    };
+    let allowed_paths = project_and_worktree_paths(project);
+    let mut by_id: HashMap<String, CliSession> = HashMap::new();
+    let mut truncated = false;
+    let mut unreadable_entries = 0;
+    for (visited, entry) in entries.enumerate() {
+        if visited >= FILE_SCAN_VISIT_LIMIT {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            unreadable_entries += 1;
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        let Some(dir_path) = decode_grok_session_directory_name(&name) else {
+            continue;
+        };
+        let canonical_dir = dir_path.canonicalize().ok();
+        if !allowed_paths.contains(&dir_path)
+            && !canonical_dir
+                .as_ref()
+                .is_some_and(|canonical| allowed_paths.contains(canonical))
+        {
+            continue;
+        }
+        let history_path = entry.path().join("prompt_history.jsonl");
+        let Ok(file) = fs::File::open(&history_path) else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            unreadable_entries += 1;
+            continue;
+        };
+        if metadata.len() > TRANSCRIPT_FILE_MAX_BYTES {
+            truncated = true;
+            continue;
+        }
+        let file_mtime = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default();
+        let mut reader = BufReader::new(file.take(TRANSCRIPT_FILE_MAX_BYTES));
+        let mut line = String::new();
+        for line_number in 0..TRANSCRIPT_FILE_LINE_LIMIT {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => {
+                    unreadable_entries += 1;
+                    break;
+                }
+            }
+            if line_number + 1 == TRANSCRIPT_FILE_LINE_LIMIT {
+                truncated = true;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let Some(session_id) = value.get("session_id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !is_safe_cli_session_id(session_id) {
+                continue;
+            }
+            let updated_at = value
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .and_then(parse_rfc3339_utc_seconds)
+                .unwrap_or(file_mtime);
+            let is_bash = value
+                .get("is_bash")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let prompt = value
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned);
+            let slot = by_id
+                .entry(session_id.to_owned())
+                .or_insert_with(|| CliSession {
+                    provider: CliProvider::Grok,
+                    native_id: session_id.to_owned(),
+                    id: session_id.to_owned(),
+                    title: None,
+                    last_user_message: None,
+                    branch: None,
+                    updated_at,
+                    path: history_path.clone(),
+                    cwd: Some(dir_path.clone()),
+                });
+            if updated_at >= slot.updated_at {
+                slot.updated_at = updated_at;
+                if let Some(prompt) =
+                    prompt.filter(|_| !is_bash || slot.last_user_message.is_none())
+                {
+                    slot.last_user_message = Some(prompt);
+                }
+            }
+        }
+    }
+    let mut sessions: Vec<CliSession> = by_id.into_values().collect();
+    sessions.sort_by(|left, right| {
+        Reverse(left.updated_at)
+            .cmp(&Reverse(right.updated_at))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    if sessions.len() > limit {
+        truncated = true;
+    }
+    sessions.truncate(limit);
+    for session in &mut sessions {
+        session.branch = session.cwd.as_deref().and_then(|cwd| git_branch(cwd).ok());
+    }
+    CliSessionScan {
+        sessions,
+        truncated,
+        unreadable_entries,
+    }
 }
 
 /// Whether OpenCode's database holds this conversation. OpenCode keeps every
@@ -1106,14 +1501,6 @@ pub(crate) fn recover_managed_opencode_session_in(
     let _ = connection.busy_timeout(Duration::from_millis(500));
     let cutoff = launched_at.saturating_sub(skew_seconds) as i64;
     let mut by_id: HashMap<String, (u64, CliSession)> = HashMap::new();
-    let normalize_epoch = |raw: i64| -> u64 {
-        let secs = raw.max(0) as u64;
-        if secs > 100_000_000_000 {
-            secs / 1_000
-        } else {
-            secs
-        }
-    };
     for query in [
         "SELECT id, directory, title, time_created, time_updated FROM session_v2 \
          WHERE (CASE WHEN time_updated > 100000000000 THEN time_updated / 1000 ELSE time_updated END) >= ?1",
@@ -1143,11 +1530,11 @@ pub(crate) fn recover_managed_opencode_session_in(
             if !path_matches_recovery_workspaces(&dir_path, &expanded) {
                 continue;
             }
-            let created_secs = normalize_epoch(time_created);
+            let created_secs = normalize_opencode_epoch(time_created);
             if created_secs.saturating_add(skew_seconds) < launched_at {
                 continue;
             }
-            let updated_secs = normalize_epoch(time_updated);
+            let updated_secs = normalize_opencode_epoch(time_updated);
             by_id.insert(
                 id.clone(),
                 (

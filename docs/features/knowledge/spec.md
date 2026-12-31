@@ -86,3 +86,4 @@
 - Change 257: an entry a later conversation shows wrong is replaced (keeping history), never a pinned one.
 - Change 258: sessions receive titles and the search command through a hook, bounded by 10 entries and 3 s, and a missing or empty knowledge base says nothing.
 - Change 356: OpenCode and Grok Build are not judge CLIs, and their conversations are not collected: a run lists only Codex, Claude Code and Antigravity conversations (`scan_native_cli_sessions`).
+- Change 445: OpenCode conversations are now collected from its local SQLite database (`read_opencode_session_stamp_in`, `read_opencode_conversation_classified_in`), with transient SQLite errors (`SQLITE_BUSY`, `SQLITE_LOCKED`, I/O errors) returning `OpenCodeReadError::Transient` and skipping the conversation for retry instead of persisting `TooLarge` or `Unreadable`. Grok Build remains skipped because it does not store assistant replies locally.
