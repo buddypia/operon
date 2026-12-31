@@ -23,6 +23,44 @@ enum KitL10n {
         Locale(identifier: resolvedLanguageCode(locale))
     }
 
+    private struct XCStringsCatalog: Decodable {
+        struct Entry: Decodable {
+            struct Localization: Decodable {
+                struct StringUnit: Decodable {
+                    let value: String
+                }
+                let stringUnit: StringUnit?
+            }
+            let localizations: [String: Localization]?
+        }
+        let strings: [String: Entry]
+    }
+
+    private static let xcstringsFallback: [String: [String: String]] = {
+        guard let url = Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings")
+            ?? Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings", subdirectory: "Resources"),
+            let data = try? Data(contentsOf: url)
+        else {
+            return [:]
+        }
+        return decodeXCStrings(data)
+    }()
+
+    static func decodeXCStrings(_ data: Data) -> [String: [String: String]] {
+        guard let catalog = try? JSONDecoder().decode(XCStringsCatalog.self, from: data) else {
+            return [:]
+        }
+        var result: [String: [String: String]] = [:]
+        for (key, entry) in catalog.strings {
+            guard let localizations = entry.localizations else { continue }
+            for (languageCode, localization) in localizations {
+                guard let value = localization.stringUnit?.value else { continue }
+                result[languageCode, default: [:]][key] = value
+            }
+        }
+        return result
+    }
+
     private static func localizedTemplate(forKey key: String, languageCode: String) -> String {
         if let lprojPath = Bundle.module.path(forResource: languageCode, ofType: "lproj"),
            let lprojBundle = Bundle(path: lprojPath)
@@ -31,6 +69,9 @@ enum KitL10n {
             if value != "\u{0000}" {
                 return value
             }
+        }
+        if let value = xcstringsFallback[languageCode]?[key] {
+            return value
         }
         return Bundle.module.localizedString(forKey: key, value: key, table: "Localizable")
     }

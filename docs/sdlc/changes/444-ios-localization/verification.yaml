@@ -1,5 +1,5 @@
 # The evidence for one change. `python3 scripts/change.py new` copies it.
-digest: "9a5e278dec5ed0be"
+digest: "b712a8c3c2f185fc"
 
 obligations:
   - R1 empirical-test :: cargo test --locked ios_175_string_catalogs_are_valid_and_aligned_with_mac_terminology
