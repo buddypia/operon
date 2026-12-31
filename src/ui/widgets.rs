@@ -423,7 +423,7 @@ pub(crate) const EDITOR_FRAME: f32 = SPACE_XS * 2.0 + 2.0;
 
 /// The pane width from which a document's views and its actions fit on one row
 /// in every language.
-pub(crate) const EDITOR_BAR_ONE_ROW: f32 = 860.0;
+pub(crate) const EDITOR_BAR_ONE_ROW: f32 = 960.0;
 
 /// The surface a file's text is shown on, being edited, read, or annotated.
 pub(crate) fn editor_frame(palette: &Palette) -> egui::Frame {
@@ -2660,24 +2660,195 @@ pub(crate) fn decode_image_bytes(bytes: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
-/// Get or load an egui texture for an open document image, keyed by document ID and byte size.
+/// Key for the bounded LRU GPU texture cache shared across raster images,
+/// Markdown inline images, and rasterized PDF pages.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ViewerTextureKey {
+    DocumentImage {
+        document: DocumentId,
+        bytes_len: usize,
+        hash: u64,
+    },
+    MarkdownAsset {
+        path: PathBuf,
+        stamp: Option<FileStamp>,
+    },
+    PdfPage {
+        path: PathBuf,
+        stamp: FileStamp,
+        page_index: usize,
+        scale_key: u32,
+    },
+}
+
+struct ViewerTextureEntry {
+    texture: egui::TextureHandle,
+    approx_bytes: usize,
+    size: [u32; 2],
+}
+
+/// Bounded LRU GPU texture cache (`MAX_GPU_TEXTURES = 24`,
+/// `MAX_GPU_TEXTURE_CACHE_BYTES = 64 MiB`). Evicts oldest textures when either
+/// limit is exceeded so rapid document/page/image switching cannot leak VRAM.
+#[derive(Default)]
+pub(crate) struct ViewerTextureCache {
+    order: std::collections::VecDeque<ViewerTextureKey>,
+    entries: HashMap<ViewerTextureKey, ViewerTextureEntry>,
+    total_bytes: usize,
+}
+
+impl ViewerTextureCache {
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    fn touch(&mut self, key: &ViewerTextureKey) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.clone());
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        key: &ViewerTextureKey,
+    ) -> Option<(egui::TextureHandle, [u32; 2])> {
+        let entry = self.entries.get(key)?;
+        let out = (entry.texture.clone(), entry.size);
+        self.touch(key);
+        Some(out)
+    }
+
+    pub(crate) fn insert_color_image(
+        &mut self,
+        ctx: &egui::Context,
+        key: ViewerTextureKey,
+        debug_name: &str,
+        image: egui::ColorImage,
+    ) -> (egui::TextureHandle, [u32; 2]) {
+        let size = [image.width() as u32, image.height() as u32];
+        let approx_bytes = (image.width().saturating_mul(image.height())).saturating_mul(4);
+        let texture = ctx.load_texture(debug_name, image, egui::TextureOptions::LINEAR);
+        if let Some(prev) = self.entries.insert(
+            key.clone(),
+            ViewerTextureEntry {
+                texture: texture.clone(),
+                approx_bytes,
+                size,
+            },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.touch(&key);
+        self.evict_excess();
+        (texture, size)
+    }
+
+    pub(crate) fn insert_rgba(
+        &mut self,
+        ctx: &egui::Context,
+        key: ViewerTextureKey,
+        debug_name: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<(egui::TextureHandle, [u32; 2])> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        let slice = rgba.get(..expected)?;
+        let color_image =
+            egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], slice);
+        Some(self.insert_color_image(ctx, key, debug_name, color_image))
+    }
+
+    pub(crate) fn remove_document(&mut self, doc: &DocumentId) {
+        let keys: Vec<ViewerTextureKey> = self
+            .entries
+            .keys()
+            .filter(|k| matches!(k, ViewerTextureKey::DocumentImage { document, .. } if document == doc))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+            self.order.retain(|k| k != &key);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    fn evict_excess(&mut self) {
+        while self.entries.len() > MAX_GPU_TEXTURES
+            || (self.total_bytes > MAX_GPU_TEXTURE_CACHE_BYTES && self.entries.len() > 1)
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+        }
+    }
+}
+
+pub(crate) fn hash_image_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = FastHasher::new();
+    bytes.len().hash(&mut h);
+    let prefix = bytes.len().min(4096);
+    bytes[..prefix].hash(&mut h);
+    if bytes.len() > 4096 {
+        bytes[bytes.len() - 4096..].hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Get or load an egui texture for an open document image using a bounded LRU
+/// GPU texture cache stored in `ctx` temp data.
+#[allow(dead_code)]
 pub(crate) fn document_image_texture(
     ctx: &egui::Context,
     doc_id: &DocumentId,
     bytes: &[u8],
 ) -> Option<egui::TextureHandle> {
-    let id = egui::Id::unique(("doc-image-texture", doc_id, bytes.len()));
-    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
-        return Some(texture);
+    let key = ViewerTextureKey::DocumentImage {
+        document: doc_id.clone(),
+        bytes_len: bytes.len(),
+        hash: hash_image_bytes(bytes),
+    };
+    let cache_id = egui::Id::unique("bounded-doc-image-cache");
+    let cache: Arc<std::sync::Mutex<ViewerTextureCache>> = ctx.data_mut(|data| {
+        data.get_temp_mut_or_insert_with(cache_id, || {
+            Arc::new(std::sync::Mutex::new(ViewerTextureCache::default()))
+        })
+        .clone()
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if let Some((texture, _)) = guard.get(&key) {
+            return Some(texture);
+        }
     }
     let color_image = decode_image_bytes(bytes)?;
-    let texture = ctx.load_texture(
-        format!("doc-img-{}", doc_id.path.display()),
-        color_image,
-        egui::TextureOptions::LINEAR,
-    );
-    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
-    Some(texture)
+    let debug_name = format!("doc-img-{}", doc_id.path.display());
+    if let Ok(mut guard) = cache.lock() {
+        let (texture, _) = guard.insert_color_image(ctx, key, &debug_name, color_image);
+        return Some(texture);
+    }
+    Some(ctx.load_texture(debug_name, color_image, egui::TextureOptions::LINEAR))
 }
 
 /// Operon's own mark, as a `size`-point square. This is the artwork the bundle

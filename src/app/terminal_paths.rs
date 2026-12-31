@@ -43,6 +43,7 @@ impl TerminalPathMenuChoice {
 /// in terminal output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalPathAction {
+    OpenInOperonBrowser,
     OpenInBrowser,
     PlayVideo,
     PlayAudio,
@@ -56,6 +57,7 @@ pub(crate) enum TerminalPathAction {
 impl TerminalPathAction {
     pub(crate) fn icon(self) -> &'static str {
         match self {
+            Self::OpenInOperonBrowser => ICON_BROWSER,
             Self::OpenInBrowser => ICON_WEB,
             Self::PlayVideo => ICON_VIDEO,
             Self::PlayAudio => ICON_AUDIO,
@@ -69,6 +71,7 @@ impl TerminalPathAction {
 
     pub(crate) fn label(self, kind: TerminalFileKind) -> &'static str {
         match self {
+            Self::OpenInOperonBrowser => tr("Operon ブラウザで開く"),
             Self::OpenInBrowser => tr("ブラウザで開く"),
             Self::PlayVideo => tr("動画ソフトで再生"),
             Self::PlayAudio => tr("オーディオプレーヤーで再生"),
@@ -87,6 +90,41 @@ impl TerminalPathAction {
     }
 }
 
+/// Actions offered for terminal URL links (`http://`, `https://`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum TerminalUrlAction {
+    OpenInOperonBrowser,
+    OpenInDefaultBrowser,
+    CopyUrl,
+}
+
+#[allow(dead_code)]
+pub(crate) const TERMINAL_URL_ACTIONS: [TerminalUrlAction; 3] = [
+    TerminalUrlAction::OpenInOperonBrowser,
+    TerminalUrlAction::OpenInDefaultBrowser,
+    TerminalUrlAction::CopyUrl,
+];
+
+#[allow(dead_code)]
+impl TerminalUrlAction {
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Self::OpenInOperonBrowser => ICON_BROWSER,
+            Self::OpenInDefaultBrowser => ICON_WEB,
+            Self::CopyUrl => ICON_COPY,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::OpenInOperonBrowser => tr("Operon ブラウザで開く"),
+            Self::OpenInDefaultBrowser => tr("既定のブラウザで開く"),
+            Self::CopyUrl => tr("URL をコピー"),
+        }
+    }
+}
+
 /// Ordered action menu items for `path`. When `!in_project`, Operon-internal
 /// viewer/editor actions are omitted so the menu never offers a broken action.
 pub(crate) fn terminal_path_actions_for(path: &Path, in_project: bool) -> Vec<TerminalPathAction> {
@@ -97,15 +135,31 @@ pub(crate) fn terminal_path_actions_for(path: &Path, in_project: bool) -> Vec<Te
         .unwrap_or_default();
     let mut actions = match terminal_file_kind(path) {
         TerminalFileKind::Html => {
-            let mut list = vec![TerminalPathAction::OpenInBrowser];
+            let mut list = vec![TerminalPathAction::OpenInOperonBrowser];
             if in_project {
+                list.push(TerminalPathAction::PreviewInOperon);
                 list.push(TerminalPathAction::OpenInOperon);
             }
+            list.push(TerminalPathAction::OpenInBrowser);
             list.push(TerminalPathAction::OpenWithDefaultApp);
             list
         }
-        TerminalFileKind::Video => vec![TerminalPathAction::PlayVideo],
-        TerminalFileKind::Audio => vec![TerminalPathAction::PlayAudio],
+        TerminalFileKind::Video => {
+            let mut list = Vec::new();
+            if in_project {
+                list.push(TerminalPathAction::PreviewInOperon);
+            }
+            list.push(TerminalPathAction::PlayVideo);
+            list
+        }
+        TerminalFileKind::Audio => {
+            let mut list = Vec::new();
+            if in_project {
+                list.push(TerminalPathAction::PreviewInOperon);
+            }
+            list.push(TerminalPathAction::PlayAudio);
+            list
+        }
         TerminalFileKind::Image => {
             if is_image(path) && in_project {
                 vec![
@@ -113,15 +167,30 @@ pub(crate) fn terminal_path_actions_for(path: &Path, in_project: bool) -> Vec<Te
                     TerminalPathAction::OpenWithDefaultApp,
                 ]
             } else {
-                let mut list = vec![TerminalPathAction::OpenWithDefaultApp];
+                let mut list = Vec::new();
                 if in_project && ext == "svg" {
+                    list.push(TerminalPathAction::PreviewInOperon);
                     list.push(TerminalPathAction::OpenInOperon);
                 }
+                list.push(TerminalPathAction::OpenWithDefaultApp);
                 list
             }
         }
-        TerminalFileKind::PdfOrDocument | TerminalFileKind::Other => {
-            vec![TerminalPathAction::OpenWithDefaultApp]
+        TerminalFileKind::PdfOrDocument => {
+            let mut list = Vec::new();
+            if in_project && is_pdf(path) {
+                list.push(TerminalPathAction::PreviewInOperon);
+            }
+            list.push(TerminalPathAction::OpenWithDefaultApp);
+            list
+        }
+        TerminalFileKind::Other => {
+            let mut list = Vec::new();
+            if in_project && is_archive(path) {
+                list.push(TerminalPathAction::PreviewInOperon);
+            }
+            list.push(TerminalPathAction::OpenWithDefaultApp);
+            list
         }
         TerminalFileKind::Markdown => {
             let mut list = Vec::new();
@@ -535,6 +604,49 @@ impl OperonApp {
         }
     }
 
+    /// Open `raw_url` inside Operon's built-in browser (`Page::Browser`).
+    pub(crate) fn open_url_in_operon_browser(&mut self, raw_url: &str) {
+        match self.browser.open_url_tab(raw_url) {
+            Ok(_) => {
+                self.page = Page::Browser;
+                self.notice = None;
+            }
+            Err(err) => {
+                self.notice_failed(err);
+            }
+        }
+    }
+
+    /// Open a local HTML path inside Operon's built-in browser (`Page::Browser`).
+    pub(crate) fn open_local_html_in_operon_browser(&mut self, path: &Path) {
+        self.browser.open_local_html_path(path);
+        self.page = Page::Browser;
+        self.notice = None;
+    }
+
+    /// Execute an action from a terminal URL menu.
+    #[allow(dead_code)]
+    pub(crate) fn apply_terminal_url_action(
+        &mut self,
+        ctx: &egui::Context,
+        url: &str,
+        action: TerminalUrlAction,
+    ) {
+        match action {
+            TerminalUrlAction::OpenInOperonBrowser => {
+                self.open_url_in_operon_browser(url);
+            }
+            TerminalUrlAction::OpenInDefaultBrowser => {
+                let owned = url.to_owned();
+                self.request_system_action(tr("ブラウザで開く"), move || open_url(&owned));
+            }
+            TerminalUrlAction::CopyUrl => {
+                ctx.copy_text(url.to_owned());
+                self.notice_briefly(tr("URL をコピーしました。"));
+            }
+        }
+    }
+
     /// Execute a file-type-specific path menu action for `path`.
     pub(crate) fn apply_terminal_path_action(
         &mut self,
@@ -544,6 +656,9 @@ impl OperonApp {
         action: TerminalPathAction,
     ) {
         match action {
+            TerminalPathAction::OpenInOperonBrowser => {
+                self.open_local_html_in_operon_browser(path);
+            }
             TerminalPathAction::OpenInBrowser => {
                 let owned = path.to_path_buf();
                 self.request_system_action_for_path(
@@ -1157,12 +1272,12 @@ impl OperonApp {
     }
 
     /// Open a target inside Operon: ⌘- or ⌥-click, or the path menu's 「Operon で開く」.
-    /// A URL still goes to the browser.
+    /// URLs open in Operon's built-in browser (`Page::Browser`).
     #[cfg(test)]
     pub(crate) fn open_terminal_target(&mut self, kind: TerminalTargetKind) {
         match kind {
             TerminalTargetKind::Url(url) => {
-                self.request_system_action(tr("ブラウザで開く"), move || open_url(&url));
+                self.open_url_in_operon_browser(&url);
             }
             TerminalTargetKind::Path { path, line } => {
                 if let Some((project, root, relative, _resolved)) =

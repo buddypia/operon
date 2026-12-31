@@ -110,7 +110,7 @@ impl OperonApp {
     /// shortcut typed into the label any more. That was a place the application
     /// told a person which key to press and was under no obligation to be
     /// right; the chord is now read from the map the frame loop listens with.
-    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 13] {
+    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 14] {
         [
             (
                 "New session",
@@ -128,6 +128,11 @@ impl OperonApp {
                 "Open Sessions",
                 tr(action_label("page.sessions")),
                 "page.sessions",
+            ),
+            (
+                "Open Browser",
+                tr(action_label("page.browser")),
+                "page.browser",
             ),
             (
                 "Open Settings",
@@ -350,8 +355,13 @@ impl OperonApp {
     /// serves both, because the palette is drawn every frame it is open.
     pub(crate) fn palette_visible_entries(&self) -> (Vec<PaletteEntry>, usize) {
         let mut entries = self.palette_entries();
-        let overflow = entries.len().saturating_sub(PALETTE_RESULT_LIMIT);
-        entries.truncate(PALETTE_RESULT_LIMIT);
+        let limit = if self.command_search.trim().is_empty() {
+            PALETTE_RESULT_LIMIT.max(Self::palette_actions().len())
+        } else {
+            PALETTE_RESULT_LIMIT
+        };
+        let overflow = entries.len().saturating_sub(limit);
+        entries.truncate(limit);
         (entries, overflow)
     }
 
@@ -484,6 +494,7 @@ impl OperonApp {
             PaletteKind::Action("Open Home") => self.page = Page::Home,
             PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
+            PaletteKind::Action("Open Browser") => self.page = Page::Browser,
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
             PaletteKind::Action("Add a project") => self.choose_project_folder(),
             PaletteKind::Action("Scan a workspace") => self.choose_workspace_folder(),
@@ -3209,7 +3220,6 @@ impl OperonApp {
             return;
         };
         let path = document.path.clone();
-        let markdown = is_markdown(&path);
         let is_img = is_image(&path) || self.open_documents[index].image_data.is_some();
         let loading = self
             .background_tasks
@@ -3218,16 +3228,39 @@ impl OperonApp {
         let save_error = self.open_documents[index].save_error.clone();
         let external_change = self.open_documents[index].external_change;
         let viewer = self.open_documents[index].viewer.clone();
+        let rich_only = self.document_is_rich_only(index);
+        let supports_preview = self.document_supports_preview(index);
+        let supports_split = self.document_supports_split(index);
+        let has_rich_preview = matches!(
+            self.open_documents[index].rich.as_ref(),
+            Some(
+                RichDocumentState::Html { .. }
+                    | RichDocumentState::Svg { .. }
+                    | RichDocumentState::Structured(_)
+                    | RichDocumentState::Tabular(_)
+                    | RichDocumentState::DiffDoc(_)
+                    | RichDocumentState::Pdf(_)
+                    | RichDocumentState::Media(_)
+                    | RichDocumentState::Archive(_)
+            )
+        );
 
         // An image document is rendered visually in Preview mode and cannot be edited.
-        if is_img && self.editor_view != EditorView::Preview {
+        if (is_img || rich_only) && self.editor_view != EditorView::Preview {
             self.editor_view = EditorView::Preview;
         }
         // A Markdown tab opens in Preview before its size is known. Past the
         // editable ceiling it is read as source: the rendered view lays out
         // every block on every frame.
-        if viewer.is_some() && self.editor_view == EditorView::Preview {
+        if viewer.is_some() && !has_rich_preview && self.editor_view == EditorView::Preview {
             self.editor_view = EditorView::Edit;
+        }
+        if !supports_split && self.editor_view == EditorView::Split {
+            self.editor_view = if supports_preview {
+                EditorView::Preview
+            } else {
+                EditorView::Edit
+            };
         }
 
         // The diff is read from the project's working tree, and its cache is
@@ -3250,19 +3283,22 @@ impl OperonApp {
             for view in [
                 EditorView::Edit,
                 EditorView::Preview,
+                EditorView::Split,
                 EditorView::Diff,
                 EditorView::Annotate,
             ] {
-                // A file that is not Markdown and not an image has nothing to preview: the
-                // rendered form and the source would be the same text.
-                if view == EditorView::Preview && (viewer.is_some() || !markdown && !is_img) {
+                if view == EditorView::Edit && (is_img || rich_only) {
                     continue;
                 }
-                // An image cannot be edited as text or shown as unified text diff.
-                if is_img && view != EditorView::Preview {
+                if view == EditorView::Preview && !supports_preview {
                     continue;
                 }
-                if matches!(view, EditorView::Diff | EditorView::Annotate) && !project_rooted {
+                if view == EditorView::Split && !supports_split {
+                    continue;
+                }
+                if matches!(view, EditorView::Diff | EditorView::Annotate)
+                    && (!project_rooted || is_img || rich_only)
+                {
                     continue;
                 }
                 // A file past the editable ceiling is read here, not edited, and
@@ -3363,20 +3399,10 @@ impl OperonApp {
                 None => self.ui_editor_text(ui, index, palette, remaining),
             },
             EditorView::Preview => {
-                if let Some(image_data) = self.open_documents[index].image_data.clone() {
-                    self.ui_editor_image_preview(ui, &document, &image_data, palette, remaining);
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("document-preview", &document))
-                        .auto_shrink([false, false])
-                        .max_height(remaining)
-                        .show(ui, |ui| {
-                            let document = self
-                                .markdown_preview_cache
-                                .document_for(&self.open_documents[index].buffer, palette);
-                            markdown_view(ui, document, palette);
-                        });
-                }
+                self.ui_rich_document_preview(ui, project, &document, index, palette, remaining);
+            }
+            EditorView::Split => {
+                self.ui_split_editor(ui, project, &document, index, palette, remaining);
             }
             EditorView::Diff => {
                 self.ui_editor_diff(ui, project, &document, palette, remaining);
@@ -3665,55 +3691,23 @@ impl OperonApp {
         palette: &Palette,
         height: f32,
     ) {
-        let Some(texture) = document_image_texture(ui.ctx(), document, &image_data.bytes) else {
-            empty_state(
+        let decoded = self.document_decoded_images.get(document).cloned();
+        let state = self
+            .rich_viewer_states
+            .entry(document.clone())
+            .or_insert_with(|| RichViewerUiState::Image(ImageSvgViewerUiState::default()));
+        if let RichViewerUiState::Image(img_state) = state {
+            ui_image_viewer_enhanced(
                 ui,
+                document,
+                image_data,
+                decoded.as_ref(),
+                img_state,
+                &mut self.viewer_texture_cache,
                 palette,
-                ICON_FILE,
-                tr("画像データを読み込めませんでした。"),
+                height,
             );
-            return;
-        };
-
-        let orig_w = image_data.width as f32;
-        let orig_h = image_data.height as f32;
-        let avail_w = (ui.available_width() - 32.0).max(100.0);
-        let avail_h = (height - 48.0).max(100.0);
-
-        let scale = if orig_w > 0.0 && orig_h > 0.0 {
-            (avail_w / orig_w).min(avail_h / orig_h).min(1.0)
-        } else {
-            1.0
-        };
-        let display_w = (orig_w * scale).max(1.0);
-        let display_h = (orig_h * scale).max(1.0);
-
-        egui::ScrollArea::both()
-            .id_salt(("editor-image-preview-scroll", document))
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.add_space(SPACE_SM);
-                ui.vertical_centered(|ui| {
-                    card_frame(palette).show(ui, |ui| {
-                        ui.add(egui::Image::new((
-                            texture.id(),
-                            egui::vec2(display_w, display_h),
-                        )));
-                    });
-                    ui.add_space(SPACE_SM);
-                    let zoom_pct = (scale * 100.0).round() as i32;
-                    let size_kb = image_data.bytes.len().div_ceil(1024);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} × {} px ({zoom_pct}%) · {} KiB",
-                            image_data.width, image_data.height, size_kb
-                        ))
-                        .size(11.5)
-                        .color(palette.text_muted),
-                    );
-                });
-            });
+        }
     }
 
     /// The read-only pane for a text file past `EDITOR_FILE_MAX_BYTES`.
@@ -3763,7 +3757,7 @@ impl OperonApp {
             // spacing into every row's height.
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::both()
-                .id_salt(("document-text", document))
+                .id_salt(("document-text", document.clone()))
                 .auto_shrink([false, false])
                 .max_height(height);
             if let Some(offset) = jump {
@@ -3833,15 +3827,23 @@ impl OperonApp {
         let jump =
             jump_line.map(|line| (line.saturating_sub(1) as f32 * cell.y - height / 3.0).max(0.0));
         let document = self.open_documents[index].id();
+        let sync_offset = if self.editor_view == EditorView::Split && jump.is_none() {
+            self.markdown_split_states
+                .get_mut(&document)
+                .filter(|s| s.scroll_sync)
+                .and_then(|s| s.pending_editor_offset_y.take())
+        } else {
+            None
+        };
         editor_frame(palette).show(ui, |ui| {
             let mut area = egui::ScrollArea::both()
-                .id_salt(("document-text", document))
+                .id_salt(("document-text", document.clone()))
                 .auto_shrink([false, false])
                 .max_height(height);
-            if let Some(offset) = jump {
+            if let Some(offset) = jump.or(sync_offset) {
                 area = area.vertical_scroll_offset(offset);
             }
-            area.show(ui, |ui| {
+            let scroll_out = area.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.allocate_ui_with_layout(
@@ -3894,6 +3896,11 @@ impl OperonApp {
                     }
                 });
             });
+            if let Some(split_state) = self.markdown_split_states.get_mut(&document) {
+                split_state.editor_offset_y = scroll_out.state.clamped_offset().y;
+                split_state.editor_max_y =
+                    (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+            }
         });
     }
 
@@ -7320,11 +7327,7 @@ impl OperonApp {
                         .get(&id)
                         .copied()
                         .unwrap_or_else(|| {
-                            if is_markdown(&id.path) || is_image(&id.path) {
-                                EditorView::Preview
-                            } else {
-                                EditorView::Edit
-                            }
+                            super::file_viewer::default_editor_view_for_path(&id.path)
                         });
                     if let Some(project) = self
                         .store

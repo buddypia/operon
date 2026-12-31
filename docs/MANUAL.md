@@ -914,7 +914,7 @@ reads it too) or `.operon/prompts/<slug>.md`.
 | ⌘N | **New session** | |
 | ⌘J | Next session that needs you | Longest wait first; the keyboard goes to its terminal. The toolbar's **Needs you N** does the same |
 | ⌥⌘B | Show or hide the side panel | |
-| ⌘1 / ⌘2 / ⌘3 | **Home** / **Open project** / **Sessions** | ⌘2 opens the chosen project's detail in the middle of the Sessions page |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | **Home** / **Open project** / **Sessions** / **Browser** | ⌘2 opens the chosen project's detail in the middle of the Sessions page |
 | ⌘, | **Settings** | |
 | ⌘O | Choose a project folder | |
 | ⌘F | Find in the terminal | Enter = next, ⇧Enter = previous, Esc closes. Nothing typed reaches the agent |
@@ -946,7 +946,7 @@ the current keys and reveals it; it never overwrites an existing file. The forma
 
 `Mod` means ⌘; other modifiers are `Shift`, `Alt`, and `Ctrl`. `null` removes the
 key. The actions are `palette.open`, `session.new`, `attention.next`,
-`page.home`, `page.projects`, `page.sessions`, `page.settings`, `project.add`,
+`page.home`, `page.projects`, `page.sessions`, `page.browser`, `page.settings`, `project.add`,
 `terminal.find`, `panel.toggle`, `tab.new`, `tab.close`, `tab.reopen`,
 `tab.next`, and `tab.previous`. A file that
 gives one chord to two actions, or names an unknown action, is refused whole and

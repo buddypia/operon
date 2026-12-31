@@ -986,13 +986,54 @@ pub(crate) fn resolve_project_file(root: &Path, relative: &Path) -> Result<PathB
     Ok(path)
 }
 
-/// Read a file for the editor, saying why where it cannot be edited rather than
-/// failing. A binary file and an oversized one are both ordinary things to
-/// click on in a project tree, and neither is an error worth a red message.
+/// Read a file for the editor or rich viewer, dispatching on extension +
+/// 8 KiB magic-byte sniffing and bounding all allocations.
 pub(crate) fn read_file_for_editing(root: &Path, relative: &Path) -> Result<FileOpenOutcome> {
+    read_file_for_editing_with_limits(
+        root,
+        relative,
+        VIEWER_FILE_MAX_BYTES,
+        BINARY_INSPECT_MAX_BYTES,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn read_file_for_editing_with_limits(
+    root: &Path,
+    relative: &Path,
+    viewer_max_bytes: usize,
+    binary_max_bytes: usize,
+) -> Result<FileOpenOutcome> {
     let path = resolve_project_file(root, relative)?;
     let metadata = fs::metadata(&path)?;
-    if is_image(relative) {
+    let stamp = FileStamp::from_metadata(&metadata);
+
+    let mut header = [0u8; 8192];
+    let header_len = {
+        let mut f = fs::File::open(&path)?;
+        let mut filled = 0usize;
+        while filled < header.len() {
+            let n = f.read(&mut header[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        filled
+    };
+    let head = &header[..header_len];
+    let magic = detect_magic_kind(head);
+    let kind = classify_rich_file(relative, head);
+
+    let too_large = |size: u64, max_bytes: usize| {
+        FileOpenOutcome::Unopenable(tf!(
+            "{p0} MiB のファイルです。表示できるのは {p1} MiB までです。右上の「既定のアプリで開く」から開けます。",
+            p0 = size.div_ceil(1024 * 1024),
+            p1 = (max_bytes / (1024 * 1024)).max(1)
+        ))
+    };
+
+    if kind == RichFileKind::Image || (is_image(relative) && magic == FileMagicKind::BinaryNul) {
         if metadata.len() > EDITOR_IMAGE_MAX_BYTES as u64 {
             return Ok(FileOpenOutcome::Unopenable(tf!(
                 "{p0} MiB の画像ファイルです。プレビューできるのは {p1} MiB までです。",
@@ -1000,7 +1041,17 @@ pub(crate) fn read_file_for_editing(root: &Path, relative: &Path) -> Result<File
                 p1 = EDITOR_IMAGE_MAX_BYTES / (1024 * 1024)
             )));
         }
-        let bytes = fs::read(&path)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&path)?
+            .take(EDITOR_IMAGE_MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > EDITOR_IMAGE_MAX_BYTES {
+            return Ok(FileOpenOutcome::Unopenable(tf!(
+                "{p0} MiB の画像ファイルです。プレビューできるのは {p1} MiB までです。",
+                p0 = bytes.len() / (1024 * 1024),
+                p1 = EDITOR_IMAGE_MAX_BYTES / (1024 * 1024)
+            )));
+        }
         return match image::load_from_memory(&bytes) {
             Ok(img) => Ok(FileOpenOutcome::Image {
                 bytes,
@@ -1012,65 +1063,230 @@ pub(crate) fn read_file_for_editing(root: &Path, relative: &Path) -> Result<File
             )),
         };
     }
-    // Past the editable ceiling a text file is still read, and the document
-    // shows it read-only (`OpenDocument::viewer`); only past the viewer's
-    // ceiling is it not read at all.
-    let too_large = |size: u64| {
-        FileOpenOutcome::Unopenable(tf!(
-            "{p0} MiB のファイルです。表示できるのは {p1} MiB までです。右上の「既定のアプリで開く」から開けます。",
-            p0 = size.div_ceil(1024 * 1024),
-            p1 = VIEWER_FILE_MAX_BYTES / (1024 * 1024)
-        ))
-    };
-    if metadata.len() > VIEWER_FILE_MAX_BYTES as u64 {
-        return Ok(too_large(metadata.len()));
+
+    match kind {
+        RichFileKind::Pdf => {
+            return Ok(FileOpenOutcome::Pdf(Arc::new(
+                crate::viewer::open_pdf_document(&path, stamp),
+            )));
+        }
+        RichFileKind::Video => {
+            return Ok(FileOpenOutcome::Media(Arc::new(
+                crate::viewer::open_media_document(&path, stamp, crate::viewer::MediaKind::Video),
+            )));
+        }
+        RichFileKind::Audio => {
+            return Ok(FileOpenOutcome::Media(Arc::new(
+                crate::viewer::open_media_document(&path, stamp, crate::viewer::MediaKind::Audio),
+            )));
+        }
+        RichFileKind::Archive => {
+            return Ok(FileOpenOutcome::Archive(Arc::new(
+                crate::viewer::inspect_archive(&path, stamp),
+            )));
+        }
+        RichFileKind::Binary => {
+            if metadata.len() > binary_max_bytes as u64 {
+                return Ok(too_large(metadata.len(), binary_max_bytes));
+            }
+            return Ok(FileOpenOutcome::BinaryHex(Arc::new(
+                crate::viewer::PagedHexSource::open(&path, stamp, magic)?,
+            )));
+        }
+        RichFileKind::Image => unreachable!("handled above"),
+        RichFileKind::Markdown
+        | RichFileKind::Html
+        | RichFileKind::Svg
+        | RichFileKind::Json
+        | RichFileKind::Yaml
+        | RichFileKind::Toml
+        | RichFileKind::Xml
+        | RichFileKind::Csv
+        | RichFileKind::Tsv
+        | RichFileKind::Diff
+        | RichFileKind::CodeOrText => {}
     }
-    // Bounded by the read rather than by the metadata alone: an agent can be
-    // appending to the file between the two calls.
+
+    if metadata.len() > viewer_max_bytes as u64 {
+        if metadata.len() <= binary_max_bytes as u64 {
+            return Ok(FileOpenOutcome::BinaryHex(Arc::new(
+                crate::viewer::PagedHexSource::open(&path, stamp, magic)?,
+            )));
+        }
+        return Ok(too_large(metadata.len(), binary_max_bytes));
+    }
+
+    let format_cap = match kind {
+        RichFileKind::Markdown => MARKDOWN_PREVIEW_MAX_BYTES,
+        RichFileKind::Html | RichFileKind::Svg => IN_MEMORY_VIEWER_MAX_BYTES,
+        RichFileKind::Json | RichFileKind::Yaml | RichFileKind::Toml | RichFileKind::Xml => {
+            STRUCTURED_MAX_BYTES
+        }
+        RichFileKind::Diff => DIFF_DOC_MAX_BYTES,
+        RichFileKind::Csv | RichFileKind::Tsv => CSV_PREVIEW_MAX_BYTES,
+        RichFileKind::CodeOrText => IN_MEMORY_VIEWER_MAX_BYTES,
+        _ => IN_MEMORY_VIEWER_MAX_BYTES,
+    };
+    let in_memory_cap = format_cap.min(viewer_max_bytes);
+
+    if metadata.len() > in_memory_cap as u64 {
+        return Ok(FileOpenOutcome::PagedText(Arc::new(
+            crate::viewer::PagedTextSource::open(&path, stamp)?,
+        )));
+    }
+
+    // Bounded read to guard against concurrent growth between `metadata()` and `read_to_end()`.
     let mut bytes = Vec::new();
     fs::File::open(&path)?
-        .take(VIEWER_FILE_MAX_BYTES as u64 + 1)
+        .take(in_memory_cap as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > VIEWER_FILE_MAX_BYTES {
-        return Ok(too_large(bytes.len() as u64));
+
+    if bytes.len() > in_memory_cap {
+        let actual_len = fs::metadata(&path)
+            .map(|m| m.len())
+            .unwrap_or(bytes.len() as u64);
+        if actual_len > viewer_max_bytes as u64 {
+            if actual_len <= binary_max_bytes as u64 {
+                return Ok(FileOpenOutcome::BinaryHex(Arc::new(
+                    crate::viewer::PagedHexSource::open(&path, stamp, magic)?,
+                )));
+            }
+            return Ok(too_large(actual_len, binary_max_bytes));
+        }
+        return Ok(FileOpenOutcome::PagedText(Arc::new(
+            crate::viewer::PagedTextSource::open(&path, stamp)?,
+        )));
     }
+
     if bytes.contains(&0) {
-        return Ok(FileOpenOutcome::Unopenable(
-            tr("バイナリファイルはエディタで開けません。").into(),
-        ));
+        if bytes.len() <= binary_max_bytes {
+            return Ok(FileOpenOutcome::BinaryHex(Arc::new(
+                crate::viewer::PagedHexSource::open(&path, stamp, magic)?,
+            )));
+        }
+        return Ok(too_large(bytes.len() as u64, binary_max_bytes));
     }
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(FileOpenOutcome::Text(text)),
-        Err(_) => Ok(FileOpenOutcome::Unopenable(
-            tr("UTF-8 ではないため、エディタで開けません。").into(),
-        )),
+
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            return Ok(FileOpenOutcome::PagedText(Arc::new(
+                crate::viewer::PagedTextSource::open(&path, stamp)?,
+            )));
+        }
+    };
+
+    match kind {
+        RichFileKind::Svg => {
+            let parsed = Arc::new(crate::viewer::parse_svg(&text));
+            Ok(FileOpenOutcome::Svg {
+                source: text,
+                parsed,
+                stamp,
+            })
+        }
+        RichFileKind::Html => Ok(FileOpenOutcome::Html {
+            source: text,
+            path,
+            stamp,
+        }),
+        RichFileKind::Json => {
+            let lower = relative
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let fmt = if matches!(lower.as_str(), "jsonl" | "ndjson") {
+                crate::viewer::StructuredFormat::Jsonl
+            } else {
+                crate::viewer::StructuredFormat::Json
+            };
+            let parsed = Arc::new(crate::viewer::parse_structured(fmt, &text));
+            Ok(FileOpenOutcome::Structured {
+                text,
+                parsed,
+                stamp,
+            })
+        }
+        RichFileKind::Yaml => {
+            let parsed = Arc::new(crate::viewer::parse_structured(
+                crate::viewer::StructuredFormat::Yaml,
+                &text,
+            ));
+            Ok(FileOpenOutcome::Structured {
+                text,
+                parsed,
+                stamp,
+            })
+        }
+        RichFileKind::Toml => {
+            let parsed = Arc::new(crate::viewer::parse_structured(
+                crate::viewer::StructuredFormat::Toml,
+                &text,
+            ));
+            Ok(FileOpenOutcome::Structured {
+                text,
+                parsed,
+                stamp,
+            })
+        }
+        RichFileKind::Xml => {
+            let parsed = Arc::new(crate::viewer::parse_structured(
+                crate::viewer::StructuredFormat::Xml,
+                &text,
+            ));
+            Ok(FileOpenOutcome::Structured {
+                text,
+                parsed,
+                stamp,
+            })
+        }
+        RichFileKind::Csv => {
+            let table = Arc::new(crate::viewer::parse_tabular(&text, ','));
+            Ok(FileOpenOutcome::Tabular { text, table, stamp })
+        }
+        RichFileKind::Tsv => {
+            let table = Arc::new(crate::viewer::parse_tabular(&text, '\t'));
+            Ok(FileOpenOutcome::Tabular { text, table, stamp })
+        }
+        RichFileKind::Diff => {
+            let files = Arc::new(crate::viewer::parse_standalone_diff(&text));
+            Ok(FileOpenOutcome::DiffDoc { text, files, stamp })
+        }
+        RichFileKind::Markdown | RichFileKind::CodeOrText => Ok(FileOpenOutcome::Text(text)),
+        _ => Ok(FileOpenOutcome::Text(text)),
     }
 }
 
 /// Read a file the editor already has open, and say nothing where it still
 /// holds what the editor read.
-///
-/// This is `read_file_for_editing` plus one comparison, and it is deliberately
-/// that rather than a reader of its own: the size ceiling, the binary check,
-/// the UTF-8 check, and the path resolution are decisions that must not be made
-/// twice, and a second reader would be a second place for them to drift.
-///
-/// The comparison is against the bytes rather than against a modification time.
-/// A stamp says a write happened; the bytes say the file is different, and an
-/// agent that rewrites a file with the content it already had would otherwise
-/// raise a warning over nothing. See the first flagged concern in
-/// `docs/sdlc/changes/010-the-editor-does-not-keep-up-with-what-agents-write/spec.md`
-/// for the rest of that argument, including what it costs.
 pub(crate) fn read_file_for_editing_if_changed(
     root: &Path,
     relative: &Path,
     known: &str,
 ) -> Result<Option<FileOpenOutcome>> {
+    read_file_for_editing_if_changed_with_stamp(root, relative, known, None)
+}
+
+#[allow(dead_code)]
+pub(crate) fn read_file_for_editing_if_changed_with_stamp(
+    root: &Path,
+    relative: &Path,
+    known: &str,
+    known_stamp: Option<FileStamp>,
+) -> Result<Option<FileOpenOutcome>> {
+    if let Some(expected_stamp) = known_stamp {
+        let path = resolve_project_file(root, relative)?;
+        let current_stamp = FileStamp::from_metadata(&fs::metadata(&path)?);
+        if current_stamp == expected_stamp {
+            return Ok(None);
+        }
+    }
     let outcome = read_file_for_editing(root, relative)?;
     // A file that became binary or oversized while it was open *is* a change,
     // and reaches the caller as one: it has something to say that the buffer on
     // screen does not.
-    if matches!(&outcome, FileOpenOutcome::Text(text) if text == known) {
+    if outcome.raw_text() == Some(known) {
         return Ok(None);
     }
     Ok(Some(outcome))

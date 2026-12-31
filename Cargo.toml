@@ -27,7 +27,11 @@ egui-phosphor = "0.14"
 # eframe's own egui, named only for `experimental`: src/ui/widgets.rs replaces
 # the button theme so a button's label keeps `TextStyle::Button` (change 295).
 egui = { version = "0.37", default-features = false, features = ["experimental"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+flate2 = "1.1"
+roxmltree = "0.21"
+toml = "1"
+yaml-rust = "0.4"
 libc = "0.2"
 # EmbeddingGemma 2, in-process on Metal (change 157). A git revision rather than
 # a crates.io release because 0.1.161 still vendors a llama.cpp from before
@@ -100,12 +104,3 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [dev-dependencies]
 ab_glyph = "0.2"
-# Tests only, and deliberately not a dependency: src/tmux/hooks.rs edits
-# ~/.codex/config.toml line by line on purpose, because it is a hand-edited file
-# whose comments and ordering belong to the person, and a round trip through a
-# serializer would rewrite all of it. That argument is about the input. Nothing
-# checked the OUTPUT, and change 060 is what that cost — a top-level `hooks`
-# scalar written against a key Codex declares as a table, so every Codex session
-# on the machine failed to load its configuration. The parser is here to read
-# back what the line editor wrote; the shipped binary still never parses TOML.
-toml = "1"

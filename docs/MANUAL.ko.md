@@ -675,7 +675,7 @@ Codex 세션이 시작될 때 그 CLI에 노트 제목 최대 10개(고정, 검�
 | ⌘N | **새 세션** | |
 | ⌘J | 다음 확인 필요 세션으로 | 오래 기다린 순서. 키보드가 그 터미널로 들어갑니다. 도구 모음의 **확인 필요 N**도 같음 |
 | ⌥⌘B | 사이드 패널 열기/닫기 | |
-| ⌘1 / ⌘2 / ⌘3 | **홈** / **프로젝트 열기** / **세션** | ⌘2는 선택한 프로젝트의 상세를 세션 페이지 가운데에 엽니다 |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | **홈** / **프로젝트 열기** / **세션** / **브라우저** | ⌘2는 선택한 프로젝트의 상세를 세션 페이지 가운데에 엽니다 |
 | ⌘, | **설정** | |
 | ⌘O | 프로젝트 폴더 선택 | |
 | ⌘F | 터미널 안에서 찾기 | Enter는 다음, ⇧Enter는 이전, Esc로 닫기. 입력한 내용은 에이전트에 전달되지 않습니다 |
@@ -706,7 +706,7 @@ Codex 세션이 시작될 때 그 CLI에 노트 제목 최대 10개(고정, 검�
 ```
 
 `Mod`는 ⌘를 뜻하며 다른 보조 키는 `Shift`, `Alt`, `Ctrl`입니다. `null`은 키 없음입니다. 동작 ID는
-`palette.open`, `session.new`, `attention.next`, `page.home`, `page.projects`, `page.sessions`,
+`palette.open`, `session.new`, `attention.next`, `page.home`, `page.projects`, `page.sessions`, `page.browser`,
 `page.settings`, `project.add`, `terminal.find`, `panel.toggle`, `tab.new`, `tab.close`, `tab.reopen`,
 `tab.next`, `tab.previous`입니다. 한 키를 두 동작에 지정했거나 알 수 없는 동작이 들어 있는 파일은
 파일 전체가 거부되고, 기본 키로 시작하면서 이유가 표시됩니다.

@@ -236,15 +236,46 @@ pub(crate) const DIFF_SIDE_BY_SIDE_MIN_WIDTH: f32 = 560.0;
 /// virtualised and would not care; the editable pane is the one that sets this
 /// number, and 128 KiB is a very long document and about three thousand lines.
 pub(crate) const EDITOR_FILE_MAX_BYTES: usize = 128 * 1024;
-/// How much of a text file the editor shows read-only, past the
-/// `EDITOR_FILE_MAX_BYTES` it can edit.
-///
-/// The viewer lays out only the rows on screen, so layout no longer sets the
-/// number; memory and the one pass that splits the file into rows do. 8 MiB is
-/// any report, dump, or log an agent writes for a person to read, and the
-/// watch rereads an open file every two seconds, which is the other cost.
-/// Past this the file is not read at all.
-pub(crate) const VIEWER_FILE_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum file size kept whole in memory (`OpenDocument::disk`) for fast small
+/// document diffing, syntax highlighting, and existing synchronous viewers (2 MiB).
+#[allow(dead_code)]
+pub(crate) const IN_MEMORY_VIEWER_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum text file size indexed by the streaming paged viewer (64 MiB).
+/// Past this, files fall back to `PagedHexSource` up to `BINARY_INSPECT_MAX_BYTES`.
+pub(crate) const VIEWER_FILE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum file size accepted by the streaming paged binary/hex inspector (512 MiB).
+#[allow(dead_code)]
+pub(crate) const BINARY_INSPECT_MAX_BYTES: usize = 512 * 1024 * 1024;
+/// Maximum Markdown size rendered as GFM preview (2 MiB); larger Markdown opens
+/// in streaming paged text mode.
+#[allow(dead_code)]
+pub(crate) const MARKDOWN_PREVIEW_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum JSON/YAML/TOML/XML size parsed into a structured tree (2 MiB).
+#[allow(dead_code)]
+pub(crate) const STRUCTURED_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum standalone `.diff`/`.patch` size parsed into structured diff view (4 MiB).
+#[allow(dead_code)]
+pub(crate) const DIFF_DOC_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum CSV/TSV bytes, rows, and columns parsed into the virtualized table view.
+#[allow(dead_code)]
+pub(crate) const CSV_PREVIEW_MAX_BYTES: usize = 8 * 1024 * 1024;
+#[allow(dead_code)]
+pub(crate) const CSV_PREVIEW_MAX_ROWS: usize = 50_000;
+#[allow(dead_code)]
+pub(crate) const CSV_PREVIEW_MAX_COLS: usize = 256;
+/// Streaming paged file chunk size (64 KiB) and per-document LRU chunk budget.
+#[allow(dead_code)]
+pub(crate) const STREAMING_CHUNK_BYTES: usize = 64 * 1024;
+#[allow(dead_code)]
+pub(crate) const STREAMING_MAX_CACHED_CHUNKS: usize = 24;
+/// Maximum open documents whose heavy streaming/PDF/media caches stay hot in LRU.
+#[allow(dead_code)]
+pub(crate) const MAX_HOT_DOCUMENT_CACHES: usize = 6;
+/// Bounded GPU texture cache limits for images, PDF raster pages, and Markdown assets.
+#[allow(dead_code)]
+pub(crate) const MAX_GPU_TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+#[allow(dead_code)]
+pub(crate) const MAX_GPU_TEXTURES: usize = 24;
 /// Characters in one row of the read-only viewer. A longer line continues on
 /// the next row: minified HTML or JSON is one line, and one row of it would be
 /// a layout of the whole file and a scrollbar nobody reaches the end of.

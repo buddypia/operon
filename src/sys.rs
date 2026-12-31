@@ -199,6 +199,62 @@ enum NativeNotificationAction<'a> {
         body: &'a str,
         session: Uuid,
     },
+    Viewer(ViewerNativeAction<'a>),
+}
+
+enum ViewerNativeAction<'a> {
+    PdfInspect {
+        path: &'a Path,
+        out: &'a mut Option<Result<PdfDocMetadata>>,
+    },
+    PdfRenderPage {
+        path: &'a Path,
+        page_index: usize,
+        scale: f32,
+        out: &'a mut Option<Result<PdfPagePixels>>,
+    },
+    PdfExtractText {
+        path: &'a Path,
+        page_index: usize,
+        out: &'a mut Option<Result<String>>,
+    },
+    PdfSearch {
+        path: &'a Path,
+        query: &'a str,
+        out: &'a mut Option<Result<Vec<usize>>>,
+    },
+    WebViewSync {
+        tab_id: Uuid,
+        ctx: &'a egui::Context,
+        cmd: WebViewCommand<'a>,
+        out: &'a mut Option<WebViewSnapshot>,
+    },
+    WebViewPoll {
+        tab_id: Uuid,
+        out: &'a mut Option<WebViewSnapshot>,
+    },
+    WebViewHideAll,
+    WebViewDestroy {
+        tab_id: Uuid,
+    },
+    MediaProbe {
+        path: &'a Path,
+        out: &'a mut Option<Result<MediaMetadata>>,
+    },
+    MediaSync {
+        tab_id: Uuid,
+        path: &'a Path,
+        play: Option<bool>,
+        seek_seconds: Option<f64>,
+        volume: Option<f32>,
+        video_rect: Option<egui::Rect>,
+        visible: bool,
+        out: &'a mut Option<MediaPlaybackSnapshot>,
+    },
+    MediaStop {
+        tab_id: Uuid,
+    },
+    MediaStopAll,
 }
 
 unsafe fn to_nsstring(s: &str) -> *mut c_void {
@@ -609,6 +665,11 @@ unsafe fn dispatch_macos_notification_native_impl(
     action: NativeNotificationAction<'_>,
 ) -> Result<bool> {
     let pool = objc_autoreleasePoolPush();
+    if let NativeNotificationAction::Viewer(viewer_action) = action {
+        let outcome = dispatch_viewer_native_impl(viewer_action);
+        objc_autoreleasePoolPop(pool);
+        return outcome;
+    }
     let result = (|| -> Result<bool> {
         let cls_bundle = objc_getClass(c"NSBundle".as_ptr());
         if cls_bundle.is_null() {
@@ -659,7 +720,8 @@ unsafe fn dispatch_macos_notification_native_impl(
                 return catch_launch_click_impl(center, wait, clicks, found);
             }
             NativeNotificationAction::CheckBundle
-            | NativeNotificationAction::ActivateProcess { .. } => unreachable!(),
+            | NativeNotificationAction::ActivateProcess { .. }
+            | NativeNotificationAction::Viewer(_) => unreachable!(),
             NativeNotificationAction::RequestAuthorization
             | NativeNotificationAction::Send { .. } => {}
         }
@@ -687,7 +749,8 @@ unsafe fn dispatch_macos_notification_native_impl(
             NativeNotificationAction::CheckBundle
             | NativeNotificationAction::WatchClicks
             | NativeNotificationAction::CatchLaunchClick { .. }
-            | NativeNotificationAction::ActivateProcess { .. } => {
+            | NativeNotificationAction::ActivateProcess { .. }
+            | NativeNotificationAction::Viewer(_) => {
                 unreachable!()
             }
             NativeNotificationAction::RequestAuthorization => Ok(true),
@@ -1221,4 +1284,2040 @@ pub(crate) fn git_output(path: &Path, arguments: &[&str]) -> Result<String> {
     } else {
         Err(anyhow!(String::from_utf8_lossy(&output.stderr).to_string()))
     }
+}
+
+// --- macOS Rich Viewer Native Bridges (WebKit / CoreGraphics PDF / PDFKit / AVFoundation) ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct PdfDocMetadata {
+    pub(crate) page_count: usize,
+    pub(crate) encrypted: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct PdfPagePixels {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for PdfPagePixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdfPagePixels")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct WebViewSnapshot {
+    pub(crate) current_url: String,
+    pub(crate) title: String,
+    pub(crate) can_go_back: bool,
+    pub(crate) can_go_forward: bool,
+    pub(crate) is_loading: bool,
+    pub(crate) estimated_progress: f64,
+    pub(crate) find_matches: Option<(usize, usize)>,
+    pub(crate) error: Option<String>,
+}
+
+#[allow(dead_code)]
+pub(crate) enum WebViewCommand<'a> {
+    SyncViewport {
+        visible: bool,
+        rect: egui::Rect,
+    },
+    LoadUrl(&'a str),
+    LoadFile(&'a Path),
+    LoadHtml {
+        html: &'a str,
+        base_url: Option<&'a str>,
+    },
+    GoBack,
+    GoForward,
+    Reload,
+    StopLoading,
+    SetZoom(f64),
+    Find {
+        query: &'a str,
+        forward: bool,
+    },
+    ClearFind,
+    SetFindOpen(bool),
+    FocusHost,
+    EvaluateJs(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct MediaMetadata {
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) has_video: bool,
+    pub(crate) has_audio: bool,
+    pub(crate) is_playable: bool,
+    pub(crate) natural_size: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct MediaPlaybackSnapshot {
+    pub(crate) is_playing: bool,
+    pub(crate) current_seconds: f64,
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) volume: f32,
+}
+
+#[allow(dead_code)]
+pub(crate) fn pdf_inspect_file(path: &Path) -> Result<PdfDocMetadata> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::PdfInspect {
+            path,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("PDF bridge unavailable")))
+}
+
+#[allow(dead_code)]
+pub(crate) fn pdf_render_page(path: &Path, page_index: usize, scale: f32) -> Result<PdfPagePixels> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::PdfRenderPage {
+            path,
+            page_index,
+            scale,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("PDF render bridge unavailable")))
+}
+
+#[allow(dead_code)]
+pub(crate) fn pdf_extract_page_text(path: &Path, page_index: usize) -> Result<String> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::PdfExtractText {
+            path,
+            page_index,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("PDFKit text bridge unavailable")))
+}
+
+#[allow(dead_code)]
+pub(crate) fn pdf_search_text(path: &Path, query: &str) -> Result<Vec<usize>> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::PdfSearch {
+            path,
+            query,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("PDFKit search bridge unavailable")))
+}
+
+#[allow(dead_code)]
+pub(crate) fn webview_ensure_and_sync(
+    tab_id: Uuid,
+    ctx: &egui::Context,
+    cmd: WebViewCommand<'_>,
+) -> Option<WebViewSnapshot> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::WebViewSync {
+            tab_id,
+            ctx,
+            cmd,
+            out: &mut out,
+        },
+    ));
+    out
+}
+
+#[allow(dead_code)]
+pub(crate) fn webview_poll_snapshot(tab_id: Uuid) -> Option<WebViewSnapshot> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::WebViewPoll {
+            tab_id,
+            out: &mut out,
+        },
+    ));
+    out
+}
+
+#[allow(dead_code)]
+pub(crate) fn webview_hide_all() {
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::WebViewHideAll,
+    ));
+}
+
+#[allow(dead_code)]
+pub(crate) fn webview_destroy(tab_id: Uuid) {
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::WebViewDestroy { tab_id },
+    ));
+}
+
+#[allow(dead_code)]
+pub(crate) fn media_probe_file(path: &Path) -> Result<MediaMetadata> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::MediaProbe {
+            path,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("AVFoundation probe bridge unavailable")))
+}
+
+#[allow(dead_code)]
+pub(crate) fn media_player_sync(
+    tab_id: Uuid,
+    path: &Path,
+    play: Option<bool>,
+    seek_seconds: Option<f64>,
+    volume: Option<f32>,
+    video_rect: Option<egui::Rect>,
+    visible: bool,
+) -> Option<MediaPlaybackSnapshot> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::MediaSync {
+            tab_id,
+            path,
+            play,
+            seek_seconds,
+            volume,
+            video_rect,
+            visible,
+            out: &mut out,
+        },
+    ));
+    out
+}
+
+#[allow(dead_code)]
+pub(crate) fn media_player_stop(tab_id: Uuid) {
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::MediaStop { tab_id },
+    ));
+}
+
+#[allow(dead_code)]
+pub(crate) fn media_player_stop_all() {
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::MediaStopAll,
+    ));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGAffineTransform {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CMTime {
+    value: i64,
+    timescale: i32,
+    flags: u32,
+    epoch: i64,
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" {
+    fn objc_msgSend_stret();
+}
+
+type MsgSendVoid = unsafe extern "C" fn(*mut c_void, *mut c_void);
+type MsgSendVoid1 = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
+type MsgSendVoid2 = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void);
+type MsgSendVoid3 =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void);
+type MsgSendBool = unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool;
+type MsgSendSetBool = unsafe extern "C" fn(*mut c_void, *mut c_void, bool);
+type MsgSendUsize = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
+type MsgSendSetUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
+type MsgSendSetIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
+type MsgSendF64Ret = unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64;
+type MsgSendSetF64 = unsafe extern "C" fn(*mut c_void, *mut c_void, f64);
+type MsgSendF32Ret = unsafe extern "C" fn(*mut c_void, *mut c_void) -> f32;
+type MsgSendSetF32 = unsafe extern "C" fn(*mut c_void, *mut c_void, f32);
+type MsgSendInitWithFrame = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect) -> *mut c_void;
+type MsgSendInitWithFrameConfig =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, *mut c_void) -> *mut c_void;
+type MsgSendInitWithContentRect =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, usize, usize, bool) -> *mut c_void;
+type MsgSendSetFrameDisplay = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, bool);
+type MsgSendAddChildWindow = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, isize);
+type MsgSendFindWithOpts =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, usize) -> *mut c_void;
+type MsgSend1RetUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> usize;
+type MsgSendCMTime1 = unsafe extern "C" fn(*mut c_void, *mut c_void, CMTime);
+type MsgSendSize = unsafe extern "C" fn(*mut c_void, *mut c_void) -> CGSize;
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn msg_send_rect(obj: *mut c_void, sel: *mut c_void) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> CGRect =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(obj, sel)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn msg_send_rect(obj: *mut c_void, sel: *mut c_void) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> CGRect =
+        std::mem::transmute(objc_msgSend_stret as *const ());
+    f(obj, sel)
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn msg_send_convert_rect_to_screen(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    rect: CGRect,
+) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect) -> CGRect =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(obj, sel, rect)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn msg_send_convert_rect_to_screen(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    rect: CGRect,
+) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect) -> CGRect =
+        std::mem::transmute(objc_msgSend_stret as *const ());
+    f(obj, sel, rect)
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn msg_send_convert_rect_from_view(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    rect: CGRect,
+    to_view: *mut c_void,
+) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, *mut c_void) -> CGRect =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(obj, sel, rect, to_view)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn msg_send_convert_rect_from_view(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    rect: CGRect,
+    to_view: *mut c_void,
+) -> CGRect {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, *mut c_void) -> CGRect =
+        std::mem::transmute(objc_msgSend_stret as *const ());
+    f(obj, sel, rect, to_view)
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn msg_send_cmtime(obj: *mut c_void, sel: *mut c_void) -> CMTime {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> CMTime =
+        std::mem::transmute(objc_msgSend as *const ());
+    f(obj, sel)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn msg_send_cmtime(obj: *mut c_void, sel: *mut c_void) -> CMTime {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> CMTime =
+        std::mem::transmute(objc_msgSend_stret as *const ());
+    f(obj, sel)
+}
+
+struct CoreGraphicsFns {
+    cg_pdf_document_create_with_url: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    cg_pdf_document_release: unsafe extern "C" fn(*mut c_void),
+    cg_pdf_document_get_number_of_pages: unsafe extern "C" fn(*mut c_void) -> usize,
+    cg_pdf_document_is_encrypted: unsafe extern "C" fn(*mut c_void) -> bool,
+    cg_pdf_document_is_unlocked: unsafe extern "C" fn(*mut c_void) -> bool,
+    cg_pdf_document_get_page: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+    cg_pdf_page_get_box_rect: unsafe extern "C" fn(*mut c_void, i32) -> CGRect,
+    cg_pdf_page_get_rotation_angle: unsafe extern "C" fn(*mut c_void) -> i32,
+    cg_pdf_page_get_drawing_transform:
+        unsafe extern "C" fn(*mut c_void, i32, CGRect, i32, bool) -> CGAffineTransform,
+    cg_color_space_create_device_rgb: unsafe extern "C" fn() -> *mut c_void,
+    cg_color_space_release: unsafe extern "C" fn(*mut c_void),
+    cg_bitmap_context_create: unsafe extern "C" fn(
+        *mut c_void,
+        usize,
+        usize,
+        usize,
+        usize,
+        *mut c_void,
+        u32,
+    ) -> *mut c_void,
+    cg_context_set_rgb_fill_color: unsafe extern "C" fn(*mut c_void, f64, f64, f64, f64),
+    cg_context_fill_rect: unsafe extern "C" fn(*mut c_void, CGRect),
+    cg_context_concat_ctm: unsafe extern "C" fn(*mut c_void, CGAffineTransform),
+    cg_context_draw_pdf_page: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    cg_context_release: unsafe extern "C" fn(*mut c_void),
+}
+
+static CORE_GRAPHICS_FNS: std::sync::OnceLock<Option<CoreGraphicsFns>> = std::sync::OnceLock::new();
+
+unsafe fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
+    let ptr = libc::dlsym(handle, name.as_ptr());
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::mem::transmute_copy(&ptr))
+}
+
+unsafe fn core_graphics() -> Option<&'static CoreGraphicsFns> {
+    CORE_GRAPHICS_FNS
+        .get_or_init(|| {
+            let handle = libc::dlopen(
+                c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".as_ptr(),
+                libc::RTLD_LAZY,
+            );
+            if handle.is_null() {
+                return None;
+            }
+            Some(CoreGraphicsFns {
+                cg_pdf_document_create_with_url: load_sym(handle, c"CGPDFDocumentCreateWithURL")?,
+                cg_pdf_document_release: load_sym(handle, c"CGPDFDocumentRelease")?,
+                cg_pdf_document_get_number_of_pages: load_sym(
+                    handle,
+                    c"CGPDFDocumentGetNumberOfPages",
+                )?,
+                cg_pdf_document_is_encrypted: load_sym(handle, c"CGPDFDocumentIsEncrypted")?,
+                cg_pdf_document_is_unlocked: load_sym(handle, c"CGPDFDocumentIsUnlocked")?,
+                cg_pdf_document_get_page: load_sym(handle, c"CGPDFDocumentGetPage")?,
+                cg_pdf_page_get_box_rect: load_sym(handle, c"CGPDFPageGetBoxRect")?,
+                cg_pdf_page_get_rotation_angle: load_sym(handle, c"CGPDFPageGetRotationAngle")?,
+                cg_pdf_page_get_drawing_transform: load_sym(
+                    handle,
+                    c"CGPDFPageGetDrawingTransform",
+                )?,
+                cg_color_space_create_device_rgb: load_sym(handle, c"CGColorSpaceCreateDeviceRGB")?,
+                cg_color_space_release: load_sym(handle, c"CGColorSpaceRelease")?,
+                cg_bitmap_context_create: load_sym(handle, c"CGBitmapContextCreate")?,
+                cg_context_set_rgb_fill_color: load_sym(handle, c"CGContextSetRGBFillColor")?,
+                cg_context_fill_rect: load_sym(handle, c"CGContextFillRect")?,
+                cg_context_concat_ctm: load_sym(handle, c"CGContextConcatCTM")?,
+                cg_context_draw_pdf_page: load_sym(handle, c"CGContextDrawPDFPage")?,
+                cg_context_release: load_sym(handle, c"CGContextRelease")?,
+            })
+        })
+        .as_ref()
+}
+
+unsafe fn nsurl_for_path(path: &Path) -> *mut c_void {
+    let cls_url = objc_getClass(c"NSURL".as_ptr());
+    if cls_url.is_null() {
+        return std::ptr::null_mut();
+    }
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let path_str = path.to_string_lossy();
+    msg_send_1(
+        cls_url,
+        sel_registerName(c"fileURLWithPath:".as_ptr()),
+        to_nsstring(&path_str),
+    )
+}
+
+unsafe fn pdf_inspect_impl(path: &Path) -> Result<PdfDocMetadata> {
+    let cg = core_graphics().ok_or_else(|| anyhow!("CoreGraphics framework unavailable"))?;
+    let url = nsurl_for_path(path);
+    if url.is_null() {
+        bail!("Invalid file URL");
+    }
+    let doc = (cg.cg_pdf_document_create_with_url)(url);
+    if doc.is_null() {
+        bail!("Could not parse PDF document");
+    }
+    let encrypted =
+        (cg.cg_pdf_document_is_encrypted)(doc) && !(cg.cg_pdf_document_is_unlocked)(doc);
+    let page_count = (cg.cg_pdf_document_get_number_of_pages)(doc);
+    (cg.cg_pdf_document_release)(doc);
+    Ok(PdfDocMetadata {
+        page_count,
+        encrypted,
+    })
+}
+
+unsafe fn pdf_render_page_impl(
+    path: &Path,
+    page_index: usize,
+    scale: f32,
+) -> Result<PdfPagePixels> {
+    let cg = core_graphics().ok_or_else(|| anyhow!("CoreGraphics framework unavailable"))?;
+    let url = nsurl_for_path(path);
+    if url.is_null() {
+        bail!("Invalid file URL");
+    }
+    let doc = (cg.cg_pdf_document_create_with_url)(url);
+    if doc.is_null() {
+        bail!("Could not parse PDF document");
+    }
+    let page_count = (cg.cg_pdf_document_get_number_of_pages)(doc);
+    if page_index >= page_count {
+        (cg.cg_pdf_document_release)(doc);
+        bail!("PDF page index {page_index} out of bounds ({page_count})");
+    }
+    let page = (cg.cg_pdf_document_get_page)(doc, page_index + 1);
+    if page.is_null() {
+        (cg.cg_pdf_document_release)(doc);
+        bail!("PDF page {} returned null", page_index + 1);
+    }
+    let mut box_rect = (cg.cg_pdf_page_get_box_rect)(page, 1); // kCGPDFCropBox
+    if box_rect.size.width <= 0.0 || box_rect.size.height <= 0.0 {
+        box_rect = (cg.cg_pdf_page_get_box_rect)(page, 0); // kCGPDFMediaBox
+    }
+    let rot = (cg.cg_pdf_page_get_rotation_angle)(page).rem_euclid(360);
+    let (raw_w, raw_h) = if rot == 90 || rot == 270 {
+        (box_rect.size.height.abs(), box_rect.size.width.abs())
+    } else {
+        (box_rect.size.width.abs(), box_rect.size.height.abs())
+    };
+    let clamped_scale = f64::from(scale.clamp(0.25, 4.0));
+    let mut width = (raw_w * clamped_scale).round().max(1.0) as usize;
+    let mut height = (raw_h * clamped_scale).round().max(1.0) as usize;
+    const MAX_DIM: usize = 3072;
+    if width > MAX_DIM || height > MAX_DIM {
+        let ratio = (MAX_DIM as f64 / width as f64).min(MAX_DIM as f64 / height as f64);
+        width = ((width as f64 * ratio).round() as usize).max(1);
+        height = ((height as f64 * ratio).round() as usize).max(1);
+    }
+    let color_space = (cg.cg_color_space_create_device_rgb)();
+    if color_space.is_null() {
+        (cg.cg_pdf_document_release)(doc);
+        bail!("Failed to create RGB color space");
+    }
+    let mut rgba = vec![0u8; width * height * 4];
+    // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12)
+    let bitmap_info: u32 = 1 | (4 << 12);
+    let ctx = (cg.cg_bitmap_context_create)(
+        rgba.as_mut_ptr().cast(),
+        width,
+        height,
+        8,
+        width * 4,
+        color_space,
+        bitmap_info,
+    );
+    (cg.cg_color_space_release)(color_space);
+    if ctx.is_null() {
+        (cg.cg_pdf_document_release)(doc);
+        bail!("Failed to create CGBitmapContext");
+    }
+    let dest = CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize {
+            width: width as f64,
+            height: height as f64,
+        },
+    };
+    (cg.cg_context_set_rgb_fill_color)(ctx, 1.0, 1.0, 1.0, 1.0);
+    (cg.cg_context_fill_rect)(ctx, dest);
+    let transform = (cg.cg_pdf_page_get_drawing_transform)(page, 1, dest, 0, true);
+    (cg.cg_context_concat_ctm)(ctx, transform);
+    (cg.cg_context_draw_pdf_page)(ctx, page);
+    (cg.cg_context_release)(ctx);
+    (cg.cg_pdf_document_release)(doc);
+    Ok(PdfPagePixels {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
+unsafe fn open_pdfkit_document(path: &Path) -> Result<*mut c_void> {
+    libc::dlopen(
+        c"/System/Library/Frameworks/PDFKit.framework/PDFKit".as_ptr(),
+        libc::RTLD_LAZY,
+    );
+    let cls_pdf = objc_getClass(c"PDFDocument".as_ptr());
+    if cls_pdf.is_null() {
+        bail!("PDFKit PDFDocument unavailable");
+    }
+    let url = nsurl_for_path(path);
+    if url.is_null() {
+        bail!("Invalid file URL");
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let alloc = msg_send_0(cls_pdf, sel_registerName(c"alloc".as_ptr()));
+    let doc = msg_send_1(alloc, sel_registerName(c"initWithURL:".as_ptr()), url);
+    if doc.is_null() {
+        bail!("PDFKit failed to open PDF");
+    }
+    msg_send_0(doc, sel_registerName(c"autorelease".as_ptr()));
+    Ok(doc)
+}
+
+unsafe fn pdf_extract_text_impl(path: &Path, page_index: usize) -> Result<String> {
+    let doc = open_pdfkit_document(path)?;
+    let count_fn: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+    let page_count = count_fn(doc, sel_registerName(c"pageCount".as_ptr()));
+    if page_index >= page_count {
+        return Ok(String::new());
+    }
+    let page_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let page = page_at(doc, sel_registerName(c"pageAtIndex:".as_ptr()), page_index);
+    if page.is_null() {
+        return Ok(String::new());
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let ns_text = msg_send_0(page, sel_registerName(c"string".as_ptr()));
+    Ok(nsstring_to_string(ns_text))
+}
+
+unsafe fn pdf_search_impl(path: &Path, query: &str) -> Result<Vec<usize>> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = open_pdfkit_document(path)?;
+    let find_fn: MsgSendFindWithOpts = std::mem::transmute(objc_msgSend as *const ());
+    // NSCaseInsensitiveSearch = 1
+    let selections = find_fn(
+        doc,
+        sel_registerName(c"findString:withOptions:".as_ptr()),
+        to_nsstring(query),
+        1,
+    );
+    if selections.is_null() {
+        return Ok(Vec::new());
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let count_fn: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+    let object_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let index_for_page: MsgSend1RetUsize = std::mem::transmute(objc_msgSend as *const ());
+    let sel_count = sel_registerName(c"count".as_ptr());
+    let sel_object_at = sel_registerName(c"objectAtIndex:".as_ptr());
+    let sel_pages = sel_registerName(c"pages".as_ptr());
+    let sel_index_for_page = sel_registerName(c"indexForPage:".as_ptr());
+    let total = count_fn(selections, sel_count).min(500);
+    let mut hits = Vec::new();
+    for i in 0..total {
+        let sel = object_at(selections, sel_object_at, i);
+        let pages = msg_send_0(sel, sel_pages);
+        if pages.is_null() {
+            continue;
+        }
+        let p_count = count_fn(pages, sel_count);
+        for p in 0..p_count {
+            let page = object_at(pages, sel_object_at, p);
+            if !page.is_null() {
+                let idx = index_for_page(doc, sel_index_for_page, page);
+                if idx != NS_NOT_FOUND && !hits.contains(&idx) {
+                    hits.push(idx);
+                }
+            }
+        }
+    }
+    hits.sort_unstable();
+    Ok(hits)
+}
+
+unsafe fn find_parent_winit_window() -> Option<(*mut c_void, *mut c_void)> {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let count: MsgSendCount = std::mem::transmute(objc_msgSend as *const ());
+    let object_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let cls_app = objc_getClass(c"NSApplication".as_ptr());
+    if cls_app.is_null() {
+        return None;
+    }
+    let app = msg_send_0(cls_app, sel_registerName(c"sharedApplication".as_ptr()));
+    if app.is_null() {
+        return None;
+    }
+    let windows = msg_send_0(app, sel_registerName(c"windows".as_ptr()));
+    if windows.is_null() {
+        return None;
+    }
+    for index in 0..count(windows, sel_registerName(c"count".as_ptr())) {
+        let window = object_at(windows, sel_registerName(c"objectAtIndex:".as_ptr()), index);
+        if window.is_null() {
+            continue;
+        }
+        let content = msg_send_0(window, sel_registerName(c"contentView".as_ptr()));
+        if content.is_null() {
+            continue;
+        }
+        let mut candidate = object_getClass(content);
+        while !candidate.is_null() {
+            if CStr::from_ptr(class_getName(candidate)) == c"WinitView" {
+                return Some((window, content));
+            }
+            candidate = class_getSuperclass(candidate);
+        }
+    }
+    None
+}
+
+unsafe fn egui_rect_to_screen(
+    parent_window: *mut c_void,
+    content_view: *mut c_void,
+    rect: egui::Rect,
+) -> CGRect {
+    let bounds = msg_send_rect(content_view, sel_registerName(c"bounds".as_ptr()));
+    let is_flipped_fn: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
+    let is_flipped = is_flipped_fn(content_view, sel_registerName(c"isFlipped".as_ptr()));
+    let y = if is_flipped {
+        f64::from(rect.min.y)
+    } else {
+        bounds.size.height - f64::from(rect.max.y)
+    };
+    let view_rect = CGRect {
+        origin: CGPoint {
+            x: f64::from(rect.min.x),
+            y,
+        },
+        size: CGSize {
+            width: f64::from(rect.width().max(1.0)),
+            height: f64::from(rect.height().max(1.0)),
+        },
+    };
+    let win_rect = msg_send_convert_rect_from_view(
+        content_view,
+        sel_registerName(c"convertRect:toView:".as_ptr()),
+        view_rect,
+        std::ptr::null_mut(),
+    );
+    msg_send_convert_rect_to_screen(
+        parent_window,
+        sel_registerName(c"convertRectToScreen:".as_ptr()),
+        win_rect,
+    )
+}
+
+unsafe extern "C" fn overlay_can_become_key(_self: *mut c_void, _sel: *mut c_void) -> bool {
+    true
+}
+
+unsafe extern "C" fn overlay_perform_key_equivalent(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    event: *mut c_void,
+) -> bool {
+    if event.is_null() {
+        return false;
+    }
+    let stroke = key_stroke_of(event);
+    let mods = stroke.modifiers;
+    let is_operon_shortcut = (mods.command
+        && matches!(
+            stroke.key,
+            Some(
+                egui::Key::K
+                    | egui::Key::L
+                    | egui::Key::F
+                    | egui::Key::R
+                    | egui::Key::W
+                    | egui::Key::T
+                    | egui::Key::OpenBracket
+                    | egui::Key::CloseBracket
+                    | egui::Key::Comma
+                    | egui::Key::Num1
+                    | egui::Key::Num2
+                    | egui::Key::Num3
+                    | egui::Key::Num4
+            )
+        ))
+        || (!mods.command
+            && !mods.ctrl
+            && !mods.alt
+            && stroke.key == Some(egui::Key::Escape)
+            && WEB_FIND_OPEN.load(Ordering::Relaxed));
+    if is_operon_shortcut {
+        if let Some((parent_win, parent_content)) = find_parent_winit_window() {
+            let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+            let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+            void0(parent_win, sel_registerName(c"makeKeyWindow".as_ptr()));
+            void1(
+                parent_win,
+                sel_registerName(c"makeFirstResponder:".as_ptr()),
+                parent_content,
+            );
+        }
+        text_input::with(|input| input.press_without_ime(stroke, None));
+        text_input::request_repaint();
+        return true;
+    }
+    false
+}
+
+unsafe fn overlay_window_class() -> *mut c_void {
+    let name = c"OperonOverlayWindow";
+    let mut cls = objc_getClass(name.as_ptr());
+    if !cls.is_null() {
+        return cls;
+    }
+    let superclass = objc_getClass(c"NSWindow".as_ptr());
+    if superclass.is_null() {
+        return std::ptr::null_mut();
+    }
+    cls = objc_allocateClassPair(superclass, name.as_ptr(), 0);
+    if cls.is_null() {
+        return std::ptr::null_mut();
+    }
+    class_addMethod(
+        cls,
+        sel_registerName(c"canBecomeKeyWindow".as_ptr()),
+        overlay_can_become_key as *const c_void,
+        c"B@:".as_ptr(),
+    );
+    class_addMethod(
+        cls,
+        sel_registerName(c"performKeyEquivalent:".as_ptr()),
+        overlay_perform_key_equivalent as *const c_void,
+        c"B@:@".as_ptr(),
+    );
+    objc_registerClassPair(cls);
+    cls
+}
+
+unsafe fn create_overlay_window(frame: CGRect) -> *mut c_void {
+    let cls = overlay_window_class();
+    if cls.is_null() {
+        return std::ptr::null_mut();
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let init_fn: MsgSendInitWithContentRect = std::mem::transmute(objc_msgSend as *const ());
+    let set_bool: MsgSendSetBool = std::mem::transmute(objc_msgSend as *const ());
+    let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+    let alloc = msg_send_0(cls, sel_registerName(c"alloc".as_ptr()));
+    // styleMask = 0 (NSWindowStyleMaskBorderless), backing = 2 (NSBackingStoreBuffered)
+    let win = init_fn(
+        alloc,
+        sel_registerName(c"initWithContentRect:styleMask:backing:defer:".as_ptr()),
+        frame,
+        0,
+        2,
+        false,
+    );
+    if win.is_null() {
+        return win;
+    }
+    set_bool(win, sel_registerName(c"setOpaque:".as_ptr()), false);
+    set_bool(win, sel_registerName(c"setHasShadow:".as_ptr()), false);
+    set_bool(
+        win,
+        sel_registerName(c"setIgnoresMouseEvents:".as_ptr()),
+        false,
+    );
+    set_bool(
+        win,
+        sel_registerName(c"setReleasedWhenClosed:".as_ptr()),
+        false,
+    );
+    let cls_color = objc_getClass(c"NSColor".as_ptr());
+    if !cls_color.is_null() {
+        let clear = msg_send_0(cls_color, sel_registerName(c"clearColor".as_ptr()));
+        void1(
+            win,
+            sel_registerName(c"setBackgroundColor:".as_ptr()),
+            clear,
+        );
+    }
+    win
+}
+
+struct WebViewSlot {
+    overlay_window: *mut c_void,
+    webview: *mut c_void,
+    delegate: *mut c_void,
+    ctx: egui::Context,
+    snapshot: WebViewSnapshot,
+    visible: bool,
+    find_open: bool,
+    last_rect: Option<egui::Rect>,
+}
+
+std::thread_local! {
+    static WEBVIEW_SLOTS: std::cell::RefCell<HashMap<Uuid, WebViewSlot>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+static WEB_FIND_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WEB_FIND_STATE: std::sync::Mutex<Option<(Uuid, bool)>> = std::sync::Mutex::new(None);
+static WEB_FIND_CTX: std::sync::Mutex<Option<egui::Context>> = std::sync::Mutex::new(None);
+
+#[repr(C)]
+struct WebFindBlock {
+    isa: *const c_void,
+    flags: libc::c_int,
+    reserved: libc::c_int,
+    invoke: unsafe extern "C" fn(*mut BlockLiteral, *mut c_void, *mut c_void),
+    descriptor: *const BlockDescriptor,
+}
+
+// SAFETY: `WebFindBlock` holds immutable Objective-C `_NSConcreteGlobalBlock`
+// runtime metadata (`BLOCK_IS_GLOBAL`), a static descriptor, and a stateless
+// function pointer, so sharing it across threads is safe.
+unsafe impl Sync for WebFindBlock {}
+
+static WEB_FIND_BLOCK: WebFindBlock = WebFindBlock {
+    isa: &raw const _NSConcreteGlobalBlock,
+    flags: (1 << 28) | (1 << 29),
+    reserved: 0,
+    invoke: web_find_completion_ptr_invoke,
+    descriptor: &BLOCK_DESCRIPTOR,
+};
+
+unsafe extern "C" fn web_find_completion_ptr_invoke(
+    _block: *mut BlockLiteral,
+    result_obj: *mut c_void,
+    _error: *mut c_void,
+) {
+    if !result_obj.is_null() {
+        let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+        let sel_match = sel_registerName(c"matchFound".as_ptr());
+        if responds(
+            result_obj,
+            sel_registerName(c"respondsToSelector:".as_ptr()),
+            sel_match,
+        ) {
+            let match_fn: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
+            let found = match_fn(result_obj, sel_match);
+            if let Ok(mut guard) = WEB_FIND_STATE.lock() {
+                if let Some((tab_id, _)) = *guard {
+                    *guard = Some((tab_id, found));
+                }
+            }
+        }
+    }
+    if let Ok(guard) = WEB_FIND_CTX.lock() {
+        if let Some(ctx) = guard.as_ref() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[repr(C)]
+struct DecisionBlockLiteral {
+    isa: *const c_void,
+    flags: libc::c_int,
+    reserved: libc::c_int,
+    invoke: unsafe extern "C" fn(*mut c_void, isize),
+}
+
+fn is_allowed_browser_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower == "about:blank"
+        || lower.starts_with("about:blank#")
+}
+
+unsafe extern "C" fn webview_decide_policy(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    _webview: *mut c_void,
+    action: *mut c_void,
+    decision_handler: *mut c_void,
+) {
+    let mut allowed = true;
+    if !action.is_null() {
+        let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+        let request = msg_send_0(action, sel_registerName(c"request".as_ptr()));
+        if !request.is_null() {
+            let url = msg_send_0(request, sel_registerName(c"URL".as_ptr()));
+            if !url.is_null() {
+                let abs = nsstring_to_string(msg_send_0(
+                    url,
+                    sel_registerName(c"absoluteString".as_ptr()),
+                ));
+                if !abs.is_empty() && !is_allowed_browser_url(&abs) {
+                    allowed = false;
+                }
+            }
+        }
+    }
+    if !decision_handler.is_null() {
+        let invoke = (*decision_handler.cast::<DecisionBlockLiteral>()).invoke;
+        // WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0
+        invoke(decision_handler, if allowed { 1 } else { 0 });
+    }
+}
+
+unsafe fn update_webview_slot_state(
+    webview: *mut c_void,
+    is_loading_override: Option<bool>,
+    err: Option<String>,
+) {
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let bool_fn: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
+    let f64_fn: MsgSendF64Ret = std::mem::transmute(objc_msgSend as *const ());
+    let url_obj = msg_send_0(webview, sel_registerName(c"URL".as_ptr()));
+    let current_url = if url_obj.is_null() {
+        String::new()
+    } else {
+        nsstring_to_string(msg_send_0(
+            url_obj,
+            sel_registerName(c"absoluteString".as_ptr()),
+        ))
+    };
+    let title = nsstring_to_string(msg_send_0(webview, sel_registerName(c"title".as_ptr())));
+    let can_go_back = bool_fn(webview, sel_registerName(c"canGoBack".as_ptr()));
+    let can_go_forward = bool_fn(webview, sel_registerName(c"canGoForward".as_ptr()));
+    let is_loading = is_loading_override
+        .unwrap_or_else(|| bool_fn(webview, sel_registerName(c"isLoading".as_ptr())));
+    let estimated_progress = f64_fn(webview, sel_registerName(c"estimatedProgress".as_ptr()));
+
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(slot) = map.values_mut().find(|s| s.webview == webview) {
+                if !current_url.is_empty() {
+                    slot.snapshot.current_url = current_url;
+                }
+                if !title.is_empty() {
+                    slot.snapshot.title = title;
+                }
+                slot.snapshot.can_go_back = can_go_back;
+                slot.snapshot.can_go_forward = can_go_forward;
+                slot.snapshot.is_loading = is_loading;
+                slot.snapshot.estimated_progress = estimated_progress;
+                if let Some(e) = err {
+                    slot.snapshot.error = Some(e);
+                } else if !is_loading {
+                    slot.snapshot.error = None;
+                }
+                slot.ctx.request_repaint();
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn webview_did_start_navigation(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    webview: *mut c_void,
+    _nav: *mut c_void,
+) {
+    if !webview.is_null() {
+        update_webview_slot_state(webview, Some(true), None);
+    }
+}
+
+unsafe extern "C" fn webview_did_finish_navigation(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    webview: *mut c_void,
+    _nav: *mut c_void,
+) {
+    if !webview.is_null() {
+        update_webview_slot_state(webview, Some(false), None);
+    }
+}
+
+unsafe extern "C" fn webview_did_fail_navigation(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    webview: *mut c_void,
+    _nav: *mut c_void,
+    error: *mut c_void,
+) {
+    if !webview.is_null() {
+        let msg = if error.is_null() {
+            "Navigation failed".to_owned()
+        } else {
+            let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+            nsstring_to_string(msg_send_0(
+                error,
+                sel_registerName(c"localizedDescription".as_ptr()),
+            ))
+        };
+        update_webview_slot_state(webview, Some(false), Some(msg));
+    }
+}
+
+unsafe extern "C" fn webview_create_new(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    webview: *mut c_void,
+    _config: *mut c_void,
+    action: *mut c_void,
+    _features: *mut c_void,
+) -> *mut c_void {
+    if !webview.is_null() && !action.is_null() {
+        let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+        let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+        let request = msg_send_0(action, sel_registerName(c"request".as_ptr()));
+        if !request.is_null() {
+            msg_send_1(webview, sel_registerName(c"loadRequest:".as_ptr()), request);
+        }
+    }
+    std::ptr::null_mut()
+}
+
+unsafe fn web_navigation_delegate() -> *mut c_void {
+    let name = c"OperonWebNavigationDelegate";
+    let mut cls = objc_getClass(name.as_ptr());
+    if cls.is_null() {
+        let ns_obj = objc_getClass(c"NSObject".as_ptr());
+        if ns_obj.is_null() {
+            return std::ptr::null_mut();
+        }
+        cls = objc_allocateClassPair(ns_obj, name.as_ptr(), 0);
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
+        class_addMethod(
+            cls,
+            sel_registerName(c"webView:decidePolicyForNavigationAction:decisionHandler:".as_ptr()),
+            webview_decide_policy as *const c_void,
+            c"v@:@@@?".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            sel_registerName(c"webView:didStartProvisionalNavigation:".as_ptr()),
+            webview_did_start_navigation as *const c_void,
+            c"v@:@@".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            sel_registerName(c"webView:didFinishNavigation:".as_ptr()),
+            webview_did_finish_navigation as *const c_void,
+            c"v@:@@".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            sel_registerName(c"webView:didFailNavigation:withError:".as_ptr()),
+            webview_did_fail_navigation as *const c_void,
+            c"v@:@@@".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            sel_registerName(c"webView:didFailProvisionalNavigation:withError:".as_ptr()),
+            webview_did_fail_navigation as *const c_void,
+            c"v@:@@@".as_ptr(),
+        );
+        class_addMethod(
+            cls,
+            sel_registerName(
+                c"webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"
+                    .as_ptr(),
+            ),
+            webview_create_new as *const c_void,
+            c"@@:@@@@".as_ptr(),
+        );
+        objc_registerClassPair(cls);
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let alloc = msg_send_0(cls, sel_registerName(c"alloc".as_ptr()));
+    msg_send_0(alloc, sel_registerName(c"init".as_ptr()))
+}
+
+unsafe fn ensure_webview_slot(tab_id: Uuid, ctx: &egui::Context) -> Option<()> {
+    let exists = WEBVIEW_SLOTS
+        .try_with(|cell| cell.borrow().contains_key(&tab_id))
+        .ok()?;
+    if exists {
+        return Some(());
+    }
+    let (parent_win, _content_view) = find_parent_winit_window()?;
+    libc::dlopen(
+        c"/System/Library/Frameworks/WebKit.framework/WebKit".as_ptr(),
+        libc::RTLD_LAZY,
+    );
+    let cls_cfg = objc_getClass(c"WKWebViewConfiguration".as_ptr());
+    let cls_wv = objc_getClass(c"WKWebView".as_ptr());
+    if cls_cfg.is_null() || cls_wv.is_null() {
+        return None;
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let init_wv: MsgSendInitWithFrameConfig = std::mem::transmute(objc_msgSend as *const ());
+    let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+    let set_mask: MsgSendSetUsize = std::mem::transmute(objc_msgSend as *const ());
+
+    let cfg_alloc = msg_send_0(cls_cfg, sel_registerName(c"alloc".as_ptr()));
+    let cfg = msg_send_0(cfg_alloc, sel_registerName(c"init".as_ptr()));
+    if cfg.is_null() {
+        return None;
+    }
+    let initial_frame = CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize {
+            width: 640.0,
+            height: 480.0,
+        },
+    };
+    let overlay_window = create_overlay_window(initial_frame);
+    let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+    if overlay_window.is_null() {
+        void0(cfg, sel_registerName(c"release".as_ptr()));
+        return None;
+    }
+    let wv_alloc = msg_send_0(cls_wv, sel_registerName(c"alloc".as_ptr()));
+    let webview = init_wv(
+        wv_alloc,
+        sel_registerName(c"initWithFrame:configuration:".as_ptr()),
+        initial_frame,
+        cfg,
+    );
+    void0(cfg, sel_registerName(c"release".as_ptr()));
+    if webview.is_null() {
+        void0(overlay_window, sel_registerName(c"close".as_ptr()));
+        void0(overlay_window, sel_registerName(c"release".as_ptr()));
+        return None;
+    }
+    // NSViewWidthSizable (2) | NSViewHeightSizable (16) = 18
+    set_mask(
+        webview,
+        sel_registerName(c"setAutoresizingMask:".as_ptr()),
+        18,
+    );
+    let delegate = web_navigation_delegate();
+    if !delegate.is_null() {
+        void1(
+            webview,
+            sel_registerName(c"setNavigationDelegate:".as_ptr()),
+            delegate,
+        );
+        void1(
+            webview,
+            sel_registerName(c"setUIDelegate:".as_ptr()),
+            delegate,
+        );
+    }
+    void1(
+        overlay_window,
+        sel_registerName(c"setContentView:".as_ptr()),
+        webview,
+    );
+    let _ = parent_win;
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            map.insert(
+                tab_id,
+                WebViewSlot {
+                    overlay_window,
+                    webview,
+                    delegate,
+                    ctx: ctx.clone(),
+                    snapshot: WebViewSnapshot::default(),
+                    visible: false,
+                    find_open: false,
+                    last_rect: None,
+                },
+            );
+        }
+    });
+    Some(())
+}
+
+unsafe fn hide_webview_slot(
+    slot: &mut WebViewSlot,
+    parent_info: Option<(*mut c_void, *mut c_void)>,
+) {
+    if !slot.visible {
+        return;
+    }
+    slot.visible = false;
+    WEB_FIND_OPEN.store(false, Ordering::Relaxed);
+    let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+    let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+    if let Some((parent_win, parent_content)) = parent_info {
+        void1(
+            parent_win,
+            sel_registerName(c"removeChildWindow:".as_ptr()),
+            slot.overlay_window,
+        );
+        void0(parent_win, sel_registerName(c"makeKeyWindow".as_ptr()));
+        let make_first: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+        make_first(
+            parent_win,
+            sel_registerName(c"makeFirstResponder:".as_ptr()),
+            parent_content,
+        );
+    }
+    void1(
+        slot.overlay_window,
+        sel_registerName(c"orderOut:".as_ptr()),
+        std::ptr::null_mut(),
+    );
+}
+
+unsafe fn webview_sync_impl(
+    tab_id: Uuid,
+    ctx: &egui::Context,
+    cmd: WebViewCommand<'_>,
+) -> Option<WebViewSnapshot> {
+    if let WebViewCommand::SyncViewport { visible: false, .. } = cmd {
+        let parent_info = find_parent_winit_window();
+        let mut snap = None;
+        let _ = WEBVIEW_SLOTS.try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                if let Some(slot) = map.get_mut(&tab_id) {
+                    hide_webview_slot(slot, parent_info);
+                    snap = Some(slot.snapshot.clone());
+                }
+            }
+        });
+        return snap;
+    }
+
+    ensure_webview_slot(tab_id, ctx)?;
+    let parent_info = find_parent_winit_window();
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_2: MsgSend2 = std::mem::transmute(objc_msgSend as *const ());
+    let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+    let void2: MsgSendVoid2 = std::mem::transmute(objc_msgSend as *const ());
+    let void3: MsgSendVoid3 = std::mem::transmute(objc_msgSend as *const ());
+    let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+
+    let mut out_snap = None;
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(slot) = map.get_mut(&tab_id) {
+                let wv = slot.webview;
+                match cmd {
+                    WebViewCommand::SyncViewport { visible, rect } => {
+                        if !visible || rect.width() < 32.0 || rect.height() < 32.0 {
+                            hide_webview_slot(slot, parent_info);
+                        } else if let Some((parent_win, parent_content)) = parent_info {
+                            if !slot.visible || slot.last_rect != Some(rect) {
+                                let screen_rect =
+                                    egui_rect_to_screen(parent_win, parent_content, rect);
+                                let set_frame: MsgSendSetFrameDisplay =
+                                    std::mem::transmute(objc_msgSend as *const ());
+                                set_frame(
+                                    slot.overlay_window,
+                                    sel_registerName(c"setFrame:display:".as_ptr()),
+                                    screen_rect,
+                                    true,
+                                );
+                                slot.last_rect = Some(rect);
+                            }
+                            if !slot.visible {
+                                let add_child: MsgSendAddChildWindow =
+                                    std::mem::transmute(objc_msgSend as *const ());
+                                // NSWindowAbove = 1
+                                add_child(
+                                    parent_win,
+                                    sel_registerName(c"addChildWindow:ordered:".as_ptr()),
+                                    slot.overlay_window,
+                                    1,
+                                );
+                                slot.visible = true;
+                            }
+                            WEB_FIND_OPEN.store(slot.find_open, Ordering::Relaxed);
+                        }
+                    }
+                    WebViewCommand::LoadUrl(url) => {
+                        if is_allowed_browser_url(url) {
+                            let cls_url = objc_getClass(c"NSURL".as_ptr());
+                            let cls_req = objc_getClass(c"NSURLRequest".as_ptr());
+                            let ns_url = msg_send_1(
+                                cls_url,
+                                sel_registerName(c"URLWithString:".as_ptr()),
+                                to_nsstring(url),
+                            );
+                            if !ns_url.is_null() && !cls_req.is_null() {
+                                let req = msg_send_1(
+                                    cls_req,
+                                    sel_registerName(c"requestWithURL:".as_ptr()),
+                                    ns_url,
+                                );
+                                if !req.is_null() {
+                                    msg_send_1(wv, sel_registerName(c"loadRequest:".as_ptr()), req);
+                                    slot.snapshot.is_loading = true;
+                                    slot.snapshot.current_url = url.to_owned();
+                                }
+                            }
+                        }
+                    }
+                    WebViewCommand::LoadFile(path) => {
+                        let ns_url = nsurl_for_path(path);
+                        let parent = path.parent().unwrap_or(path);
+                        let access_url = nsurl_for_path(parent);
+                        if !ns_url.is_null() && !access_url.is_null() {
+                            msg_send_2(
+                                wv,
+                                sel_registerName(c"loadFileURL:allowingReadAccessToURL:".as_ptr()),
+                                ns_url,
+                                access_url,
+                            );
+                            slot.snapshot.is_loading = true;
+                        }
+                    }
+                    WebViewCommand::LoadHtml { html, base_url } => {
+                        let ns_base = match base_url {
+                            Some(b) => {
+                                let cls_url = objc_getClass(c"NSURL".as_ptr());
+                                msg_send_1(
+                                    cls_url,
+                                    sel_registerName(c"URLWithString:".as_ptr()),
+                                    to_nsstring(b),
+                                )
+                            }
+                            None => std::ptr::null_mut(),
+                        };
+                        msg_send_2(
+                            wv,
+                            sel_registerName(c"loadHTMLString:baseURL:".as_ptr()),
+                            to_nsstring(html),
+                            ns_base,
+                        );
+                        slot.snapshot.is_loading = true;
+                    }
+                    WebViewCommand::GoBack => {
+                        msg_send_0(wv, sel_registerName(c"goBack".as_ptr()));
+                    }
+                    WebViewCommand::GoForward => {
+                        msg_send_0(wv, sel_registerName(c"goForward".as_ptr()));
+                    }
+                    WebViewCommand::Reload => {
+                        msg_send_0(wv, sel_registerName(c"reload".as_ptr()));
+                    }
+                    WebViewCommand::StopLoading => {
+                        void0(wv, sel_registerName(c"stopLoading".as_ptr()));
+                        slot.snapshot.is_loading = false;
+                    }
+                    WebViewCommand::SetZoom(zoom) => {
+                        let sel_zoom = sel_registerName(c"setPageZoom:".as_ptr());
+                        if responds(
+                            wv,
+                            sel_registerName(c"respondsToSelector:".as_ptr()),
+                            sel_zoom,
+                        ) {
+                            let set_f64: MsgSendSetF64 =
+                                std::mem::transmute(objc_msgSend as *const ());
+                            set_f64(wv, sel_zoom, zoom.clamp(0.25, 4.0));
+                        }
+                    }
+                    WebViewCommand::Find { query, forward } => {
+                        let sel_find = sel_registerName(
+                            c"findString:withConfiguration:completionHandler:".as_ptr(),
+                        );
+                        let cls_fc = objc_getClass(c"WKFindConfiguration".as_ptr());
+                        if !cls_fc.is_null()
+                            && responds(
+                                wv,
+                                sel_registerName(c"respondsToSelector:".as_ptr()),
+                                sel_find,
+                            )
+                        {
+                            let fc_alloc = msg_send_0(cls_fc, sel_registerName(c"alloc".as_ptr()));
+                            let fc = msg_send_0(fc_alloc, sel_registerName(c"init".as_ptr()));
+                            if !fc.is_null() {
+                                let set_bool: MsgSendSetBool =
+                                    std::mem::transmute(objc_msgSend as *const ());
+                                set_bool(fc, sel_registerName(c"setBackwards:".as_ptr()), !forward);
+                                set_bool(fc, sel_registerName(c"setWraps:".as_ptr()), true);
+                                if let Ok(mut guard) = WEB_FIND_STATE.lock() {
+                                    *guard = Some((tab_id, false));
+                                }
+                                if let Ok(mut guard) = WEB_FIND_CTX.lock() {
+                                    *guard = Some(ctx.clone());
+                                }
+                                void3(
+                                    wv,
+                                    sel_find,
+                                    to_nsstring(query),
+                                    fc,
+                                    (&raw const WEB_FIND_BLOCK).cast_mut().cast(),
+                                );
+                                void0(fc, sel_registerName(c"release".as_ptr()));
+                            }
+                        }
+                    }
+                    WebViewCommand::ClearFind => {
+                        let sel_eval =
+                            sel_registerName(c"evaluateJavaScript:completionHandler:".as_ptr());
+                        void2(
+                            wv,
+                            sel_eval,
+                            to_nsstring("window.getSelection()?.removeAllRanges()"),
+                            std::ptr::null_mut(),
+                        );
+                    }
+                    WebViewCommand::SetFindOpen(open) => {
+                        slot.find_open = open;
+                        if slot.visible {
+                            WEB_FIND_OPEN.store(open, Ordering::Relaxed);
+                        }
+                    }
+                    WebViewCommand::FocusHost => {
+                        if let Some((parent_win, parent_content)) = parent_info {
+                            let void1: MsgSendVoid1 =
+                                std::mem::transmute(objc_msgSend as *const ());
+                            void0(parent_win, sel_registerName(c"makeKeyWindow".as_ptr()));
+                            void1(
+                                parent_win,
+                                sel_registerName(c"makeFirstResponder:".as_ptr()),
+                                parent_content,
+                            );
+                        }
+                    }
+                    WebViewCommand::EvaluateJs(script) => {
+                        let sel_eval =
+                            sel_registerName(c"evaluateJavaScript:completionHandler:".as_ptr());
+                        void2(wv, sel_eval, to_nsstring(script), std::ptr::null_mut());
+                    }
+                }
+                if let Ok(guard) = WEB_FIND_STATE.lock() {
+                    if let Some((tid, found)) = *guard {
+                        if tid == tab_id {
+                            slot.snapshot.find_matches =
+                                Some((usize::from(found), usize::from(found)));
+                        }
+                    }
+                }
+                out_snap = Some(slot.snapshot.clone());
+            }
+        }
+    });
+    out_snap
+}
+
+unsafe fn webview_poll_impl(tab_id: Uuid) -> Option<WebViewSnapshot> {
+    let mut out = None;
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(slot) = map.get_mut(&tab_id) {
+                if let Ok(guard) = WEB_FIND_STATE.lock() {
+                    if let Some((tid, found)) = *guard {
+                        if tid == tab_id {
+                            slot.snapshot.find_matches =
+                                Some((usize::from(found), usize::from(found)));
+                        }
+                    }
+                }
+                out = Some(slot.snapshot.clone());
+            }
+        }
+    });
+    out
+}
+
+unsafe fn webview_hide_all_impl() {
+    let parent_info = find_parent_winit_window();
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            for slot in map.values_mut() {
+                hide_webview_slot(slot, parent_info);
+            }
+        }
+    });
+}
+
+unsafe fn webview_destroy_impl(tab_id: Uuid) {
+    let parent_info = find_parent_winit_window();
+    let _ = WEBVIEW_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(mut slot) = map.remove(&tab_id) {
+                hide_webview_slot(&mut slot, parent_info);
+                let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+                let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+                let sel_release = sel_registerName(c"release".as_ptr());
+                void1(
+                    slot.webview,
+                    sel_registerName(c"setNavigationDelegate:".as_ptr()),
+                    std::ptr::null_mut(),
+                );
+                void1(
+                    slot.webview,
+                    sel_registerName(c"setUIDelegate:".as_ptr()),
+                    std::ptr::null_mut(),
+                );
+                void0(slot.webview, sel_registerName(c"stopLoading".as_ptr()));
+                void1(
+                    slot.overlay_window,
+                    sel_registerName(c"setContentView:".as_ptr()),
+                    std::ptr::null_mut(),
+                );
+                void0(slot.overlay_window, sel_registerName(c"close".as_ptr()));
+                void0(slot.overlay_window, sel_release);
+                void0(slot.webview, sel_release);
+                if !slot.delegate.is_null() {
+                    void0(slot.delegate, sel_release);
+                }
+            }
+        }
+    });
+}
+
+static CM_TIME_GET_SECONDS: std::sync::OnceLock<Option<unsafe extern "C" fn(CMTime) -> f64>> =
+    std::sync::OnceLock::new();
+
+unsafe fn cmtime_to_seconds(time: CMTime) -> Option<f64> {
+    let f = *CM_TIME_GET_SECONDS.get_or_init(|| {
+        let handle = libc::dlopen(
+            c"/System/Library/Frameworks/CoreMedia.framework/CoreMedia".as_ptr(),
+            libc::RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        load_sym(handle, c"CMTimeGetSeconds")
+    });
+    let f = f?;
+    let secs = f(time);
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+unsafe fn media_probe_impl(path: &Path) -> Result<MediaMetadata> {
+    libc::dlopen(
+        c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation".as_ptr(),
+        libc::RTLD_LAZY,
+    );
+    let cls_asset = objc_getClass(c"AVURLAsset".as_ptr());
+    if cls_asset.is_null() {
+        bail!("AVFoundation AVURLAsset unavailable");
+    }
+    let url = nsurl_for_path(path);
+    if url.is_null() {
+        bail!("Invalid media URL");
+    }
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_2: MsgSend2 = std::mem::transmute(objc_msgSend as *const ());
+    let bool_fn: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
+    let count_fn: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+    let object_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let asset = msg_send_2(
+        cls_asset,
+        sel_registerName(c"URLAssetWithURL:options:".as_ptr()),
+        url,
+        std::ptr::null_mut(),
+    );
+    if asset.is_null() {
+        bail!("Could not create AVURLAsset");
+    }
+    let is_playable = bool_fn(asset, sel_registerName(c"isPlayable".as_ptr()));
+    let duration = msg_send_cmtime(asset, sel_registerName(c"duration".as_ptr()));
+    let duration_seconds = cmtime_to_seconds(duration);
+    let video_tracks = msg_send_1(
+        asset,
+        sel_registerName(c"tracksWithMediaType:".as_ptr()),
+        to_nsstring("vide"),
+    );
+    let audio_tracks = msg_send_1(
+        asset,
+        sel_registerName(c"tracksWithMediaType:".as_ptr()),
+        to_nsstring("soun"),
+    );
+    let sel_count = sel_registerName(c"count".as_ptr());
+    let video_count = if video_tracks.is_null() {
+        0
+    } else {
+        count_fn(video_tracks, sel_count)
+    };
+    let audio_count = if audio_tracks.is_null() {
+        0
+    } else {
+        count_fn(audio_tracks, sel_count)
+    };
+    let natural_size = if video_count > 0 {
+        let track = object_at(
+            video_tracks,
+            sel_registerName(c"objectAtIndex:".as_ptr()),
+            0,
+        );
+        if track.is_null() {
+            None
+        } else {
+            let size_fn: MsgSendSize = std::mem::transmute(objc_msgSend as *const ());
+            let sz = size_fn(track, sel_registerName(c"naturalSize".as_ptr()));
+            if sz.width > 0.0 && sz.height > 0.0 {
+                Some((sz.width.round() as u32, sz.height.round() as u32))
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok(MediaMetadata {
+        duration_seconds,
+        has_video: video_count > 0,
+        has_audio: audio_count > 0,
+        is_playable,
+        natural_size,
+    })
+}
+
+struct MediaPlayerSlot {
+    path: PathBuf,
+    player: *mut c_void,
+    overlay_window: Option<*mut c_void>,
+    visible: bool,
+    last_rect: Option<egui::Rect>,
+}
+
+std::thread_local! {
+    static MEDIA_SLOTS: std::cell::RefCell<HashMap<Uuid, MediaPlayerSlot>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+unsafe fn hide_media_overlay(
+    slot: &mut MediaPlayerSlot,
+    parent_info: Option<(*mut c_void, *mut c_void)>,
+) {
+    if !slot.visible {
+        return;
+    }
+    slot.visible = false;
+    if let Some(win) = slot.overlay_window {
+        let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+        if let Some((parent_win, _)) = parent_info {
+            void1(
+                parent_win,
+                sel_registerName(c"removeChildWindow:".as_ptr()),
+                win,
+            );
+        }
+        void1(
+            win,
+            sel_registerName(c"orderOut:".as_ptr()),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn media_sync_impl(
+    tab_id: Uuid,
+    path: &Path,
+    play: Option<bool>,
+    seek_seconds: Option<f64>,
+    volume: Option<f32>,
+    video_rect: Option<egui::Rect>,
+    visible: bool,
+) -> Option<MediaPlaybackSnapshot> {
+    libc::dlopen(
+        c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation".as_ptr(),
+        libc::RTLD_LAZY,
+    );
+    libc::dlopen(
+        c"/System/Library/Frameworks/AVKit.framework/AVKit".as_ptr(),
+        libc::RTLD_LAZY,
+    );
+    let parent_info = find_parent_winit_window();
+    let cls_player = objc_getClass(c"AVPlayer".as_ptr());
+    if cls_player.is_null() {
+        return None;
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+    let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+    let f32_ret: MsgSendF32Ret = std::mem::transmute(objc_msgSend as *const ());
+    let set_f32: MsgSendSetF32 = std::mem::transmute(objc_msgSend as *const ());
+
+    let needs_create = MEDIA_SLOTS
+        .try_with(|cell| cell.borrow().get(&tab_id).is_none_or(|s| s.path != path))
+        .ok()?;
+    if needs_create {
+        media_stop_impl(tab_id);
+        let url = nsurl_for_path(path);
+        if url.is_null() {
+            return None;
+        }
+        let player = msg_send_1(
+            cls_player,
+            sel_registerName(c"playerWithURL:".as_ptr()),
+            url,
+        );
+        if player.is_null() {
+            return None;
+        }
+        msg_send_0(player, sel_registerName(c"retain".as_ptr()));
+        let overlay_window = if video_rect.is_some() && parent_info.is_some() {
+            let cls_pv = objc_getClass(c"AVPlayerView".as_ptr());
+            if !cls_pv.is_null() {
+                let frame = CGRect {
+                    origin: CGPoint { x: 0.0, y: 0.0 },
+                    size: CGSize {
+                        width: 320.0,
+                        height: 180.0,
+                    },
+                };
+                let win = create_overlay_window(frame);
+                if !win.is_null() {
+                    let pv_alloc = msg_send_0(cls_pv, sel_registerName(c"alloc".as_ptr()));
+                    let init_pv: MsgSendInitWithFrame =
+                        std::mem::transmute(objc_msgSend as *const ());
+                    let pv = init_pv(
+                        pv_alloc,
+                        sel_registerName(c"initWithFrame:".as_ptr()),
+                        frame,
+                    );
+                    if !pv.is_null() {
+                        void1(pv, sel_registerName(c"setPlayer:".as_ptr()), player);
+                        let set_ctrl: MsgSendSetIsize =
+                            std::mem::transmute(objc_msgSend as *const ());
+                        // AVPlayerViewControlsStyleInline = 1
+                        set_ctrl(pv, sel_registerName(c"setControlsStyle:".as_ptr()), 1);
+                        let set_mask: MsgSendSetUsize =
+                            std::mem::transmute(objc_msgSend as *const ());
+                        set_mask(pv, sel_registerName(c"setAutoresizingMask:".as_ptr()), 18);
+                        void1(win, sel_registerName(c"setContentView:".as_ptr()), pv);
+                        void0(pv, sel_registerName(c"release".as_ptr()));
+                        Some(win)
+                    } else {
+                        void0(win, sel_registerName(c"close".as_ptr()));
+                        void0(win, sel_registerName(c"release".as_ptr()));
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = MEDIA_SLOTS.try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                map.insert(
+                    tab_id,
+                    MediaPlayerSlot {
+                        path: path.to_path_buf(),
+                        player,
+                        overlay_window,
+                        visible: false,
+                        last_rect: None,
+                    },
+                );
+            }
+        });
+    }
+
+    let mut out = None;
+    let _ = MEDIA_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(slot) = map.get_mut(&tab_id) {
+                if let Some(should_play) = play {
+                    if should_play {
+                        void0(slot.player, sel_registerName(c"play".as_ptr()));
+                    } else {
+                        void0(slot.player, sel_registerName(c"pause".as_ptr()));
+                    }
+                }
+                if let Some(vol) = volume {
+                    set_f32(
+                        slot.player,
+                        sel_registerName(c"setVolume:".as_ptr()),
+                        vol.clamp(0.0, 1.0),
+                    );
+                }
+                if let Some(sec) = seek_seconds {
+                    let target = CMTime {
+                        value: (sec.max(0.0) * 600.0).round() as i64,
+                        timescale: 600,
+                        flags: 1,
+                        epoch: 0,
+                    };
+                    let seek_fn: MsgSendCMTime1 = std::mem::transmute(objc_msgSend as *const ());
+                    seek_fn(
+                        slot.player,
+                        sel_registerName(c"seekToTime:".as_ptr()),
+                        target,
+                    );
+                }
+                match (visible, video_rect, slot.overlay_window, parent_info) {
+                    (true, Some(rect), Some(win), Some((parent_win, parent_content)))
+                        if rect.width() >= 32.0 && rect.height() >= 32.0 =>
+                    {
+                        if !slot.visible || slot.last_rect != Some(rect) {
+                            let screen_rect = egui_rect_to_screen(parent_win, parent_content, rect);
+                            let set_frame: MsgSendSetFrameDisplay =
+                                std::mem::transmute(objc_msgSend as *const ());
+                            set_frame(
+                                win,
+                                sel_registerName(c"setFrame:display:".as_ptr()),
+                                screen_rect,
+                                true,
+                            );
+                            slot.last_rect = Some(rect);
+                        }
+                        if !slot.visible {
+                            let add_child: MsgSendAddChildWindow =
+                                std::mem::transmute(objc_msgSend as *const ());
+                            add_child(
+                                parent_win,
+                                sel_registerName(c"addChildWindow:ordered:".as_ptr()),
+                                win,
+                                1,
+                            );
+                            slot.visible = true;
+                        }
+                    }
+                    _ => hide_media_overlay(slot, parent_info),
+                }
+                let rate = f32_ret(slot.player, sel_registerName(c"rate".as_ptr()));
+                let cur_vol = f32_ret(slot.player, sel_registerName(c"volume".as_ptr()));
+                let cur_time =
+                    msg_send_cmtime(slot.player, sel_registerName(c"currentTime".as_ptr()));
+                let current_seconds = cmtime_to_seconds(cur_time).unwrap_or(0.0);
+                let item = msg_send_0(slot.player, sel_registerName(c"currentItem".as_ptr()));
+                let duration_seconds = if item.is_null() {
+                    None
+                } else {
+                    cmtime_to_seconds(msg_send_cmtime(
+                        item,
+                        sel_registerName(c"duration".as_ptr()),
+                    ))
+                };
+                out = Some(MediaPlaybackSnapshot {
+                    is_playing: rate > 0.0,
+                    current_seconds,
+                    duration_seconds,
+                    volume: cur_vol,
+                });
+            }
+        }
+    });
+    out
+}
+
+unsafe fn media_stop_impl(tab_id: Uuid) {
+    let parent_info = find_parent_winit_window();
+    let _ = MEDIA_SLOTS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            if let Some(mut slot) = map.remove(&tab_id) {
+                let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+                let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
+                let sel_release = sel_registerName(c"release".as_ptr());
+                void0(slot.player, sel_registerName(c"pause".as_ptr()));
+                void1(
+                    slot.player,
+                    sel_registerName(c"replaceCurrentItemWithPlayerItem:".as_ptr()),
+                    std::ptr::null_mut(),
+                );
+                hide_media_overlay(&mut slot, parent_info);
+                if let Some(win) = slot.overlay_window {
+                    void1(
+                        win,
+                        sel_registerName(c"setContentView:".as_ptr()),
+                        std::ptr::null_mut(),
+                    );
+                    void0(win, sel_registerName(c"close".as_ptr()));
+                    void0(win, sel_release);
+                }
+                void0(slot.player, sel_release);
+            }
+        }
+    });
+}
+
+unsafe fn media_stop_all_impl() {
+    let ids: Vec<Uuid> = MEDIA_SLOTS
+        .try_with(|cell| cell.borrow().keys().copied().collect())
+        .unwrap_or_default();
+    for id in ids {
+        media_stop_impl(id);
+    }
+}
+
+unsafe fn dispatch_viewer_native_impl(action: ViewerNativeAction<'_>) -> Result<bool> {
+    match action {
+        ViewerNativeAction::PdfInspect { path, out } => {
+            *out = Some(pdf_inspect_impl(path));
+        }
+        ViewerNativeAction::PdfRenderPage {
+            path,
+            page_index,
+            scale,
+            out,
+        } => {
+            *out = Some(pdf_render_page_impl(path, page_index, scale));
+        }
+        ViewerNativeAction::PdfExtractText {
+            path,
+            page_index,
+            out,
+        } => {
+            *out = Some(pdf_extract_text_impl(path, page_index));
+        }
+        ViewerNativeAction::PdfSearch { path, query, out } => {
+            *out = Some(pdf_search_impl(path, query));
+        }
+        ViewerNativeAction::WebViewSync {
+            tab_id,
+            ctx,
+            cmd,
+            out,
+        } => {
+            *out = webview_sync_impl(tab_id, ctx, cmd);
+        }
+        ViewerNativeAction::WebViewPoll { tab_id, out } => {
+            *out = webview_poll_impl(tab_id);
+        }
+        ViewerNativeAction::WebViewHideAll => {
+            webview_hide_all_impl();
+        }
+        ViewerNativeAction::WebViewDestroy { tab_id } => {
+            webview_destroy_impl(tab_id);
+        }
+        ViewerNativeAction::MediaProbe { path, out } => {
+            *out = Some(media_probe_impl(path));
+        }
+        ViewerNativeAction::MediaSync {
+            tab_id,
+            path,
+            play,
+            seek_seconds,
+            volume,
+            video_rect,
+            visible,
+            out,
+        } => {
+            *out = media_sync_impl(
+                tab_id,
+                path,
+                play,
+                seek_seconds,
+                volume,
+                video_rect,
+                visible,
+            );
+        }
+        ViewerNativeAction::MediaStop { tab_id } => {
+            media_stop_impl(tab_id);
+        }
+        ViewerNativeAction::MediaStopAll => {
+            media_stop_all_impl();
+        }
+    }
+    Ok(true)
 }

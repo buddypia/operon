@@ -6,12 +6,14 @@ pub(crate) use agent_send::AgentSend;
 pub(crate) mod agent_snapshot;
 pub(crate) mod auto_cleanup;
 pub(crate) mod broadcast;
+pub(crate) mod browser;
 pub(crate) mod column_add;
 pub(crate) use column_add::*;
 pub(crate) mod compare;
 pub(crate) mod dialogs;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
+pub(crate) mod file_viewer;
 pub(crate) mod folder_picker;
 pub(crate) mod history_cli;
 pub(crate) mod idle_stop;
@@ -128,6 +130,10 @@ pub(crate) enum BackgroundKey {
     FileOpen(DocumentId),
     FileSave(DocumentId),
     FileWatch(DocumentId),
+    MarkdownRender(DocumentId),
+    MarkdownAsset(file_viewer::MarkdownAssetKey),
+    ArchivePreview(DocumentId, String),
+    HexSearch(DocumentId),
     Skills(Uuid),
     Rules(Uuid),
     SessionPoll,
@@ -324,11 +330,14 @@ pub(crate) enum BackgroundResult {
     },
     FileOpened {
         document: DocumentId,
+        generation: u64,
+        decoded_image: Option<Arc<ImagePixels>>,
         result: UiResult<FileOpenOutcome>,
     },
     FileSaved {
         document: DocumentId,
         /// The text now on disk, which is what the document's `disk` becomes.
+        stamp: Option<FileStamp>,
         result: UiResult<String>,
     },
     FileWatched {
@@ -340,9 +349,28 @@ pub(crate) enum BackgroundResult {
         /// read on top of a newer one rolls the file back. The same shape as
         /// `BackgroundResult::GitDiff`'s `generation`, for the same reason.
         known: String,
+        known_stamp: Option<FileStamp>,
         /// What is on disk now, and `None` where that is still what the
         /// document was holding — which is the answer almost every time.
         result: UiResult<Option<FileOpenOutcome>>,
+    },
+    MarkdownRendered {
+        document: DocumentId,
+        text_hash: u64,
+        colours_hash: u64,
+        rendered: file_viewer::DebugRenderedMarkdown,
+    },
+    MarkdownAssetLoaded {
+        key: file_viewer::MarkdownAssetKey,
+        outcome: std::result::Result<(FileStamp, Arc<ImagePixels>), String>,
+    },
+    ArchiveEntryLoaded {
+        document: DocumentId,
+        preview: ArchiveEntryPreview,
+    },
+    HexSearchFinished {
+        document: DocumentId,
+        result: UiResult<Option<u64>>,
     },
     Skills {
         project_id: Uuid,
@@ -1255,6 +1283,24 @@ pub(crate) struct OperonApp {
     pub(crate) suppress_system_actions_for_test: bool,
     #[cfg(test)]
     pub(crate) recorded_system_actions: Vec<(String, Option<PathBuf>)>,
+    pub(crate) viewer_texture_cache: ViewerTextureCache,
+    pub(crate) file_open_generations: HashMap<DocumentId, u64>,
+    pub(crate) document_lru: VecDeque<DocumentId>,
+    pub(crate) rich_viewer_states: HashMap<DocumentId, RichViewerUiState>,
+    pub(crate) document_decoded_images: HashMap<DocumentId, Arc<ImagePixels>>,
+    pub(crate) markdown_split_states: HashMap<DocumentId, MarkdownSplitUiState>,
+    pub(crate) markdown_async_renders: HashMap<DocumentId, file_viewer::AsyncMarkdownRenderState>,
+    pub(crate) markdown_assets:
+        HashMap<file_viewer::MarkdownAssetKey, file_viewer::MarkdownAssetEntry>,
+    pub(crate) browser: BrowserState,
+    pub(crate) browser_url_needs_focus: bool,
+    pub(crate) browser_find_needs_focus: bool,
+    pub(crate) frame_webview_request: Option<browser::FrameWebViewRequest>,
+    pub(crate) frame_media_request: Option<file_viewer::FrameMediaRequest>,
+    pub(crate) webview_loaded_targets: HashMap<Uuid, String>,
+    pub(crate) last_visible_webview_tab: Option<Uuid>,
+    pub(crate) last_native_webview_active: bool,
+    pub(crate) active_media_tabs: HashMap<DocumentId, Uuid>,
 }
 
 #[derive(Default)]
@@ -1836,6 +1882,23 @@ impl OperonApp {
             suppress_system_actions_for_test: false,
             #[cfg(test)]
             recorded_system_actions: Vec::new(),
+            viewer_texture_cache: ViewerTextureCache::default(),
+            file_open_generations: HashMap::new(),
+            document_lru: VecDeque::new(),
+            rich_viewer_states: HashMap::new(),
+            document_decoded_images: HashMap::new(),
+            markdown_split_states: HashMap::new(),
+            markdown_async_renders: HashMap::new(),
+            markdown_assets: HashMap::new(),
+            browser: BrowserState::new(),
+            browser_url_needs_focus: false,
+            browser_find_needs_focus: false,
+            frame_webview_request: None,
+            frame_media_request: None,
+            webview_loaded_targets: HashMap::new(),
+            last_visible_webview_tab: None,
+            last_native_webview_active: false,
+            active_media_tabs: HashMap::new(),
         };
         app.relaunch_candidates = app
             .store
@@ -2431,24 +2494,124 @@ impl OperonApp {
                     self.worktree_changes_cache
                         .insert(root, (Instant::now(), result));
                 }
-                BackgroundResult::FileOpened { document, result } => {
-                    self.background_tasks
-                        .remove(&BackgroundKey::FileOpen(document.clone()));
-                    self.apply_opened_file(&document, result);
+                BackgroundResult::FileOpened {
+                    document,
+                    generation,
+                    decoded_image,
+                    result,
+                } => {
+                    let is_latest = self
+                        .file_open_generations
+                        .get(&document)
+                        .is_none_or(|&expected| expected == generation);
+                    if is_latest {
+                        self.background_tasks
+                            .remove(&BackgroundKey::FileOpen(document.clone()));
+                    }
+                    self.apply_opened_file_with_generation(
+                        &document,
+                        generation,
+                        decoded_image,
+                        result,
+                    );
                 }
-                BackgroundResult::FileSaved { document, result } => {
+                BackgroundResult::FileSaved {
+                    document,
+                    stamp,
+                    result,
+                } => {
                     self.background_tasks
                         .remove(&BackgroundKey::FileSave(document.clone()));
-                    self.apply_saved_file(&document, result);
+                    self.apply_saved_file(&document, stamp, result);
                 }
                 BackgroundResult::FileWatched {
                     document,
                     known,
+                    known_stamp,
                     result,
                 } => {
                     self.background_tasks
                         .remove(&BackgroundKey::FileWatch(document.clone()));
-                    self.apply_watched_file(&document, &known, result);
+                    self.apply_watched_file_with_stamp(&document, &known, known_stamp, result);
+                }
+                BackgroundResult::MarkdownRendered {
+                    document,
+                    text_hash,
+                    colours_hash,
+                    rendered,
+                } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::MarkdownRender(document.clone()));
+                    if let Some(entry) = self.markdown_async_renders.get_mut(&document) {
+                        entry.in_flight = false;
+                        if entry.pending_hash == text_hash {
+                            entry.rendered_hash = text_hash;
+                            entry.rendered_colours_hash = Some(colours_hash);
+                            entry.document = Some(rendered.0);
+                        }
+                    }
+                }
+                BackgroundResult::MarkdownAssetLoaded { key, outcome } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::MarkdownAsset(key.clone()));
+                    match outcome {
+                        Ok((stamp, pixels)) => {
+                            let tex_key = ViewerTextureKey::MarkdownAsset {
+                                path: key.root.join(&key.doc_dir).join(&key.url),
+                                stamp: Some(stamp),
+                            };
+                            self.markdown_assets.insert(
+                                key,
+                                file_viewer::MarkdownAssetEntry::Ready {
+                                    texture_key: tex_key,
+                                    pixels,
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            self.markdown_assets
+                                .insert(key, file_viewer::MarkdownAssetEntry::Error(err));
+                        }
+                    }
+                }
+                BackgroundResult::ArchiveEntryLoaded { document, preview } => {
+                    self.background_tasks.remove(&BackgroundKey::ArchivePreview(
+                        document.clone(),
+                        preview.path.clone(),
+                    ));
+                    if let Some(RichViewerUiState::Archive(state)) =
+                        self.rich_viewer_states.get_mut(&document)
+                    {
+                        if state.selected_entry.as_deref() == Some(&preview.path) {
+                            state.preview = Some(preview);
+                            state.preview_loading = false;
+                        }
+                    }
+                }
+                BackgroundResult::HexSearchFinished { document, result } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::HexSearch(document.clone()));
+                    if let Some(RichViewerUiState::BinaryHex(state)) =
+                        self.rich_viewer_states.get_mut(&document)
+                    {
+                        state.search_in_flight = false;
+                        match result {
+                            Ok(Some(offset)) => {
+                                state.last_match_offset = Some(offset);
+                                state.pending_jump_row = Some(offset / 16);
+                                state.selected_row = Some(offset / 16);
+                                state.search_error = None;
+                            }
+                            Ok(None) => {
+                                state.last_match_offset = None;
+                                state.search_error =
+                                    Some(tr("一致するパターンが見つかりませんでした。").into());
+                            }
+                            Err(err) => {
+                                state.search_error = Some(err);
+                            }
+                        }
+                    }
                 }
                 BackgroundResult::Skills { project_id, scan } => {
                     self.background_tasks
@@ -3712,7 +3875,10 @@ impl OperonApp {
         // difference every time, and say so every two seconds. The cost is that
         // a file which becomes editable again needs the reload button; the
         // alternative is a notice that never stops.
-        if self.open_documents[index].read_only.is_some() {
+        if self.open_documents[index].read_only.is_some()
+            || (self.open_documents[index].disk.is_empty()
+                && self.open_documents[index].stamp.is_none())
+        {
             return;
         }
         // Asked without allocating: on all but one frame in a hundred the
@@ -3736,16 +3902,22 @@ impl OperonApp {
         self.last_editor_file_watch = Some((document.clone(), Instant::now()));
         let known = self.open_documents[index].disk.clone();
         let asked = known.clone();
+        let known_stamp = self.open_documents[index].stamp;
         // The document's own root, not the project's: a worktree document is
         // watched where it lives.
         let root = document.root.clone();
         let path = document.path.clone();
         self.spawn_background(BackgroundKey::FileWatch(document.clone()), move || {
+            let result = if known_stamp.is_some() {
+                read_file_for_editing_if_changed_with_stamp(&root, &path, &known, known_stamp)
+            } else {
+                read_file_for_editing_if_changed(&root, &path, &known)
+            };
             BackgroundResult::FileWatched {
                 document,
                 known: asked,
-                result: read_file_for_editing_if_changed(&root, &path, &known)
-                    .map_err(|error| format!("{error:#}")),
+                known_stamp,
+                result: result.map_err(|error| format!("{error:#}")),
             }
         });
     }
@@ -3764,10 +3936,21 @@ impl OperonApp {
 
     /// Take what the watch found. The buffer decides which of the two things
     /// happens, and it is the only thing that decides.
+    #[cfg(test)]
     pub(crate) fn apply_watched_file(
         &mut self,
         document: &DocumentId,
         known: &str,
+        result: UiResult<Option<FileOpenOutcome>>,
+    ) {
+        self.apply_watched_file_with_stamp(document, known, None, result);
+    }
+
+    pub(crate) fn apply_watched_file_with_stamp(
+        &mut self,
+        document: &DocumentId,
+        known: &str,
+        known_stamp: Option<FileStamp>,
         result: UiResult<Option<FileOpenOutcome>>,
     ) {
         let Some(index) = self.document_index(document) else {
@@ -3779,7 +3962,10 @@ impl OperonApp {
         // the bytes from before that — applying it would roll the document back
         // to a version nobody asked for and announce it as an agent's write.
         // Another read still in flight is the same fact one moment earlier.
-        if known != self.open_documents[index].disk || self.editor_file_work_in_flight(document) {
+        if known != self.open_documents[index].disk
+            || (known_stamp.is_some() && known_stamp != self.open_documents[index].stamp)
+            || self.editor_file_work_in_flight(document)
+        {
             return;
         }
         // A read that failed says nothing on screen. The file was deleted, or
@@ -3950,387 +4136,6 @@ impl OperonApp {
         });
     }
 
-    /// Whether the open document at this index is one the Diff view can draw
-    /// correctly.
-    ///
-    /// The Diff pane reads the *project's* working tree and keys its cache by
-    /// `(project, relative path)`, so a document rooted at a worktree would be
-    /// shown the project's diff for the same relative path — a different file,
-    /// under a key that cannot tell the two apart. Refused rather than widened:
-    /// widening the key would also re-key change 020's notes sidecar.
-    ///
-    /// Named, and called by all three places that act on it — the view switcher,
-    /// the 差分を見る button, and the refresh that discards the cache. The third
-    /// one used to ask nothing, so a worktree document made the project's cache
-    /// be thrown away and `git diff` run one frame before the view refused to
-    /// draw. Three copies of a question is how the third one goes quietly wrong.
-    ///
-    /// Takes the index rather than the id: the drawing site already has one, and
-    /// a `DocumentId` there would rebuild two `PathBuf`s and walk the open list
-    /// again, every frame — which is the cost `document_index` below exists to
-    /// have removed.
-    pub(crate) fn document_may_have_a_diff(&self, index: usize) -> bool {
-        self.open_documents
-            .get(index)
-            .is_some_and(|document| document.project_rooted)
-    }
-
-    /// The document the project's file tree should mark, if any.
-    ///
-    /// Only the project's own file: the tree shows the project, and a document
-    /// opened against a worktree has the same relative path as the project's
-    /// copy, so marking that row would point at a file which is not the one on
-    /// screen. Named rather than written into the tree's argument list, so the
-    /// test and the drawing ask the same function.
-    pub(crate) fn tree_highlighted_document(&self) -> Option<&DocumentId> {
-        self.active_document.as_ref().filter(|document| {
-            self.document_index(document)
-                .is_some_and(|index| self.open_documents[index].project_rooted)
-        })
-    }
-
-    pub(crate) fn document_index(&self, id: &DocumentId) -> Option<usize> {
-        // Field by field rather than `document.id() == *id`, which allocated
-        // two `PathBuf`s per candidate. This runs several times a frame.
-        self.open_documents.iter().position(|document| {
-            document.project == id.project && document.root == id.root && document.path == id.path
-        })
-    }
-    /// Open a file in the editor, or bring it to the front where it is already
-    /// open. Re-opening deliberately keeps the buffer as typed: clicking a file
-    /// in the tree is navigation, and navigation that discarded edits would be
-    /// a trap.
-    pub(crate) fn open_document(&mut self, project: &Project, file: PathBuf) {
-        if !project.has_folder() {
-            return;
-        }
-        self.open_document_at(project, project.path.clone(), file);
-    }
-
-    pub(crate) fn ensure_open_document(
-        &mut self,
-        project: &Project,
-        root: PathBuf,
-        file: PathBuf,
-    ) -> Option<(DocumentId, bool)> {
-        if !project.has_folder() && root.as_os_str().is_empty() {
-            return None;
-        }
-        // One spelling of a root, or the same file is two documents: two tabs,
-        // two background keys, and a buffer that can reach the wrong copy. On
-        // macOS `/var/x` and `/private/var/x` are the same directory and not
-        // the same `PathBuf`.
-        //
-        // Both callers already hand a canonical root — the tree passes
-        // `Project::path`, which `add_project_path` canonicalises and
-        // `a_projects_stored_path_is_canonical` holds, and a click passes what
-        // `document_root_for` resolved. So this is idempotent rather than
-        // load-bearing, and the `unwrap_or` fires only for a root that has been
-        // deleted, where the read and the save that follow fail anyway.
-        let root = root.canonicalize().unwrap_or(root);
-        // Both sides, or the comparison is between a canonical root and
-        // whatever spelling the project happens to be stored under — and every
-        // one of the project's own documents would be labelled as if it came
-        // from somewhere else. `add_project_path` canonicalises today, so this
-        // only bites a store written before it did or a path added by hand;
-        // that is exactly the case nobody would think to try.
-        let project_root = project
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| project.path.clone());
-        let id = DocumentId {
-            project: project.id,
-            root: root.clone(),
-            path: file.clone(),
-        };
-        if self.document_index(&id).is_some() {
-            return Some((id, false));
-        }
-        let project_rooted = root == project_root;
-        let branch = (!project_rooted)
-            .then(|| self.worktree_label(&root))
-            .flatten();
-        self.open_documents.push(OpenDocument {
-            project: project.id,
-            root,
-            path: file,
-            branch,
-            project_rooted,
-            disk: String::new(),
-            buffer: String::new(),
-            // Until the read lands, the file cannot be edited — an empty buffer
-            // saved over a file that simply had not loaded yet would empty it.
-            read_only: Some(tr("読み込んでいます…").into()),
-            save_error: None,
-            external_change: false,
-            image_data: None,
-            viewer: None,
-        });
-        self.request_file_open(&id);
-        Some((id, true))
-    }
-
-    /// The same, for a file that is not under the project folder — one followed
-    /// from a link in a session running in a worktree. The root travels with
-    /// the document because a worktree sits beside the project, not inside it.
-    pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
-        let Some((id, newly_opened)) = self.ensure_open_document(project, root, file) else {
-            return;
-        };
-        self.project_tab = ProjectTab::Files;
-        if self.page == Page::Sessions {
-            self.switch_workspace_project(project.id);
-            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
-        }
-        self.active_document = Some(id.clone());
-        if newly_opened {
-            // Markdown and images open rendered in Preview mode.
-            // Everything else opens as text, which is the only way it can be read.
-            self.editor_view = if is_markdown(&id.path) || is_image(&id.path) {
-                EditorView::Preview
-            } else {
-                EditorView::Edit
-            };
-        }
-    }
-
-    pub(crate) fn open_document_in_new_window(
-        &mut self,
-        project: &Project,
-        root: PathBuf,
-        path: PathBuf,
-        line: Option<usize>,
-    ) {
-        let Some((id, _)) = self.ensure_open_document(project, root, path) else {
-            return;
-        };
-        if let Some(existing) = self
-            .detached_documents
-            .iter_mut()
-            .find(|window| window.id == id)
-        {
-            existing.focus_requested = true;
-            if line.is_some() {
-                existing.jump_line = line;
-                existing.focus_line = line;
-                existing.view = EditorView::Edit;
-            }
-            return;
-        }
-        let viewport_id = egui::ViewportId::from_hash_of(("detached-document", &id));
-        let default_view = if (is_markdown(&id.path) || is_image(&id.path)) && line.is_none() {
-            EditorView::Preview
-        } else {
-            EditorView::Edit
-        };
-        self.detached_documents.push(DetachedDocumentWindow {
-            id,
-            viewport_id,
-            view: default_view,
-            jump_line: line,
-            focus_line: line,
-            cursor_line_cache: None,
-            focus_requested: true,
-        });
-    }
-
-    pub(crate) fn open_document_in_split(
-        &mut self,
-        project: &Project,
-        root: PathBuf,
-        path: PathBuf,
-    ) {
-        let Some((id, newly_opened)) = self.ensure_open_document(project, root, path) else {
-            return;
-        };
-        self.page = Page::Sessions;
-        self.selected_project = Some(project.id);
-        self.project_tab = ProjectTab::Files;
-        self.switch_workspace_project(project.id);
-        self.workspace
-            .open_in_right_split(WorkspaceTab::Document(id.clone()), self.dock_area);
-        self.active_document = Some(id.clone());
-        self.terminal_focus_request = None;
-        if newly_opened {
-            let view = if is_markdown(&id.path) || is_image(&id.path) {
-                EditorView::Preview
-            } else {
-                EditorView::Edit
-            };
-            self.editor_view = view;
-            self.workspace_editor_views.insert(id, view);
-        } else if let Some(&view) = self.workspace_editor_views.get(&id) {
-            self.editor_view = view;
-        }
-    }
-
-    pub(crate) fn apply_right_pane_file_action(
-        &mut self,
-        project: &Project,
-        root: PathBuf,
-        rel_path: PathBuf,
-        is_dir: bool,
-        action: RightPaneFileAction,
-        ctx: &egui::Context,
-    ) {
-        let abs_path = root.join(&rel_path);
-        match action {
-            RightPaneFileAction::Open => {
-                self.navigate_to_file(project, root, rel_path, None);
-            }
-            RightPaneFileAction::OpenInNewWindow => {
-                self.open_document_in_new_window(project, root, rel_path, None);
-            }
-            RightPaneFileAction::OpenInSplit => {
-                self.open_document_in_split(project, root, rel_path);
-            }
-            RightPaneFileAction::Preview => {
-                self.navigate_to_file(project, root, rel_path, None);
-                self.editor_view = EditorView::Preview;
-                if let Some(id) = &self.active_document {
-                    self.workspace_editor_views
-                        .insert(id.clone(), EditorView::Preview);
-                }
-            }
-            RightPaneFileAction::OpenDiff => {
-                self.navigate_to_file(project, root, rel_path.clone(), None);
-                self.editor_view = EditorView::Diff;
-                if let Some(id) = &self.active_document {
-                    self.workspace_editor_views
-                        .insert(id.clone(), EditorView::Diff);
-                }
-                self.invalidate_open_editor_diff(project.id);
-                self.forget_compare_data(project.id, &rel_path.to_string_lossy());
-            }
-            RightPaneFileAction::ToggleExpand => {
-                let key = (project.id, rel_path);
-                if !self.expanded_directories.remove(&key) {
-                    self.expanded_directories.insert(key);
-                }
-            }
-            RightPaneFileAction::RevealInFinder => {
-                self.request_system_action_for_path(
-                    tr("Finder で表示"),
-                    Some(abs_path.clone()),
-                    move || reveal_path(&abs_path),
-                );
-            }
-            RightPaneFileAction::OpenWithDefaultApp => {
-                self.request_system_action_for_path(
-                    tr("既定のアプリで開く"),
-                    Some(abs_path.clone()),
-                    move || terminal_paths::open_path_or_reveal(&abs_path),
-                );
-            }
-            RightPaneFileAction::OpenInExternalIde(ide) => {
-                self.open_in_external_ide_action(&abs_path, ide, None);
-            }
-            RightPaneFileAction::CopyAbsolutePath => {
-                ctx.copy_text(abs_path.display().to_string());
-                self.notice_briefly(tr("パスをコピーしました。"));
-            }
-            RightPaneFileAction::CopyRelativePath => {
-                ctx.copy_text(rel_path.display().to_string());
-                self.notice_briefly(tr("相対パスをコピーしました。"));
-            }
-            RightPaneFileAction::CopyFileName => {
-                let name = abs_path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| rel_path.display().to_string());
-                ctx.copy_text(name);
-                self.notice_briefly(if is_dir {
-                    tr("フォルダ名をコピーしました。")
-                } else {
-                    tr("ファイル名をコピーしました。")
-                });
-            }
-        }
-    }
-
-    pub(crate) fn request_file_open(&mut self, document: &DocumentId) {
-        let document = document.clone();
-        // The document's own root, so a worktree file is read where it lives.
-        let root = document.root.clone();
-        let path = document.path.clone();
-        self.spawn_background(BackgroundKey::FileOpen(document.clone()), move || {
-            BackgroundResult::FileOpened {
-                document,
-                result: read_file_for_editing(&root, &path).map_err(|error| format!("{error:#}")),
-            }
-        });
-    }
-
-    pub(crate) fn apply_opened_file(
-        &mut self,
-        document: &DocumentId,
-        result: UiResult<FileOpenOutcome>,
-    ) {
-        let Some(index) = self.document_index(document) else {
-            // The tab was closed while the read was in flight.
-            return;
-        };
-        let document = &mut self.open_documents[index];
-        document.save_error = None;
-        // Whatever the read says is now what the editor knows, so the warning
-        // that the editor's copy was out of date has been answered.
-        document.external_change = false;
-        document.viewer = None;
-        match result {
-            // Past the editable ceiling the text is shown, not edited. The rows
-            // are one pass over at most `VIEWER_FILE_MAX_BYTES`, once per read.
-            Ok(FileOpenOutcome::Text(text)) if text.len() > EDITOR_FILE_MAX_BYTES => {
-                document.viewer = Some(Arc::new(viewer_rows(&text)));
-                document.disk = text;
-                document.buffer = String::new();
-                document.read_only = None;
-                document.image_data = None;
-            }
-            Ok(FileOpenOutcome::Text(text)) => {
-                document.disk = text.clone();
-                document.buffer = text;
-                document.read_only = None;
-                document.image_data = None;
-            }
-            Ok(FileOpenOutcome::Image {
-                bytes,
-                width,
-                height,
-            }) => {
-                document.disk = String::new();
-                document.buffer = String::new();
-                document.image_data = Some(ImageDocumentData {
-                    bytes,
-                    width,
-                    height,
-                });
-                document.read_only = None;
-            }
-            Ok(FileOpenOutcome::Unopenable(reason)) => {
-                document.disk = String::new();
-                document.buffer = String::new();
-                document.read_only = Some(reason);
-                document.image_data = None;
-            }
-            Err(error) => {
-                document.disk = String::new();
-                document.buffer = String::new();
-                document.read_only =
-                    Some(tf!("ファイルを開けませんでした: {error}", error = error));
-                document.image_data = None;
-            }
-        }
-    }
-
-    /// Write the front tab back to disk. A document with nothing to write, or
-    /// one already being written, is left alone rather than queued.
-    pub(crate) fn save_active_document(&mut self) {
-        let Some(document) = self.active_document.clone() else {
-            return;
-        };
-        self.save_document_by_id(&document);
-    }
-
     pub(crate) fn save_document_by_id(&mut self, document: &DocumentId) {
         let Some(index) = self.document_index(document) else {
             return;
@@ -4353,39 +4158,22 @@ impl OperonApp {
         let path = document.path.clone();
         let doc = document.clone();
         self.spawn_background(BackgroundKey::FileSave(doc.clone()), move || {
+            let outcome = save_project_file(&root, &path, &expected, &contents)
+                .map(|()| contents)
+                .map_err(|error| format!("{error:#}"));
+            let stamp = if outcome.is_ok() {
+                fs::metadata(root.join(&path))
+                    .ok()
+                    .map(|m| FileStamp::from_metadata(&m))
+            } else {
+                None
+            };
             BackgroundResult::FileSaved {
                 document: doc,
-                result: save_project_file(&root, &path, &expected, &contents)
-                    .map(|()| contents)
-                    .map_err(|error| format!("{error:#}")),
+                stamp,
+                result: outcome,
             }
         });
-    }
-
-    pub(crate) fn apply_saved_file(&mut self, document: &DocumentId, result: UiResult<String>) {
-        let Some(index) = self.document_index(document) else {
-            return;
-        };
-        match result {
-            Ok(written) => {
-                // Which copy, when there is more than one. The format string is
-                // the message id, so saying more here costs no translation row.
-                let named = self.open_documents[index].named();
-                let open = &mut self.open_documents[index];
-                open.disk = written;
-                open.save_error = None;
-                // The save only got here by proving the file still held what
-                // this editor read, so nothing outside it is unaccounted for.
-                open.external_change = false;
-                self.notice_briefly(tf!("{p0} を保存しました。", p0 = named));
-                // What was just written is a change git can show, so the two
-                // views of it stop agreeing the moment the save lands.
-                self.invalidate_project_file_views(document.project);
-            }
-            Err(error) => {
-                self.open_documents[index].save_error = Some(error);
-            }
-        }
     }
 
     /// Drop what this project's git views were showing. Called when something
@@ -4436,73 +4224,6 @@ impl OperonApp {
         let generation = self.git_diff_generations.entry(key).or_insert(0);
         *generation = generation.saturating_add(1);
     }
-    /// Close a tab, and hand the front to its neighbour the way every editor
-    /// does — the tab to the right, or the one to the left where it was last.
-    pub(crate) fn close_document(&mut self, document: &DocumentId) {
-        let Some(index) = self.document_index(document) else {
-            return;
-        };
-        let detached = self
-            .detached_documents
-            .iter()
-            .any(|window| &window.id == document);
-        if !detached {
-            self.open_documents.remove(index);
-        }
-        if self.active_document.as_ref() != Some(document) {
-            return;
-        }
-        let neighbour = if !detached {
-            self.open_documents.get(index).or_else(|| {
-                index
-                    .checked_sub(1)
-                    .and_then(|left| self.open_documents.get(left))
-            })
-        } else {
-            self.open_documents
-                .iter()
-                .skip(index + 1)
-                .chain(self.open_documents[..index].iter().rev())
-                .find(|candidate| candidate.id() != *document)
-        };
-        self.active_document = neighbour.map(OpenDocument::id);
-    }
-
-    /// The branch a worktree is on, for the badge that says which copy of a
-    /// file a tab holds. Falls back to the folder's own name, which this
-    /// application derives from the branch when it makes one.
-    ///
-    /// Called once, when the document is opened, and the answer is kept on it.
-    /// The first cut called this from the tab row, which draws every frame, and
-    /// compared canonically — so every session that was not the match reached
-    /// `canonicalize`, and fifteen sessions with two worktree tabs open was
-    /// about ten thousand `stat` calls a second from `fn update`. A path stored
-    /// by this application is already canonical (`add_project_path` and the
-    /// orphan scan both canonicalise on the way in, and a worktree path is
-    /// derived from a project's), so `==` is the whole comparison.
-    pub(crate) fn worktree_label(&self, root: &Path) -> Option<String> {
-        self.store
-            .sessions
-            .iter()
-            .find(|session| session.worktree_path.as_deref() == Some(root))
-            .and_then(|session| session.branch.clone())
-            .or_else(|| {
-                root.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-    }
-
-    /// Read the file back off disk, discarding what is in the buffer. This is
-    /// the way out of a save the working tree refused: an agent wrote the file
-    /// while it was open, and the person has decided the agent's copy wins.
-    pub(crate) fn reload_document(&mut self, document: &DocumentId) {
-        if let Some(index) = self.document_index(document) {
-            self.open_documents[index].save_error = None;
-        }
-        self.invalidate_project_file_views(document.project);
-        self.request_file_open(document);
-    }
-
     /// Make sure `diff_file_cache` holds the parse of this diff, fetching the
     /// text behind it where it has not been asked for yet.
     ///
@@ -7653,6 +7374,8 @@ impl eframe::App for OperonApp {
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
+        sys::webview_hide_all();
+        sys::media_player_stop_all();
         self.pty_terminals.shutdown_all();
         self.shutdown_remote_bridge();
     }
@@ -7778,6 +7501,7 @@ impl eframe::App for OperonApp {
         self.ui_account_usage_popover(ctx, palette);
         self.ui_dialogs(ctx, palette);
         self.ui_detached_document_windows(ctx, palette);
+        self.sync_native_overlays(ctx);
         self.sync_visible_sessions_and_streams(focused);
     }
 
@@ -7868,6 +7592,8 @@ impl OperonApp {
                         // height and take their scrolling away.
                         if self.page == Page::Project {
                             self.ui_project_workspace(ui);
+                        } else if self.page == Page::Browser {
+                            self.ui_browser_page(ui, palette);
                         } else if full_width {
                             self.ui_terminal_workspace(ui);
                         } else {
@@ -7883,7 +7609,7 @@ impl OperonApp {
                                     match self.page {
                                         Page::Home => self.ui_home(ui),
                                         // Drawn above, at full width.
-                                        Page::Project | Page::Sessions => {}
+                                        Page::Project | Page::Sessions | Page::Browser => {}
                                         Page::Settings => self.ui_settings(ui),
                                     }
                                 });
@@ -8178,6 +7904,8 @@ pub(crate) struct OpenDocument {
     /// cleared by every read, so a file that shrinks back under the ceiling is
     /// editable again.
     pub(crate) viewer: Option<Arc<ViewerRows>>,
+    pub(crate) rich: Option<RichDocumentState>,
+    pub(crate) stamp: Option<FileStamp>,
 }
 
 /// What an agent CLI or terminal was launched with, kept until it runs. The
@@ -8202,6 +7930,7 @@ pub(crate) enum Page {
     /// that already listed the same projects).
     Project,
     Sessions,
+    Browser,
     Settings,
 }
 
@@ -9487,4 +9216,53 @@ pub(crate) fn session_name_number(name: &str) -> Option<usize> {
             .parse()
             .ok()
     })
+}
+
+/// Resolve and decode a Markdown relative image asset off the UI thread with
+/// strict root containment and bounded file size.
+pub(crate) fn load_markdown_asset_on_worker(
+    root: &Path,
+    doc_dir: &Path,
+    raw_url: &str,
+) -> std::result::Result<(FileStamp, Arc<ImagePixels>), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(tr("画像パスが空です。").into());
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("data:")
+    {
+        return Err(tr("外部 URL 画像の読み込みは無効です。").into());
+    }
+    let clean = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_start_matches("./");
+    let rel = if let Some(stripped) = clean.strip_prefix('/') {
+        PathBuf::from(stripped)
+    } else if doc_dir.as_os_str().is_empty() {
+        PathBuf::from(clean)
+    } else {
+        doc_dir.join(clean)
+    };
+    let resolved = resolve_project_file(root, &rel).map_err(|e| format!("{e:#}"))?;
+    let meta = fs::metadata(&resolved).map_err(|e| e.to_string())?;
+    if meta.len() > EDITOR_IMAGE_MAX_BYTES as u64 {
+        return Err(tr("画像サイズが上限を超えています。").into());
+    }
+    let stamp = FileStamp::from_metadata(&meta);
+    let bytes = fs::read(&resolved).map_err(|e| e.to_string())?;
+    let decoded = image::load_from_memory(&bytes)
+        .map_err(|_| tr("画像ファイルをデコードできませんでした。").to_owned())?
+        .into_rgba8();
+    Ok((
+        stamp,
+        Arc::new(ImagePixels {
+            width: decoded.width(),
+            height: decoded.height(),
+            rgba: decoded.into_raw(),
+        }),
+    ))
 }

@@ -100,6 +100,8 @@ pub(crate) enum EditorLanguage {
     Dockerfile,
     Makefile,
     Lua,
+    Diff,
+    Extension(&'static str),
 }
 
 /// The one extension classification shared by the project-tree icon and the
@@ -161,7 +163,7 @@ pub(crate) fn editor_language(path: &Path) -> EditorLanguage {
         "py" => EditorLanguage::Python,
         "go" => EditorLanguage::Go,
         "rb" => EditorLanguage::Ruby,
-        "sh" | "bash" | "zsh" => EditorLanguage::Shell,
+        "sh" | "bash" | "zsh" | "fish" => EditorLanguage::Shell,
         "c" => EditorLanguage::C,
         "h" | "cc" | "cp" | "cpp" | "cxx" | "hpp" | "hxx" => EditorLanguage::Cpp,
         "swift" => EditorLanguage::Swift,
@@ -172,14 +174,43 @@ pub(crate) fn editor_language(path: &Path) -> EditorLanguage {
         "php" => EditorLanguage::Php,
         "vue" => EditorLanguage::Vue,
         "sql" => EditorLanguage::Sql,
-        "html" | "htm" => EditorLanguage::Html,
-        "xml" | "xsd" | "xsl" | "xslt" | "svg" => EditorLanguage::Xml,
+        "html" | "htm" | "xhtml" => EditorLanguage::Html,
+        "xml" | "xsd" | "xsl" | "xslt" | "svg" | "plist" | "entitlements" => EditorLanguage::Xml,
         "css" => EditorLanguage::Css,
-        "json" => EditorLanguage::Json,
+        "scss" => EditorLanguage::Extension("scss"),
+        "sass" => EditorLanguage::Extension("sass"),
+        "less" => EditorLanguage::Extension("less"),
+        "json" | "jsonc" | "json5" | "jsonl" | "ndjson" => EditorLanguage::Json,
         "toml" => EditorLanguage::Toml,
         "yaml" | "yml" => EditorLanguage::Yaml,
-        "ini" | "cfg" | "conf" | "properties" => EditorLanguage::Ini,
+        "ini" | "cfg" | "conf" | "properties" | "xcconfig" => EditorLanguage::Ini,
         "lua" => EditorLanguage::Lua,
+        "diff" | "patch" => EditorLanguage::Diff,
+        "proto" => EditorLanguage::Extension("proto"),
+        "graphql" | "gql" => EditorLanguage::Extension("graphql"),
+        "tf" | "tfvars" | "hcl" => EditorLanguage::Extension("hcl"),
+        "nix" => EditorLanguage::Extension("nix"),
+        "zig" => EditorLanguage::Extension("zig"),
+        "svelte" => EditorLanguage::Extension("svelte"),
+        "astro" => EditorLanguage::Extension("astro"),
+        "tex" | "sty" | "cls" => EditorLanguage::Extension("tex"),
+        "csv" => EditorLanguage::Extension("csv"),
+        "tsv" => EditorLanguage::Extension("tsv"),
+        "ex" | "exs" => EditorLanguage::Extension("ex"),
+        "erl" | "hrl" => EditorLanguage::Extension("erl"),
+        "hs" => EditorLanguage::Extension("hs"),
+        "ml" | "mli" => EditorLanguage::Extension("ml"),
+        "clj" | "cljs" | "edn" => EditorLanguage::Extension("clj"),
+        "scala" => EditorLanguage::Extension("scala"),
+        "dart" => EditorLanguage::Extension("dart"),
+        "r" => EditorLanguage::Extension("r"),
+        "jl" => EditorLanguage::Extension("jl"),
+        "pl" | "pm" => EditorLanguage::Extension("pl"),
+        "ps1" => EditorLanguage::Extension("ps1"),
+        "cmake" => EditorLanguage::Extension("cmake"),
+        "rst" => EditorLanguage::Extension("rst"),
+        "sol" => EditorLanguage::Extension("sol"),
+        "wgsl" => EditorLanguage::Extension("wgsl"),
         _ => EditorLanguage::Plain,
     }
 }
@@ -248,6 +279,324 @@ pub(crate) fn is_image(path: &Path) -> bool {
         extension.to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
     )
+}
+
+#[allow(dead_code)]
+fn lower_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_svg(path: &Path) -> bool {
+    lower_extension(path) == "svg"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_html(path: &Path) -> bool {
+    matches!(lower_extension(path).as_str(), "html" | "htm" | "xhtml")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    lower_extension(path) == "pdf"
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_archive(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if name.ends_with(".tar.gz") {
+        return true;
+    }
+    matches!(lower_extension(path).as_str(), "zip" | "tar" | "gz" | "tgz")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_tabular(path: &Path) -> bool {
+    matches!(lower_extension(path).as_str(), "csv" | "tsv")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_diff_file(path: &Path) -> bool {
+    matches!(lower_extension(path).as_str(), "diff" | "patch")
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_structured_text(path: &Path) -> bool {
+    matches!(
+        lower_extension(path).as_str(),
+        "json"
+            | "jsonl"
+            | "ndjson"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "xsd"
+            | "xsl"
+            | "xslt"
+            | "plist"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_video(path: &Path) -> bool {
+    matches!(
+        lower_extension(path).as_str(),
+        "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "flv" | "wmv"
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_audio(path: &Path) -> bool {
+    matches!(
+        lower_extension(path).as_str(),
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff"
+    )
+}
+
+/// Magic-byte format detected from the leading bytes of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub(crate) enum FileMagicKind {
+    Unknown,
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+    Ico,
+    Pdf,
+    Zip,
+    Gzip,
+    Tar,
+    MachO,
+    Elf,
+    Wasm,
+    Sqlite,
+    Mp4,
+    M4a,
+    Webm,
+    Mp3,
+    Wav,
+    Flac,
+    Ogg,
+    BinaryNul,
+}
+
+#[allow(dead_code)]
+impl FileMagicKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+            Self::Ico => "ICO",
+            Self::Pdf => "PDF",
+            Self::Zip => "ZIP",
+            Self::Gzip => "GZIP",
+            Self::Tar => "TAR",
+            Self::MachO => "Mach-O",
+            Self::Elf => "ELF",
+            Self::Wasm => "WASM",
+            Self::Sqlite => "SQLite",
+            Self::Mp4 => "MP4/MOV",
+            Self::M4a => "M4A/Audio",
+            Self::Webm => "WebM/Matroska",
+            Self::Mp3 => "MP3",
+            Self::Wav => "WAV",
+            Self::Flac => "FLAC",
+            Self::Ogg => "OGG",
+            Self::BinaryNul => "Binary",
+        }
+    }
+}
+
+/// Sniff binary or container signatures from a file header slice (typically up
+/// to the first 512 bytes). Never panics on short or empty slices.
+#[allow(dead_code)]
+pub(crate) fn detect_magic_kind(header: &[u8]) -> FileMagicKind {
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return FileMagicKind::Png;
+    }
+    if header.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return FileMagicKind::Jpeg;
+    }
+    if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        return FileMagicKind::Gif;
+    }
+    if header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WEBP" {
+        return FileMagicKind::Webp;
+    }
+    if header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WAVE" {
+        return FileMagicKind::Wav;
+    }
+    if header.starts_with(b"BM") && header.len() >= 6 {
+        return FileMagicKind::Bmp;
+    }
+    if header.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return FileMagicKind::Ico;
+    }
+    if header.starts_with(b"%PDF-") {
+        return FileMagicKind::Pdf;
+    }
+    if header.starts_with(b"PK\x03\x04")
+        || header.starts_with(b"PK\x05\x06")
+        || header.starts_with(b"PK\x07\x08")
+    {
+        return FileMagicKind::Zip;
+    }
+    if header.starts_with(&[0x1F, 0x8B]) {
+        return FileMagicKind::Gzip;
+    }
+    if header.len() >= 263 && &header[257..262] == b"ustar" {
+        return FileMagicKind::Tar;
+    }
+    if header.len() >= 4 {
+        let m = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        if matches!(
+            m,
+            0xFEED_FACE | 0xFEED_FACF | 0xCEFA_EDFE | 0xCFFA_EDFE | 0xCAFE_BABE | 0xBEBA_FECA
+        ) {
+            return FileMagicKind::MachO;
+        }
+    }
+    if header.starts_with(b"\x7FELF") {
+        return FileMagicKind::Elf;
+    }
+    if header.starts_with(b"\x00asm") {
+        return FileMagicKind::Wasm;
+    }
+    if header.starts_with(b"SQLite format 3\0") {
+        return FileMagicKind::Sqlite;
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        if matches!(brand, b"M4A " | b"M4B " | b"F4A ") {
+            return FileMagicKind::M4a;
+        }
+        return FileMagicKind::Mp4;
+    }
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return FileMagicKind::Webm;
+    }
+    if header.starts_with(b"ID3")
+        || (header.len() >= 2 && header[0] == 0xFF && matches!(header[1], 0xFB | 0xF3 | 0xF2))
+    {
+        return FileMagicKind::Mp3;
+    }
+    if header.starts_with(b"fLaC") {
+        return FileMagicKind::Flac;
+    }
+    if header.starts_with(b"OggS") {
+        return FileMagicKind::Ogg;
+    }
+    if header.contains(&0) {
+        return FileMagicKind::BinaryNul;
+    }
+    FileMagicKind::Unknown
+}
+
+/// Unified viewer classification combining extension and magic-byte sniffing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub(crate) enum RichFileKind {
+    Markdown,
+    Html,
+    Svg,
+    Image,
+    Json,
+    Yaml,
+    Toml,
+    Xml,
+    Csv,
+    Tsv,
+    Diff,
+    Pdf,
+    Video,
+    Audio,
+    Archive,
+    CodeOrText,
+    Binary,
+}
+
+/// Classify a file by combining extension hints and header magic bytes.
+/// A text-extension file containing NUL bytes safely classifies as `Binary`
+/// instead of failing to open.
+#[allow(dead_code)]
+pub(crate) fn classify_rich_file(path: &Path, header: &[u8]) -> RichFileKind {
+    let magic = detect_magic_kind(header);
+    match magic {
+        FileMagicKind::Pdf => return RichFileKind::Pdf,
+        FileMagicKind::Zip | FileMagicKind::Gzip | FileMagicKind::Tar => {
+            return RichFileKind::Archive;
+        }
+        FileMagicKind::Png
+        | FileMagicKind::Jpeg
+        | FileMagicKind::Gif
+        | FileMagicKind::Webp
+        | FileMagicKind::Bmp
+        | FileMagicKind::Ico => return RichFileKind::Image,
+        FileMagicKind::MachO | FileMagicKind::Elf | FileMagicKind::Wasm | FileMagicKind::Sqlite => {
+            return RichFileKind::Binary
+        }
+        FileMagicKind::Mp4 | FileMagicKind::Webm => return RichFileKind::Video,
+        FileMagicKind::M4a
+        | FileMagicKind::Mp3
+        | FileMagicKind::Wav
+        | FileMagicKind::Flac
+        | FileMagicKind::Ogg => {
+            return RichFileKind::Audio;
+        }
+        FileMagicKind::BinaryNul => return RichFileKind::Binary,
+        FileMagicKind::Unknown => {}
+    }
+
+    if is_markdown(path) {
+        return RichFileKind::Markdown;
+    }
+    if is_html(path) {
+        return RichFileKind::Html;
+    }
+    if is_svg(path) {
+        return RichFileKind::Svg;
+    }
+    if is_image(path) {
+        return RichFileKind::Image;
+    }
+    if is_pdf(path) {
+        return RichFileKind::Pdf;
+    }
+    if is_archive(path) {
+        return RichFileKind::Archive;
+    }
+    if is_video(path) {
+        return RichFileKind::Video;
+    }
+    if is_audio(path) {
+        return RichFileKind::Audio;
+    }
+    if is_diff_file(path) {
+        return RichFileKind::Diff;
+    }
+    match lower_extension(path).as_str() {
+        "csv" => RichFileKind::Csv,
+        "tsv" => RichFileKind::Tsv,
+        "json" | "jsonl" | "ndjson" => RichFileKind::Json,
+        "yaml" | "yml" => RichFileKind::Yaml,
+        "toml" => RichFileKind::Toml,
+        "xml" | "xsd" | "xsl" | "xslt" | "plist" => RichFileKind::Xml,
+        _ => RichFileKind::CodeOrText,
+    }
 }
 
 /// High-level file category for terminal link action menus and viewers.
@@ -689,6 +1038,7 @@ pub(crate) fn extract_file_symbols(path: &Path, text: &str) -> Vec<CodeSymbol> {
             | EditorLanguage::Html
             | EditorLanguage::Xml
             | EditorLanguage::Css
+            | EditorLanguage::Diff
     ) {
         return Vec::new();
     }

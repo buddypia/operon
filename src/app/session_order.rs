@@ -1798,6 +1798,8 @@ impl OperonApp {
                 self.workspace.open(WorkspaceTab::Document(id.clone()));
                 self.active_document = Some(id.clone());
                 self.terminal_focus_request = None;
+                self.touch_document_lru(id);
+                self.evict_inactive_document_caches();
             }
         }
     }

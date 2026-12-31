@@ -316,8 +316,50 @@ pub(crate) struct TerminalCapture {
 /// the outcome was never observed. Calling either of those a failure puts a red
 /// mark on work that most likely finished, which is what happens to every
 /// session on the list after a reboot takes the tmux server with it.
+/// Metadata stamp used by file watchers to skip re-reading unchanged large/binary files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FileStamp {
+    pub(crate) len: u64,
+    pub(crate) modified_nanos: u128,
+}
+
+impl FileStamp {
+    #[allow(dead_code)]
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Self {
+            len: meta.len(),
+            modified_nanos,
+        }
+    }
+}
+
+/// Pre-decoded RGBA pixel buffer produced on a background thread.
+#[derive(Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct ImagePixels {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImagePixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImagePixels")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
 /// What the editor read when it opened a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) enum FileOpenOutcome {
     Text(String),
     Image {
@@ -325,9 +367,86 @@ pub(crate) enum FileOpenOutcome {
         width: u32,
         height: u32,
     },
+    /// Large UTF-8 text file backed by `FileExt::read_at` streaming chunks.
+    PagedText(Arc<crate::viewer::PagedTextSource>),
+    /// Binary or oversized file backed by `FileExt::read_at` 16-byte hex pages.
+    BinaryHex(Arc<crate::viewer::PagedHexSource>),
+    /// Parsed SVG vector document with its source text.
+    Svg {
+        source: String,
+        parsed: Arc<crate::viewer::SvgDocument>,
+        stamp: FileStamp,
+    },
+    /// Local HTML document opened for WebKit preview and source viewing.
+    Html {
+        source: String,
+        path: PathBuf,
+        stamp: FileStamp,
+    },
+    /// Structured config/data (JSON/JSONL/YAML/TOML/XML) with parsed tree.
+    Structured {
+        text: String,
+        parsed: Arc<crate::viewer::StructuredDocument>,
+        stamp: FileStamp,
+    },
+    /// Delimited table (CSV/TSV) with parsed rows up to cap.
+    Tabular {
+        text: String,
+        table: Arc<crate::viewer::TabularDocument>,
+        stamp: FileStamp,
+    },
+    /// Standalone `.diff`/`.patch` file parsed into `DiffFile` sections.
+    DiffDoc {
+        text: String,
+        files: Arc<Vec<DiffFile>>,
+        stamp: FileStamp,
+    },
+    /// PDF document inspected via CoreGraphics/PDFKit.
+    Pdf(Arc<crate::viewer::PdfDocumentState>),
+    /// Audio/Video media document inspected via AVFoundation.
+    Media(Arc<crate::viewer::MediaDocumentState>),
+    /// Archive (ZIP/TAR/GZ) inspected safely with entry tree.
+    Archive(Arc<crate::viewer::ArchiveDocumentState>),
     /// The file is there and this pane cannot edit it — it is binary, or past
     /// `EDITOR_FILE_MAX_BYTES`. The reason is shown in place of the content.
     Unopenable(String),
+}
+
+#[allow(dead_code)]
+impl FileOpenOutcome {
+    pub(crate) fn raw_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text)
+            | Self::Svg { source: text, .. }
+            | Self::Html { source: text, .. }
+            | Self::Structured { text, .. }
+            | Self::Tabular { text, .. }
+            | Self::DiffDoc { text, .. } => Some(text.as_str()),
+            Self::Image { .. }
+            | Self::PagedText(_)
+            | Self::BinaryHex(_)
+            | Self::Pdf(_)
+            | Self::Media(_)
+            | Self::Archive(_)
+            | Self::Unopenable(_) => None,
+        }
+    }
+
+    pub(crate) fn stamp(&self) -> Option<FileStamp> {
+        match self {
+            Self::PagedText(src) => Some(src.stamp),
+            Self::BinaryHex(src) => Some(src.stamp),
+            Self::Svg { stamp, .. }
+            | Self::Html { stamp, .. }
+            | Self::Structured { stamp, .. }
+            | Self::Tabular { stamp, .. }
+            | Self::DiffDoc { stamp, .. } => Some(*stamp),
+            Self::Pdf(pdf) => Some(pdf.stamp),
+            Self::Media(media) => Some(media.stamp),
+            Self::Archive(archive) => Some(archive.stamp),
+            Self::Text(_) | Self::Image { .. } | Self::Unopenable(_) => None,
+        }
+    }
 }
 
 /// A file open in the editor.
@@ -345,6 +464,9 @@ pub(crate) enum EditorView {
     /// agents write Markdown — plans, notes, reviews — and reading it as
     /// source is reading it in the wrong format.
     Preview,
+    /// Side-by-side source editing + live preview (Markdown, HTML, SVG, Structured).
+    #[allow(dead_code)]
+    Split,
     /// This file's diff against the last commit, which is the question
     /// "what did the agent just do to this file" asked one file at a time.
     Diff,
@@ -357,6 +479,7 @@ impl EditorView {
         match self {
             Self::Edit => tr("編集"),
             Self::Preview => tr("プレビュー"),
+            Self::Split => tr("分割"),
             Self::Diff => tr("差分"),
             Self::Annotate => tr("注釈"),
         }
@@ -365,6 +488,7 @@ impl EditorView {
         match self {
             Self::Edit => ICON_EDIT,
             Self::Preview => ICON_PREVIEW,
+            Self::Split => ICON_SPLIT,
             Self::Diff => ICON_DIFF,
             Self::Annotate => ICON_ANNOTATE,
         }

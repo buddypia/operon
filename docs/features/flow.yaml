@@ -235,6 +235,14 @@ screens:
     reach: 検索・操作; 設定を開く
     page: Settings
 
+  - id: browser
+    title: ブラウザ
+    kind: page
+    screen: projects
+    features: files-editor
+    page: Browser
+    noshot: この写真一覧ではまだ撮っていません。
+
   - id: settings-appearance
     title: 外観
     kind: panel
@@ -440,6 +448,11 @@ ways:
     press: セッション #1
 
   - from: home
+    to: browser
+    key: page.browser
+    label: ブラウザ
+
+  - from: home
     to: settings
     key: page.settings
     label: 設定
@@ -548,6 +561,21 @@ ways:
     to: terminal-group
     key: attention.next
     label: 要対応
+
+  - from: browser
+    to: home
+    key: page.home
+    label: ホーム
+
+  - from: browser
+    to: sessions
+    key: page.sessions
+    label: セッション
+
+  - from: browser
+    to: settings
+    key: page.settings
+    label: 設定
 
   - from: home
     to: history-library
