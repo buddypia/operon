@@ -591,7 +591,9 @@ pub(crate) fn write_file_atomically_with_sync(
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!(tf!("データファイルに親ディレクトリがありません")))?;
-    create_private_directory(parent)?;
+    if !parent.exists() {
+        create_private_directory(parent)?;
+    }
     let temporary = parent.join(format!(
         ".{}.tmp-{}",
         path.file_name()

@@ -26,8 +26,8 @@ MUTATIONS = {
     ),
     "store-parent-dir-not-private": (
         ROOT / "src/store.rs",
-        "    create_private_directory(parent)?;",
-        "    fs::create_dir_all(parent)?;",
+        "        create_private_directory(parent)?;",
+        "        fs::create_dir_all(parent)?;",
         "sec_453_store_and_managed_plan_dir_private_permissions",
     ),
     "external-url-allows-any-scheme": (

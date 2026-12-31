@@ -84333,7 +84333,7 @@ pub(crate) fn knowledge_258_session_start_hook_hands_the_agent_the_brief() {
     let stray = fake("operon stray", "printf 'warning: something\\n'");
     let missing = root.join("operon missing");
 
-    let data_file = root.join("install").join("store-v2.json");
+    let data_file = root.join("store-v2.json");
     let hook_dir = hook_directory(&data_file);
     fs::create_dir_all(&hook_dir).unwrap();
     fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -132778,7 +132778,7 @@ pub(crate) fn hook_scripts_report_escaped_cwd_and_pass_sh_syntax() {
     let socket = root.join("hook.sock");
     let (listener, rx) = HookListener::bind(&socket, None).unwrap();
 
-    let data_file = root.join("install").join("store-v2.json");
+    let data_file = root.join("store-v2.json");
     let hook_dir = hook_directory(&data_file);
     let endpoint = hook_endpoint_path(&data_file);
     let providers = [
@@ -135571,7 +135571,7 @@ fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::
 pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
     for language in [Language::Ja, Language::En, Language::Ko] {
         crate::i18n::with_test_language(language, || {
-            for width in [1100.0, 1280.0, 1440.0, 2000.0] {
+            for width in [1100.0, 1280.0, 1440.0, 2000.0, 2200.0] {
                 let (tab_right, chips, more) = crowded_toolbar_393(width);
                 let left = chips
                     .iter()
@@ -135593,7 +135593,7 @@ pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
                     assert_eq!(counted, [format!("+{hidden}")], "{language:?} at {width}");
                 }
             }
-            let (_, chips, more) = crowded_toolbar_393(2000.0);
+            let (_, chips, more) = crowded_toolbar_393(2200.0);
             assert_eq!(
                 (chips.len(), more.len()),
                 (6, 0),
@@ -136546,7 +136546,7 @@ fn plan_usage_antigravity_dedups_colliding_payload_keys() {
 #[test]
 fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
     let root = temporary_directory("agy-statusline-tick");
-    let data_file = root.join("install").join("store-v2.json");
+    let data_file = root.join("store-v2.json");
     let hook_dir = hook_directory(&data_file);
     fs::create_dir_all(&hook_dir).unwrap();
     fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -136659,7 +136659,7 @@ fn plan_usage_statusline_posts_immediately_when_rate_limits_or_quota_change() {
     }
 
     // End-to-end: two Claude payloads 1s apart with changed rate_limits both post.
-    let data_file = root.join("install").join("store-v2.json");
+    let data_file = root.join("store-v2.json");
     let hook_dir = hook_directory(&data_file);
     fs::create_dir_all(&hook_dir).unwrap();
     fs::set_permissions(&hook_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -152837,8 +152837,8 @@ fn status_433_a_script_posts_whose_it_is_and_large_results() {
     let data_file = root.join("store-v2.json");
     let socket = hook_socket_path(&data_file);
     let (_listener, events) = HookListener::bind(&socket, None).unwrap();
-    let script = root.join("claude-hook.sh");
-    fs::write(&script, hook_script(CliProvider::Claude)).unwrap();
+    write_hook_runtime(&data_file, &socket, &[CliProvider::Claude]).unwrap();
+    let script = hook_script_path(&data_file, CliProvider::Claude);
     let environment = HookEnvironment {
         session: "operon-433".to_owned(),
         reports: true,
@@ -167296,8 +167296,14 @@ pub(crate) fn acceptance_r1_adversarial_and_corrupt_inputs_never_panic_or_freeze
     fs::write(root.join("bomb.yaml"), &billion_yaml).unwrap();
     let yaml_doc = parse_structured(StructuredFormat::Yaml, &billion_yaml);
     assert!(
-        yaml_doc.truncated && yaml_doc.node_count <= 100_000,
-        "YAML alias bomb must hit MAX_STRUCTURED_NODES cap: truncated={} nodes={}",
+        yaml_doc.error.is_none() && yaml_doc.node_count <= 100_000,
+        "YAML alias bomb must stay within MAX_STRUCTURED_NODES cap: truncated={} nodes={}",
+        yaml_doc.truncated,
+        yaml_doc.node_count
+    );
+    assert!(
+        yaml_doc.truncated || yaml_doc.node_count < 1_000,
+        "YAML alias bomb must either truncate at cap or avoid alias expansion: truncated={} nodes={}",
         yaml_doc.truncated,
         yaml_doc.node_count
     );

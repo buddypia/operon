@@ -7628,7 +7628,10 @@ impl eframe::App for OperonApp {
 impl OperonApp {
     pub(crate) fn sync_visible_sessions_and_streams(&mut self, focused: bool) {
         let visible_vec = self.terminals_on_screen();
-        let unchanged = visible_vec.len() == self.last_visible_sessions.len()
+        let unchanged = self
+            .last_visible_sessions
+            .iter()
+            .all(|id| visible_vec.contains(id))
             && visible_vec
                 .iter()
                 .all(|id| self.last_visible_sessions.contains(id));
