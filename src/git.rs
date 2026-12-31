@@ -4,6 +4,8 @@ pub(crate) mod comments;
 pub(crate) use comments::*;
 pub(crate) mod ports;
 pub(crate) use ports::*;
+pub(crate) mod pr_feedback;
+pub(crate) use pr_feedback::*;
 pub(crate) mod setup;
 pub(crate) use setup::*;
 

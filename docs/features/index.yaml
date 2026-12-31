@@ -146,7 +146,7 @@ features:
     screen: projects
     domain: code
     summary: 変更ファイルの差分を見て選んだものだけをコミットし、AI レビューと PR の作成・一覧ができる。
-    paths: src/git.rs src/ui/diff.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/ui/session_tree.rs src/app/agent_send.rs src/config.rs src/ui/dialog.rs
+    paths: src/git.rs src/git/pr_feedback.rs src/app/pr_feedback.rs src/ui/diff.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/ui/session_tree.rs src/app/agent_send.rs src/config.rs src/ui/dialog.rs
     keywords: git diff commit push pr pull-request review 変更 差分
     manual: 変更
     image: 04-diff.png

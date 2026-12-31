@@ -13,6 +13,11 @@ pub(crate) enum AgentSend {
         project: Uuid,
         count: usize,
     },
+    /// PR CI failures and review feedback sent to an agent session.
+    PrFeedback {
+        pr_number: u64,
+        count: usize,
+    },
     CommitFix,
     CodeContext,
     TerminalError,
@@ -106,6 +111,14 @@ impl OperonApp {
                 AgentSend::DiffComments { .. } => {
                     tf!("メモを送れませんでした: {error}", error = error)
                 }
+                AgentSend::PrFeedback { pr_number, .. } => {
+                    self.finish_pr_feedback_send(session_id, false);
+                    tf!(
+                        "PR #{pr_number} のフィードバックを送れませんでした: {error}",
+                        pr_number = pr_number,
+                        error = error
+                    )
+                }
                 AgentSend::CommitFix => {
                     tf!("ターミナルに入力を送れませんでした: {error}", error = error)
                 }
@@ -129,6 +142,14 @@ impl OperonApp {
                 self.diff_comments_dirty = true;
                 self.persist_diff_comments();
                 tf!("メモ {p0} 件をエージェントに送りました。", p0 = count)
+            }
+            AgentSend::PrFeedback { pr_number, count } => {
+                self.finish_pr_feedback_send(session_id, true);
+                tf!(
+                    "PR #{pr_number} のフィードバック {count} 件をエージェントに送りました。",
+                    pr_number = pr_number,
+                    count = count
+                )
             }
             AgentSend::CommitFix => {
                 tr("コミット失敗の修正プロンプトをエージェントに送りました。").to_owned()

@@ -54,6 +54,7 @@
 - `src/app/launch_projects.rs::route_dropped_files`, `route_dropped_folders`: file and folder drops.
 - `src/ui/dialog.rs::dialog`, `dialog_title`, `dialog_quote`, `dialog_rule`, `dialog_buttons`, `dialog_body`, `dialog_in_front`, `dialog_escape`, `DialogMark`, `DIALOG_WIDTH`, `DIALOG_WIDTH_WIDE`, `DIALOG_TOP`: the one frame of every sheet and confirmation.
 - `src/app/dialogs.rs::ui_dialogs`, `dialog_is_open`, `dialog_holds_answer`, `ui_restore_modal`, `ui_launch_modal`, `ui_land_worktree_modal`, `ui_create_pr_modal`, `ui_run_script_modal`: the order the dialogs are drawn in, and the confirmations and progress cards.
+- `src/app/panicked_job.rs`: cleans up `BackgroundKey::PrFeedback` and `BackgroundKey::AgentSend` state when a background job panics (change 447).
 - `src/ui/widgets.rs::apply_interface_metrics`, `page_header`, `page_column_width`, `primary_button`, `danger_button`, `delete_question`, `icon_text_button`, `icon_square`, `nav_tab`, `banner`, `notice_row`, `banner_frame`, `banner_actions`, `tool_status_row`: the shared parts.
 - `src/theme.rs::Palette`, `DARK_PALETTE`, `LIGHT_PALETTE`, `HIGH_CONTRAST_PALETTE`, `SPACE_*`, `CONTROL_HEIGHT`, `TOOLBAR_HEIGHT`, `TRAFFIC_LIGHT_INSET`: roles and metrics.
 - `src/glyphs.rs::ICON_VOCABULARY`: the icon constants, including `ICON_WINDOW_5H`, `ICON_WINDOW_24H`, `ICON_WINDOW_7D`, `ICON_TOKENS`, `ICON_CACHE`, `ICON_COST`, `ICON_PLAN`, `ICON_QUOTA`, and `ICON_LOCAL_SAFE`.

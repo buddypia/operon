@@ -2969,6 +2969,10 @@ impl OperonApp {
                             meta_fact(ui, palette, &review, review_ink);
                             let checks = tf!("チェック: {checks}", checks = checks);
                             meta_fact(ui, palette, &checks, checks_ink);
+                            if quiet_button(ui, palette, tr("エージェントへ送る…")).clicked()
+                            {
+                                self.open_pr_feedback_modal(project, &pull_request);
+                            }
                         });
                     });
                 }

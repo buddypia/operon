@@ -23,6 +23,8 @@ pub(crate) mod meter_view;
 pub(crate) mod model_picker;
 mod panicked_job;
 pub(crate) mod ports_view;
+pub(crate) mod pr_feedback;
+pub(crate) use pr_feedback::*;
 pub(crate) mod project_appearance;
 pub(crate) use project_appearance::*;
 pub(crate) mod pathless_project;
@@ -119,6 +121,7 @@ pub(crate) enum BackgroundKey {
     RevisionDiff(Uuid, String, DiffBase),
     Worktrees(Uuid),
     PullRequests(Uuid),
+    PrFeedback(Uuid, u64),
     Files(Uuid),
     WorktreeFiles(PathBuf),
     WorktreeChanges(PathBuf),
@@ -475,6 +478,11 @@ pub(crate) enum BackgroundResult {
     IssuesFetched {
         project_id: Uuid,
         result: UiResult<Vec<GitHubIssue>>,
+    },
+    PrFeedbackLoaded {
+        project_id: Uuid,
+        pr_number: u64,
+        result: UiResult<PrFeedbackBundle>,
     },
     ToolStatus {
         status: ToolStatus,
@@ -1028,6 +1036,10 @@ pub(crate) struct OperonApp {
     pub(crate) ports_generation: u64,
     /// The listener whose stop is waiting for the person's confirmation.
     pub(crate) pending_port_stop: Option<AttributedPort>,
+    pub(crate) pr_feedback_cache: HashMap<(Uuid, u64), UiResult<PrFeedbackBundle>>,
+    pub(crate) pr_feedback_selections: HashMap<(Uuid, u64), PrFeedbackSelectionState>,
+    pub(crate) pending_pr_feedback_sends: HashMap<Uuid, (Uuid, u64)>,
+    pub(crate) pr_feedback_modal: Option<PrFeedbackModalState>,
     /// Looking through one session's scrollback. Per session, and not
     /// persisted: a search is a question being asked right now.
     pub(crate) terminal_search: HashMap<Uuid, TerminalSearch>,
@@ -1714,6 +1726,10 @@ impl OperonApp {
             ports_scanned_at: None,
             ports_generation: 0,
             pending_port_stop: None,
+            pr_feedback_cache: HashMap::new(),
+            pr_feedback_selections: HashMap::new(),
+            pending_pr_feedback_sends: HashMap::new(),
+            pr_feedback_modal: None,
             terminal_search: HashMap::new(),
             account_limits,
             plan_facts: HashMap::new(),
@@ -3323,6 +3339,13 @@ impl OperonApp {
                             ));
                         }
                     }
+                }
+                BackgroundResult::PrFeedbackLoaded {
+                    project_id,
+                    pr_number,
+                    result,
+                } => {
+                    self.finish_pr_feedback_loaded(project_id, pr_number, result);
                 }
                 BackgroundResult::ToolStatus {
                     status,
@@ -5206,6 +5229,21 @@ impl OperonApp {
         self.usage_limit_target_choices
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.pending_project_removal = None;
+        self.pr_feedback_cache
+            .retain(|(id, _), _| *id != project_id);
+        self.pr_feedback_selections
+            .retain(|(id, _), _| *id != project_id);
+        self.pending_pr_feedback_sends
+            .retain(|session_id, (id, _)| {
+                *id != project_id && self.store.sessions.iter().any(|s| s.id == *session_id)
+            });
+        if self
+            .pr_feedback_modal
+            .as_ref()
+            .is_some_and(|modal| modal.project_id == project_id)
+        {
+            self.pr_feedback_modal = None;
+        }
         self.notice_briefly(tr(
             "プロジェクトの記録を削除しました。ファイルは残っています。",
         ));
@@ -7567,6 +7605,12 @@ impl OperonApp {
         self.forget_cli_state(session_id);
         self.hook_launch_tokens.remove(&session_id);
         self.pane_facts.remove(&session_id);
+        self.pending_pr_feedback_sends.remove(&session_id);
+        for selection in self.pr_feedback_selections.values_mut() {
+            if selection.target_session == Some(session_id) {
+                selection.target_session = None;
+            }
+        }
         self.dismissed_usage_limits.remove(&session_id);
         self.usage_limit_target_choices.remove(&session_id);
         self.clear_session_ended_timestamp(session_id);

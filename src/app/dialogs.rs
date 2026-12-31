@@ -32,6 +32,7 @@ impl OperonApp {
             || self.appearance.picker.is_some()
             || self.pending_land_worktree.is_some()
             || self.pending_pull_request.is_some()
+            || self.pr_feedback_modal.is_some()
             || self.pending_run_script.is_some()
             || self.pending_port_stop.is_some()
             || self.knowledge.promotion_draft.is_some()
@@ -74,6 +75,7 @@ impl OperonApp {
         self.ui_launch_modal(ctx);
         self.ui_land_worktree_modal(ctx, palette);
         self.ui_create_pr_modal(ctx, palette);
+        self.ui_pr_feedback_modal(ctx, palette);
         self.ui_run_script_modal(ctx, palette);
         self.ui_port_stop_modal(ctx, palette);
         self.ui_knowledge_promote_modal(ctx, palette);
