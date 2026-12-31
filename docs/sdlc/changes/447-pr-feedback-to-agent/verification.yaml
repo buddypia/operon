@@ -1,5 +1,5 @@
 # The evidence for one change. `python3 scripts/change.py new` copies it.
-digest: "a91e00050dca2328"
+digest: "fdc359c8a4911231"
 
 obligations:
   - R1 empirical-test :: cargo test --locked pr_feedback_447

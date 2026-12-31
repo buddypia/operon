@@ -2,7 +2,7 @@
 
 ## Goal
 1. Fetch GitHub PR failing CI checks (with bounded tail log excerpts), review summaries (excluding `APPROVED` and `DISMISSED`), and inline review threads via GraphQL `reviewThreads` (with REST fallback) so users can pick which items to send to an active agent session.
-2. Default-exclude resolved, outdated, and bot comments from initial selection and hide them behind a toggle (`解決済み・ボットも表示`) with `[解決済]`/`[旧版]`/`bot` badges.
+2. Default-exclude resolved, outdated, and bot comments from initial selection and hide them behind a toggle (`解決済み・自動コメントも表示`) with `[解決済]`/`[旧版]`/`bot` badges.
 3. Wrap all formatted feedback in explicit untrusted-external-data framing with author/association attribution and dynamic-length backtick fences so embedded Markdown fences or prompt injection cannot break out of quoted blocks.
 4. Keep selection/target state clean when sessions or projects are removed and when background jobs panic.
 

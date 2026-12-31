@@ -325,7 +325,7 @@ impl OperonApp {
                                     choice_mark(ui, palette, |ui| {
                                         ui.checkbox(
                                             &mut selection.show_resolved_and_bots,
-                                            tr("解決済み・ボットも表示"),
+                                            tr("解決済み・自動コメントも表示"),
                                         )
                                     });
                                 }
@@ -407,21 +407,21 @@ impl OperonApp {
                                                 if item.is_resolved {
                                                     ui.label(
                                                         RichText::new(tr("解決済"))
-                                                            .size(11.0)
+                                                            .size(11.5)
                                                             .color(palette.text_muted),
                                                     );
                                                 }
                                                 if item.is_outdated {
                                                     ui.label(
                                                         RichText::new(tr("旧版"))
-                                                            .size(11.0)
+                                                            .size(11.5)
                                                             .color(palette.text_muted),
                                                     );
                                                 }
                                                 if item.is_bot {
                                                     ui.label(
                                                         RichText::new("bot")
-                                                            .size(11.0)
+                                                            .size(11.5)
                                                             .color(palette.text_muted),
                                                     );
                                                 }

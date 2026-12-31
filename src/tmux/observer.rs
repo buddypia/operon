@@ -191,6 +191,7 @@ pub(crate) struct SessionReadings {
     pub(crate) clis: Vec<(Uuid, AdoptedCliObservation)>,
     pub(crate) panes: Vec<(Uuid, PaneReading)>,
     pub(crate) pane_cwds: Vec<(Uuid, PathBuf)>,
+    pub(crate) live_cwds: Vec<(Uuid, PathBuf)>,
     pub(crate) last_outputs: Vec<(Uuid, u64)>,
     pub(crate) hang_samples: Vec<(Uuid, HangSample)>,
     /// How many screens were actually read for this answer.
@@ -316,9 +317,12 @@ impl SessionObserver {
             let prev_pane_cwd = last.as_ref().and_then(|r| r.pane_cwd.as_deref());
             let pane_cwd_changed = prev_pane_cwd != pane_cwd;
             reading.pane_cwd = pane_cwd.map(Path::to_path_buf);
-            if is_plain_terminal(&session.agent) && pane_cwd_changed {
+            if pane_cwd_changed {
                 if let Some(cwd) = pane_cwd {
-                    found.pane_cwds.push((session.id, cwd.to_path_buf()));
+                    found.live_cwds.push((session.id, cwd.to_path_buf()));
+                    if is_plain_terminal(&session.agent) {
+                        found.pane_cwds.push((session.id, cwd.to_path_buf()));
+                    }
                 }
             }
             let pane = agents_pane(session, panes, &processes);

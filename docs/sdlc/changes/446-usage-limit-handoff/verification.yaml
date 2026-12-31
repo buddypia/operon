@@ -1,0 +1,7 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+digest: "0e872c7d88f2b523"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked usage_limit_446
+  - R2 empirical-test :: cargo test --locked translation
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/446-usage-limit-handoff/mutations.py

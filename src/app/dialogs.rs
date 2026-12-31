@@ -35,6 +35,7 @@ impl OperonApp {
             || self.pr_feedback_modal.is_some()
             || self.pending_run_script.is_some()
             || self.pending_port_stop.is_some()
+            || self.knowledge.promotion_draft.is_some()
     }
 
     pub(crate) fn dialog_is_open(&self) -> bool {
@@ -77,6 +78,7 @@ impl OperonApp {
         self.ui_pr_feedback_modal(ctx, palette);
         self.ui_run_script_modal(ctx, palette);
         self.ui_port_stop_modal(ctx, palette);
+        self.ui_knowledge_promote_modal(ctx, palette);
         if self.dialog_is_open() {
             self.keyboard_before_dialog.get_or_insert(keyboard);
         } else if let Some(before) = self.keyboard_before_dialog {
@@ -410,6 +412,202 @@ impl OperonApp {
             );
         }
         self.pending_pull_request = Some(sheet);
+    }
+
+    /// Review and confirm writing a Knowledge entry to `AGENTS.md` (optionally
+    /// linked from `CLAUDE.md` via `@AGENTS.md`) or `.operon/prompts/<slug>.md`.
+    pub(crate) fn ui_knowledge_promote_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(mut draft) = self.knowledge.promotion_draft.take() else {
+            return;
+        };
+        let promoting = self
+            .background_tasks
+            .contains(&BackgroundKey::KnowledgePromote(draft.project_id));
+        let mut close = dialog_escape(ctx, "knowledge-promote");
+        let mut apply = false;
+        let mut reset_text = false;
+        dialog(ctx, palette, "knowledge-promote", DIALOG_WIDTH, |ui| {
+            close |= dialog_title(
+                ui,
+                palette,
+                DialogMark::Plain,
+                tr("ルール・テンプレートに反映"),
+                |_| {},
+            );
+            ui.add_space(SPACE_SM);
+            let previous_target = draft.target;
+            ui.horizontal_wrapped(|ui| {
+                choice_mark(ui, palette, |ui| {
+                    ui.radio_value(
+                        &mut draft.target,
+                        PromotionTarget::AgentsMd,
+                        PromotionTarget::AgentsMd.label(),
+                    )
+                });
+                choice_mark(ui, palette, |ui| {
+                    ui.radio_value(
+                        &mut draft.target,
+                        PromotionTarget::PromptTemplate,
+                        PromotionTarget::PromptTemplate.label(),
+                    )
+                });
+            });
+            if draft.target != previous_target {
+                draft.error = None;
+                if !draft.text_edited {
+                    draft.text = default_promotion_draft_from(
+                        &draft.entry_title,
+                        &draft.entry_body,
+                        draft.target,
+                    );
+                }
+            }
+            let trimmed_slug = draft.slug.trim().to_owned();
+            let destination = match draft.target {
+                PromotionTarget::AgentsMd if draft.link_claude_md => {
+                    format!(
+                        "{AGENTS_MD_FILENAME} › {AGENTS_MD_LEARNED_HEADING} + {CLAUDE_MD_FILENAME} ({CLAUDE_MD_AGENTS_INCLUDE})"
+                    )
+                }
+                PromotionTarget::AgentsMd => {
+                    format!("{AGENTS_MD_FILENAME} › {AGENTS_MD_LEARNED_HEADING}")
+                }
+                PromotionTarget::PromptTemplate => {
+                    format!("{PROMPT_TEMPLATES_RELATIVE_DIR}/{trimmed_slug}.md")
+                }
+            };
+            plumbing_row(ui, palette, tr("反映先"), &destination);
+            ui.add_space(SPACE_XS);
+            let mut slug_error: Option<String> = None;
+            if draft.target == PromotionTarget::PromptTemplate {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("ファイル名:"));
+                    ui.add(egui::TextEdit::singleline(&mut draft.slug).desired_width(220.0));
+                    ui.label(".md");
+                });
+                let slug = draft.slug.trim();
+                if !is_safe_prompt_slug(slug) {
+                    slug_error = Some(
+                        tr("テンプレート名には半角英小文字・数字・ハイフン・アンダースコアのみ使えます。")
+                            .to_owned(),
+                    );
+                } else {
+                    let path = prompt_template_file_path(&draft.project_path, slug);
+                    if path.exists() || fs::symlink_metadata(&path).is_ok() {
+                        slug_error = Some(tf!(
+                            ".operon/prompts/{slug}.md はすでに存在します。別の名前にしてください。",
+                            slug = slug
+                        ));
+                    }
+                }
+                if let Some(error) = &slug_error {
+                    ui.label(RichText::new(error).size(12.0).color(palette.danger));
+                }
+            } else {
+                if let Some(lines) = draft
+                    .agents_md_lines
+                    .filter(|lines| *lines > AGENTS_MD_BLOAT_WARN_LINES)
+                {
+                    ui.label(
+                        RichText::new(tf!(
+                            "AGENTS.md は現在 {lines} 行あります。肥大化を防ぐため .operon/prompts/ への分離も検討してください。",
+                            lines = lines
+                        ))
+                        .size(12.0)
+                        .color(palette.warning),
+                    );
+                }
+                match draft.claude_md_link {
+                    ClaudeMdLinkStatus::MissingLink => {
+                        choice_mark(ui, palette, |ui| {
+                            ui.checkbox(
+                                &mut draft.link_claude_md,
+                                tr("CLAUDE.md に @AGENTS.md を追記する（Claude Code でも読み込む）"),
+                            )
+                        });
+                    }
+                    ClaudeMdLinkStatus::NoClaudeMd => {
+                        choice_mark(ui, palette, |ui| {
+                            ui.checkbox(
+                                &mut draft.link_claude_md,
+                                tr("CLAUDE.md を作成して @AGENTS.md で連結する（Claude Code でも読み込む）"),
+                            )
+                        });
+                    }
+                    ClaudeMdLinkStatus::AlreadyLinked => {
+                        ui.label(
+                            RichText::new(tr("CLAUDE.md はすでに AGENTS.md と連携しています。"))
+                                .size(12.0)
+                                .color(palette.text_muted),
+                        );
+                    }
+                }
+            }
+            ui.add_space(SPACE_XS);
+            dialog_body(ui, f32::INFINITY, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+                if response.changed() {
+                    draft.text_edited = true;
+                    draft.error = None;
+                }
+            });
+            ui.add_space(SPACE_XS);
+            ui.label(
+                RichText::new(tr(
+                    "リポジトリ内のファイルに書き込まれます。秘密情報や個人パスを含めないでください。",
+                ))
+                .size(12.0)
+                .color(palette.text_muted),
+            );
+            if promoting {
+                ui.label(
+                    RichText::new(tr("リポジトリに書き込んでいます…")).color(palette.text_muted),
+                );
+            } else if let Some(error) = &draft.error {
+                ui.add_space(SPACE_XS);
+                banner(ui, palette, ICON_ATTENTION, palette.danger, error);
+            }
+            dialog_rule(ui, palette);
+            let ready = !promoting && !draft.text.trim().is_empty() && slug_error.is_none();
+            let (reset_clicked, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |ui| draft.text_edited && quiet_button(ui, palette, tr("初期案に戻す")).clicked(),
+                |ui| {
+                    let pressed = ui
+                        .add_enabled_ui(ready, |ui| {
+                            primary_button(ui, palette, ICON_SAVE, tr("リポジトリに反映")).clicked()
+                        })
+                        .inner;
+                    let leave = if promoting {
+                        tr("閉じる")
+                    } else {
+                        tr("キャンセル")
+                    };
+                    (pressed, secondary_button(ui, leave).clicked())
+                },
+            );
+            reset_text = reset_clicked;
+            apply = pressed;
+            close |= cancelled;
+        });
+        if close {
+            return;
+        }
+        if reset_text {
+            draft.text =
+                default_promotion_draft_from(&draft.entry_title, &draft.entry_body, draft.target);
+            draft.text_edited = false;
+            draft.error = None;
+        }
+        if apply {
+            draft.error = None;
+            self.promote_knowledge(&draft);
+        }
+        self.knowledge.promotion_draft = Some(draft);
     }
 
     /// Asked before `.operon/run.sh` runs, over the first lines of the exact

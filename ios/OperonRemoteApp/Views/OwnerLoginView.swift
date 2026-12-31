@@ -59,7 +59,7 @@ struct OwnerLoginView: View {
                                         ProgressView()
                                             .tint(OperonPalette.onAccent)
                                     }
-                                    Text(isSubmitting ? "サインイン中…" : "サインイン")
+                                    Text(isSubmitting ? String(localized: "サインイン中…") : String(localized: "サインイン"))
                                         .fontWeight(.semibold)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 36)
@@ -77,7 +77,7 @@ struct OwnerLoginView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: isLocked ? .confirmationAction : .cancellationAction) {
-                    Button(isLocked ? "閉じる" : "キャンセル") {
+                    Button(isLocked ? String(localized: "閉じる") : String(localized: "キャンセル")) {
                         password = ""
                         manager.authChallenge = nil
                     }
@@ -92,7 +92,7 @@ struct OwnerLoginView: View {
     private func submitLogin() {
         guard !isSubmitting, !password.isEmpty else { return }
         guard password.count <= RelayAuthClient.maxPasswordLength else {
-            errorMessage = "パスワードが長すぎます（最大 \(RelayAuthClient.maxPasswordLength) 文字）。"
+            errorMessage = String(localized: "パスワードが長すぎます（最大 \(RelayAuthClient.maxPasswordLength) 文字）。")
             password = ""
             return
         }

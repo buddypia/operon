@@ -5,9 +5,13 @@ public enum EncodingError: Error, LocalizedError, Equatable {
     case invalidHex
 
     public var errorDescription: String? {
+        errorDescription(locale: .current)
+    }
+
+    public func errorDescription(locale: Locale = .current) -> String {
         switch self {
         case .invalidBase64Url, .invalidHex:
-            return "データの形式が正しくありません。"
+            return KitL10n.string("データの形式が正しくありません。", locale: locale)
         }
     }
 }

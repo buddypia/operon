@@ -158337,6 +158337,8 @@ fn scenes_430() -> Vec<Scene430> {
         "no hit",
         "hits",
         "open",
+        "proposals",
+        "promote dialog",
         "map",
         "map failed",
     ] {
@@ -158394,6 +158396,34 @@ fn scenes_430() -> Vec<Scene430> {
                         app.knowledge.hits = Some((first, "zzz".into(), hits));
                     }
                     "open" => app.knowledge.open_entry = Some((first, entries[0].id)),
+                    "proposals" | "promote dialog" => {
+                        let mut proposed = entries;
+                        proposed[0].kind = KnowledgeKind::Pitfall;
+                        proposed[0].verified = true;
+                        proposed[0].recurrences = 2;
+                        proposed[0].pinned = true;
+                        let entry = proposed[0].clone();
+                        view.snapshot = Some(Arc::new(KnowledgeSnapshot {
+                            entries: proposed,
+                            ..(*full).clone()
+                        }));
+                        view.proposals_for = None;
+                        if state == "promote dialog" {
+                            let path = app
+                                .store
+                                .projects
+                                .iter()
+                                .find(|project| project.id == first)
+                                .map(|project| project.path.clone())
+                                .unwrap_or_default();
+                            app.open_promotion_dialog(
+                                first,
+                                &path,
+                                &entry,
+                                PromotionTarget::AgentsMd,
+                            );
+                        }
+                    }
                     "map" => app.knowledge.layout_mode = KnowledgeLayoutMode::Map,
                     _ => {
                         app.knowledge.layout_mode = KnowledgeLayoutMode::Map;
@@ -161297,6 +161327,4235 @@ fn status_440_the_opencode_plugin_leaves_the_others_alone() {
     ));
     assert!(!plugin.parent().unwrap().exists());
     assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_scans_sessions_and_reads_conversation_turns_from_sqlite() {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-opencode-174-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    let wt_dir = root.join("wt-feature-oc");
+    let other_dir = root.join("other-project");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "opencode\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/oc",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let missing_db = root.join("missing.db");
+    assert_eq!(
+        detect_opencode_db_status_in(&missing_db),
+        OpenCodeDbStatus::NotFound
+    );
+    assert_eq!(
+        detect_opencode_db_status_in(&project_dir),
+        OpenCodeDbStatus::Unreadable
+    );
+    let corrupt_db = root.join("corrupt.db");
+    fs::write(&corrupt_db, b"not a sqlite header").unwrap();
+    assert_eq!(
+        detect_opencode_db_status_in(&corrupt_db),
+        OpenCodeDbStatus::Unreadable
+    );
+
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE session (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE part (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+
+        let project_str = project_dir.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+        let other_str = other_dir.to_string_lossy().into_owned();
+
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-v2-main",
+                project_str,
+                "OpenCode V2 Main",
+                1_760_000_200_000_i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-v2-wt",
+                wt_str,
+                "OpenCode V2 Worktree",
+                1_760_000_100_i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-other-repo",
+                other_str,
+                "Other Repo Session",
+                1_760_000_300_000_i64
+            ],
+        )
+        .unwrap();
+
+        let v2_user = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Fix SQLite session indexing in OpenCode" }]
+        })
+        .to_string();
+        let v2_assistant = serde_json::json!({
+            "role": "assistant",
+            "parts": [
+                { "type": "reasoning", "text": "Inspect schema first" },
+                { "type": "text", "text": "Updated SQLite reader for v2 and legacy schemas." }
+            ]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m1", "oc-v2-main", 1_i64, 1_760_000_150_i64, "user", v2_user],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m2", "oc-v2-main", 2_i64, 1_760_000_200_i64, "assistant", v2_assistant],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO session (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "oc-legacy",
+                project_str,
+                "OpenCode Legacy",
+                1_760_000_050_i64
+            ],
+        )
+        .unwrap();
+        let legacy_user_msg = serde_json::json!({ "role": "user" }).to_string();
+        let legacy_user_part =
+            serde_json::json!({ "type": "text", "text": "Legacy prompt" }).to_string();
+        let legacy_ast_msg = serde_json::json!({ "role": "assistant" }).to_string();
+        let legacy_ast_part =
+            serde_json::json!({ "type": "text", "text": "Legacy reply" }).to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["lm1", "oc-legacy", 10_i64, legacy_user_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["lp1", "oc-legacy", "lm1", 11_i64, legacy_user_part],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["lm2", "oc-legacy", 20_i64, legacy_ast_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["lp2", "oc-legacy", "lm2", 21_i64, legacy_ast_part],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        detect_opencode_db_status_in(&db_path),
+        OpenCodeDbStatus::Readable
+    );
+
+    let scan = scan_opencode_cli_sessions_in(&db_path, &project_dir, 10);
+    let ids: Vec<&str> = scan.sessions.iter().map(|s| s.native_id.as_str()).collect();
+    assert!(ids.contains(&"oc-v2-main"));
+    assert!(ids.contains(&"oc-v2-wt"));
+    assert!(ids.contains(&"oc-legacy"));
+    assert!(!ids.contains(&"oc-other-repo"));
+
+    let main_sess = scan
+        .sessions
+        .iter()
+        .find(|s| s.native_id == "oc-v2-main")
+        .unwrap()
+        .clone();
+    assert_eq!(main_sess.updated_at, 1_760_000_200);
+
+    let (v2_turns, v2_summary) = read_opencode_conversation_in(&db_path, "oc-v2-main").unwrap();
+    assert_eq!(v2_turns.len(), 2);
+    assert_eq!(v2_turns[0].0, "user");
+    assert!(v2_turns[0].1.contains("Fix SQLite session indexing"));
+    assert_eq!(v2_turns[1].0, "assistant");
+    assert!(v2_turns[1].1.contains("Updated SQLite reader"));
+    assert_eq!(v2_summary.restored, 2);
+    assert_eq!(v2_summary.reasoning_fragments, 1);
+
+    let (legacy_turns, _) = read_opencode_conversation_in(&db_path, "oc-legacy").unwrap();
+    assert_eq!(
+        legacy_turns,
+        vec![
+            ("user", "Legacy prompt".to_owned()),
+            ("assistant", "Legacy reply".to_owned()),
+        ]
+    );
+
+    let stamp_before = read_opencode_session_stamp_in(&db_path, "oc-v2-main").unwrap();
+    assert_eq!(stamp_before.0, 1_760_000_200);
+
+    let kb_root = root.join("kb");
+    let (mut db, _) = enabled_knowledge_database(&kb_root);
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(vec![
+        JudgeOutcome::Answer("[]".to_owned()),
+        JudgeOutcome::Answer("[]".to_owned()),
+    ]);
+    let report1 = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&main_sess),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report1.processed, 1);
+
+    let report2 = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&main_sess),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report2.processed, 0);
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let next_user = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Verify incremental re-index" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["m3", "oc-v2-main", 3_i64, 1_760_000_250_i64, "user", next_user],
+        )
+        .unwrap();
+    }
+    let stamp_after = read_opencode_session_stamp_in(&db_path, "oc-v2-main").unwrap();
+    assert!(stamp_after.1 > stamp_before.1);
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "opencode-proj".into(),
+        added_at: now(),
+    };
+    let archive_root = root.join("archives");
+    let imported = import_full_cli_history_with_note(
+        &project,
+        &main_sess,
+        "codex",
+        "Continue in Codex",
+        &HandoffLaunchSettings::default(),
+        &archive_root,
+        Uuid::new_v4(),
+    )
+    .unwrap();
+    let materialized = fs::read_to_string(&imported.archive_path).unwrap();
+    assert!(materialized.contains("Fix SQLite session indexing"));
+    assert!(!materialized.contains("Other Repo Session"));
+    assert!(imported.handoff_bundle.contains("Continue in Codex"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn grok_174_surfaces_unreadable_transcript_and_settings_disclosure() {
+    let root = temporary_root().join(format!("operon-grok-174-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    let other_dir = root.join("elsewhere");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    let encode_percent = |path: &Path| -> String {
+        let mut out = String::new();
+        for b in path.to_string_lossy().as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                out.push(char::from(*b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+
+    let grok_root = root.join("grok-sessions");
+    let proj_session_dir = grok_root.join(encode_percent(&project_dir));
+    let other_session_dir = grok_root.join(encode_percent(&other_dir));
+    fs::create_dir_all(&proj_session_dir).unwrap();
+    fs::create_dir_all(&other_session_dir).unwrap();
+
+    fs::write(
+        proj_session_dir.join("prompt_history.jsonl"),
+        concat!(
+            "{\"session_id\":\"grok-s1\",\"timestamp\":\"2026-12-31T01:00:00Z\",\"prompt\":\"Investigate latency\",\"is_bash\":false}\n",
+            "{\"session_id\":\"grok-s2\",\"timestamp\":\"2026-12-31T02:00:00Z\",\"prompt\":\"Run suite\",\"is_bash\":false}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        other_session_dir.join("prompt_history.jsonl"),
+        "{\"session_id\":\"grok-other\",\"timestamp\":\"2026-12-31T03:00:00Z\",\"prompt\":\"Unrelated\",\"is_bash\":false}\n",
+    )
+    .unwrap();
+
+    let scan = scan_grok_cli_sessions_in(&grok_root, &project_dir, 10);
+    let ids: Vec<&str> = scan.sessions.iter().map(|s| s.native_id.as_str()).collect();
+    assert!(ids.contains(&"grok-s1"));
+    assert!(ids.contains(&"grok-s2"));
+    assert!(!ids.contains(&"grok-other"));
+
+    let grok_session = scan
+        .sessions
+        .iter()
+        .find(|s| s.native_id == "grok-s1")
+        .unwrap()
+        .clone();
+    let transcript_err = full_history_restore_transcript(&grok_session).unwrap_err();
+    assert!(transcript_err.contains("Grok Build"));
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "grok-proj".into(),
+        added_at: now(),
+    };
+    let import_err = import_full_cli_history_with_note(
+        &project,
+        &grok_session,
+        "codex",
+        "",
+        &HandoffLaunchSettings::default(),
+        &root.join("archives"),
+        Uuid::new_v4(),
+    )
+    .unwrap_err();
+    assert!(import_err.contains("Grok Build"));
+    assert!(!root.join("archives").exists());
+
+    let (mut db, _) = enabled_knowledge_database(&root.join("kb"));
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(Vec::new());
+    let report = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&grok_session),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report.processed, 0);
+    assert_eq!(
+        db.conversation(CliProvider::Grok, &grok_session.id)
+            .unwrap(),
+        None
+    );
+
+    let keys = [
+        "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+        "会話・ナレッジ収集: 非対応",
+        "会話・ナレッジ収集: 対応",
+        "会話・ナレッジ収集: DB 未検出",
+        "会話・ナレッジ収集: DB 読取不可",
+    ];
+    for key in keys {
+        let ja = crate::i18n::with_test_language(Language::Ja, || tr(key).to_owned());
+        let en = crate::i18n::with_test_language(Language::En, || tr(key).to_owned());
+        let ko = crate::i18n::with_test_language(Language::Ko, || tr(key).to_owned());
+        assert_eq!(ja, key);
+        assert!(
+            !en.is_empty() && en != ja,
+            "missing EN translation for {key}"
+        );
+        assert!(
+            !ko.is_empty() && ko != ja,
+            "missing KO translation for {key}"
+        );
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_managed_session_handoff_resolves_sqlite_db() {
+    static OPENCODE_DB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prev) => std::env::set_var("OPENCODE_DB", prev),
+                None => std::env::remove_var("OPENCODE_DB"),
+            }
+        }
+    }
+
+    let root = temporary_root().join(format!("operon-oc-managed-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    fs::create_dir_all(&project_dir).unwrap();
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, directory, title, time_updated) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "ses_oc_managed",
+                project_dir.to_string_lossy().into_owned(),
+                "Managed OpenCode Session",
+                1_767_182_400_000_i64,
+            ],
+        )
+        .unwrap();
+        let u_msg = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Handoff managed OpenCode session" }]
+        })
+        .to_string();
+        let a_msg = serde_json::json!({
+            "role": "assistant",
+            "parts": [{ "type": "text", "text": "Ready for handoff to Codex" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["om1", "ses_oc_managed", 1_i64, 1_767_182_300_i64, "user", u_msg],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, seq, time_created, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["om2", "ses_oc_managed", 2_i64, 1_767_182_400_i64, "assistant", a_msg],
+        )
+        .unwrap();
+    }
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "repo".into(),
+        added_at: now(),
+    };
+    let source_id = Uuid::new_v4();
+    let mut app = test_app(root.join("store.json"));
+    app.store.projects.push(project.clone());
+    app.store.sessions.push(Session {
+        id: source_id,
+        project_id: project.id,
+        name: "opencode-managed".into(),
+        goal: String::new(),
+        agent: "opencode".into(),
+        tmux_name: format!("operon-{}", Uuid::new_v4().simple()),
+        created_at: now(),
+        launched_at: None,
+        status: SessionStatus::Active,
+        worktree_path: Some(project_dir.clone()),
+        branch: Some("main".into()),
+        agent_command: "opencode --session ses_oc_managed".into(),
+        native_session_id: Some("ses_oc_managed".into()),
+        native_session_path: None,
+        native_session_cwd: Some(project_dir),
+        origin: None,
+        depends_on: Vec::new(),
+        auto_named: false,
+    });
+    app.tools.tmux = true;
+    app.tools.codex = true;
+
+    let import_key = {
+        let _lock = OPENCODE_DB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = EnvRestore(std::env::var_os("OPENCODE_DB"));
+        std::env::set_var("OPENCODE_DB", &db_path);
+
+        app.handoff_managed_session(source_id, "codex");
+
+        assert_eq!(app.notice, None);
+        assert!(app.restore_progress.is_some());
+        app.background_tasks
+            .iter()
+            .find(|k| matches!(k, BackgroundKey::FullHistoryImport(_)))
+            .cloned()
+            .expect("FullHistoryImport must be spawned for OpenCode managed handoff")
+    };
+
+    app.tools.tmux = false;
+    wait_for_background_task(&mut app, &import_key, Duration::from_secs(5));
+    assert_eq!(app.store.sessions.len(), 2);
+    assert!(app
+        .store
+        .sessions
+        .iter()
+        .any(|s| s.id != source_id && s.agent == "codex"));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_scan_filters_by_directory_and_respects_limit() {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-oc-filter-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    let wt_dir = root.join("wt-feature");
+    let other_dir = root.join("unrelated");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "filter\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/filter",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT, time_updated INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let proj_str = project_dir.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+        let other_str = other_dir.to_string_lossy().into_owned();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-old", proj_str, "Old", 1_760_000_100_000_i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-new-wt", wt_str, "New Worktree", 1_760_000_200_000_i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-other-newest", other_str, "Other", 1_760_000_999_000_i64],
+        )
+        .unwrap();
+    }
+
+    let scan = scan_opencode_cli_sessions_in(&db_path, &project_dir, 1);
+    assert!(scan.truncated);
+    assert_eq!(scan.sessions.len(), 1);
+    assert_eq!(scan.sessions[0].native_id, "oc-new-wt");
+
+    let scan_all = scan_opencode_cli_sessions_in(&db_path, &project_dir, 10);
+    assert!(!scan_all.truncated);
+    let ids: Vec<&str> = scan_all
+        .sessions
+        .iter()
+        .map(|s| s.native_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["oc-new-wt", "oc-old"]);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn opencode_174_transient_sqlite_error_is_not_marked_too_large() {
+    let root = temporary_root().join(format!("operon-oc-busy-{}", Uuid::new_v4()));
+    let project_dir = root.join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    let db_path = root.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                directory TEXT NOT NULL,
+                title TEXT,
+                time_updated INTEGER NOT NULL
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                type TEXT,
+                data TEXT NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+        let proj_str = project_dir.to_string_lossy().into_owned();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["oc-busy", proj_str, "Busy Session", 1_760_000_200_000_i64],
+        )
+        .unwrap();
+        let u_msg = serde_json::json!({
+            "role": "user",
+            "parts": [{ "type": "text", "text": "Wait for lock release" }]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["bm1", "oc-busy", 1_i64, 1_760_000_200_i64, "user", u_msg],
+        )
+        .unwrap();
+    }
+
+    let locker = rusqlite::Connection::open(&db_path).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+
+    let err = read_opencode_conversation_classified_in(&db_path, "oc-busy").unwrap_err();
+    assert!(
+        matches!(err, OpenCodeReadError::Transient(_)),
+        "expected Transient error while locked, got {err:?}"
+    );
+
+    let session = CliSession {
+        provider: CliProvider::OpenCode,
+        native_id: "oc-busy".into(),
+        id: "oc-busy".into(),
+        title: Some("Busy Session".into()),
+        last_user_message: Some("Wait for lock release".into()),
+        branch: None,
+        updated_at: 1_760_000_200,
+        path: db_path.clone(),
+        cwd: Some(project_dir),
+    };
+    let (mut db, _) = enabled_knowledge_database(&root.join("kb"));
+    let embedder = KnowledgeTestEmbedder::new();
+    let judge = RecordingJudge::answering(Vec::new());
+    let report = knowledge::run_project(
+        &mut db,
+        std::slice::from_ref(&session),
+        &embedder,
+        &judge,
+        now(),
+        knowledge_test_limits(),
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report.processed, 0);
+    let stored = db.conversation(CliProvider::OpenCode, &session.id).unwrap();
+    assert!(
+        !matches!(
+            stored.as_ref().map(|r| r.state),
+            Some(ConversationState::TooLarge | ConversationState::Unreadable)
+        ),
+        "transient SQLite lock must not persist TooLarge or Unreadable: {stored:?}"
+    );
+
+    locker.execute_batch("ROLLBACK;").unwrap();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn ios_175_string_catalogs_are_valid_and_aligned_with_mac_terminology() {
+    fn extract_printf_specifiers(text: &str) -> Vec<String> {
+        let mut specs = Vec::new();
+        let bytes = text.as_bytes();
+        let mut idx = 0;
+        while idx < bytes.len() {
+            if bytes[idx] != b'%' {
+                idx += 1;
+                continue;
+            }
+            if bytes.get(idx + 1) == Some(&b'%') {
+                idx += 2;
+                continue;
+            }
+            let mut pos = idx + 1;
+            let mut digit_pos = pos;
+            while digit_pos < bytes.len() && bytes[digit_pos].is_ascii_digit() {
+                digit_pos += 1;
+            }
+            if digit_pos > pos && bytes.get(digit_pos) == Some(&b'$') {
+                pos = digit_pos + 1;
+            }
+            while pos < bytes.len() && matches!(bytes[pos], b'+' | b'-' | b' ' | b'#' | b'0') {
+                pos += 1;
+            }
+            while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'.') {
+                pos += 1;
+            }
+            let mut conv = String::new();
+            while pos < bytes.len() && matches!(bytes[pos], b'l' | b'h' | b'z') {
+                conv.push(char::from(bytes[pos]));
+                pos += 1;
+            }
+            if pos < bytes.len() {
+                conv.push(char::from(bytes[pos]));
+                specs.push(conv);
+                pos += 1;
+            }
+            idx = pos;
+        }
+        specs.sort();
+        specs
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog_paths = [
+        "ios/OperonRemoteApp/Localizable.xcstrings",
+        "ios/OperonRemoteApp/InfoPlist.xcstrings",
+        "ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings",
+    ];
+
+    let mut catalogs: HashMap<&str, serde_json::Value> = HashMap::new();
+    for rel in catalog_paths {
+        let full = manifest_dir.join(rel);
+        let raw = fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON in {rel}: {e}"));
+        assert_eq!(parsed["sourceLanguage"].as_str(), Some("ja"), "{rel}");
+        let strings = parsed["strings"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{rel} missing strings object"));
+        assert!(!strings.is_empty(), "{rel} strings empty");
+
+        for (key, entry) in strings {
+            if entry.get("shouldTranslate").and_then(|v| v.as_bool()) == Some(false) {
+                continue;
+            }
+            let locs = entry["localizations"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{rel} key {key:?} missing localizations"));
+            let mut spec_sets = Vec::new();
+            for lang in ["ja", "en", "ko"] {
+                let value = locs
+                    .get(lang)
+                    .and_then(|l| l.get("stringUnit"))
+                    .and_then(|su| su.get("value"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("{rel} key {key:?} missing {lang}.stringUnit.value"));
+                assert!(
+                    !value.trim().is_empty(),
+                    "{rel} key {key:?} has empty {lang} translation"
+                );
+                spec_sets.push((lang, extract_printf_specifiers(value)));
+            }
+            assert_eq!(
+                spec_sets[0].1, spec_sets[1].1,
+                "{rel} key {key:?} format specifier mismatch ja vs en"
+            );
+            assert_eq!(
+                spec_sets[0].1, spec_sets[2].1,
+                "{rel} key {key:?} format specifier mismatch ja vs ko"
+            );
+        }
+        catalogs.insert(rel, parsed);
+    }
+
+    let app_strings = catalogs["ios/OperonRemoteApp/Localizable.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+    let kit_strings = catalogs
+        ["ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+
+    for key in [
+        "要対応",
+        "実行中",
+        "アイドル",
+        "未開始",
+        "設定",
+        "ファイル",
+        "ターミナル",
+        "承認",
+        "拒否",
+        "新しいセッション",
+        "利用上限に達しています。",
+    ] {
+        let mac_en = translation_for(Language::En, key).unwrap();
+        let mac_ko = translation_for(Language::Ko, key).unwrap();
+        let ios_en = app_strings[key]["localizations"]["en"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        let ios_ko = app_strings[key]["localizations"]["ko"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        assert_eq!(ios_en, mac_en, "EN mismatch for {key}");
+        assert_eq!(ios_ko, mac_ko, "KO mismatch for {key}");
+    }
+
+    assert_eq!(
+        app_strings["差分"]["localizations"]["en"]["stringUnit"]["value"].as_str(),
+        Some("Diff")
+    );
+    assert_eq!(
+        app_strings["差分"]["localizations"]["ko"]["stringUnit"]["value"].as_str(),
+        Some("차이")
+    );
+
+    for key in [
+        "読み取り専用",
+        "対話と承認",
+        "フル操作",
+        "新しいセッション",
+        "モデル",
+        "以前のバージョン",
+        "最新",
+        "入力したモデル",
+    ] {
+        let mac_en = translation_for(Language::En, key).unwrap();
+        let mac_ko = translation_for(Language::Ko, key).unwrap();
+        let kit_en = kit_strings[key]["localizations"]["en"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        let kit_ko = kit_strings[key]["localizations"]["ko"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        assert_eq!(kit_en, mac_en, "Kit EN mismatch for {key}");
+        assert_eq!(kit_ko, mac_ko, "Kit KO mismatch for {key}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Change 442: built-in workflow playbooks and Knowledge promotion proposals.
+
+#[test]
+pub(crate) fn playbooks_builtin_templates_include_workflows_and_sort_custom() {
+    let expected_ids = [
+        "review-diff",
+        "fix-ci",
+        "resolve-conflicts",
+        "write-tests",
+        "design-interview",
+        "root-cause-debug",
+        "minimal-change",
+        "independent-verify",
+        "capture-learnings",
+    ];
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let defaults = list_prompt_templates(None);
+            let ids: Vec<&str> = defaults.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, expected_ids, "{language:?}");
+            for template in &defaults {
+                assert!(!template.is_custom);
+                assert!(!template.title.trim().is_empty());
+                assert!(!template.content.trim().is_empty());
+            }
+            let title_of = |id: &str| defaults.iter().find(|t| t.id == id).unwrap().title.as_str();
+            match language {
+                Language::Ja => assert_eq!(title_of("design-interview"), "設計を先に詰める"),
+                Language::En => assert_eq!(title_of("design-interview"), "Clarify design first"),
+                Language::Ko => assert_eq!(title_of("design-interview"), "설계부터 다듬기"),
+            }
+        });
+    }
+
+    let root = temporary_directory("playbooks-442-custom");
+    let prompt_dir = root.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+    fs::create_dir_all(&prompt_dir).unwrap();
+    for stem in ["zeta-check", "alpha-step", "middle-note"] {
+        fs::write(
+            prompt_dir.join(format!("{stem}.md")),
+            format!("body {stem}\n"),
+        )
+        .unwrap();
+    }
+    let templates = list_prompt_templates(Some(&root));
+    let custom_ids: Vec<&str> = templates
+        .iter()
+        .filter(|t| t.is_custom)
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(
+        custom_ids,
+        vec![
+            "custom-alpha-step",
+            "custom-middle-note",
+            "custom-zeta-check"
+        ]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+fn promotion_test_entry(
+    id: i64,
+    kind: KnowledgeKind,
+    title: &str,
+    verified: bool,
+    recurrences: u32,
+    reference_count: u32,
+    providers: &[CliProvider],
+) -> KnowledgeEntry {
+    KnowledgeEntry {
+        id,
+        kind,
+        title: title.to_owned(),
+        body: format!("Body for {title}"),
+        created_at: 100,
+        reinforced_at: 100,
+        referenced_at: 100,
+        reference_count,
+        recurrences,
+        pinned: false,
+        verified,
+        sources: providers
+            .iter()
+            .enumerate()
+            .map(|(idx, provider)| KnowledgeSource {
+                provider: *provider,
+                session_id: format!("s-{id}-{idx}"),
+                transcript_path: PathBuf::from("/tmp/t.jsonl"),
+                exchange_index: idx,
+                recorded_at: 100,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+pub(crate) fn knowledge_promotion_proposals_select_verified_cross_cli_and_repeated() {
+    let entries = vec![
+        // Excluded kinds even with strong signals.
+        promotion_test_entry(
+            1,
+            KnowledgeKind::Fact,
+            "Fact",
+            true,
+            5,
+            5,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        promotion_test_entry(
+            2,
+            KnowledgeKind::Cause,
+            "Cause",
+            true,
+            5,
+            5,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        // Excluded weak signal.
+        promotion_test_entry(
+            3,
+            KnowledgeKind::Pitfall,
+            "Weak",
+            false,
+            1,
+            1,
+            &[CliProvider::Claude],
+        ),
+        // Eligible: Repeated (unverified, recurrences >= 2).
+        promotion_test_entry(
+            4,
+            KnowledgeKind::Pitfall,
+            "Repeated",
+            false,
+            2,
+            0,
+            &[CliProvider::Claude],
+        ),
+        // Eligible: VerifiedRepeated (verified + ref >= 2).
+        promotion_test_entry(
+            5,
+            KnowledgeKind::Procedure,
+            "Verified proc",
+            true,
+            0,
+            2,
+            &[CliProvider::Codex],
+        ),
+        // Eligible: Pinned (even with 0 recurrences/references).
+        {
+            let mut pinned = promotion_test_entry(
+                9,
+                KnowledgeKind::Pitfall,
+                "Pinned rule",
+                false,
+                0,
+                0,
+                &[CliProvider::Claude],
+            );
+            pinned.pinned = true;
+            pinned
+        },
+        // Eligible: CrossCli (2 distinct CLIs).
+        promotion_test_entry(
+            6,
+            KnowledgeKind::Decision,
+            "Cross CLI",
+            false,
+            0,
+            0,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        // Excluded by promotions table (promoted / dismissed).
+        promotion_test_entry(
+            7,
+            KnowledgeKind::Pitfall,
+            "Promoted",
+            true,
+            4,
+            4,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        promotion_test_entry(
+            8,
+            KnowledgeKind::Pitfall,
+            "Dismissed",
+            true,
+            4,
+            4,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+    ];
+    let mut promotions = HashMap::new();
+    promotions.insert(
+        7,
+        PromotionRecord {
+            entry_id: 7,
+            state: PromotionState::Promoted,
+            target: Some(PromotionTarget::AgentsMd),
+            updated_at: 200,
+        },
+    );
+    promotions.insert(
+        8,
+        PromotionRecord {
+            entry_id: 8,
+            state: PromotionState::Dismissed,
+            target: None,
+            updated_at: 200,
+        },
+    );
+
+    let proposals = promotion_proposals(&entries, &promotions);
+    assert_eq!(proposals.len(), 4);
+    assert_eq!(proposals[0].entry_id, 6);
+    assert_eq!(proposals[0].reason, PromotionReason::CrossCli(2));
+    assert_eq!(proposals[0].recommended_target, PromotionTarget::AgentsMd);
+
+    assert_eq!(proposals[1].entry_id, 9);
+    assert_eq!(proposals[1].reason, PromotionReason::Pinned);
+    assert_eq!(proposals[1].recommended_target, PromotionTarget::AgentsMd);
+
+    assert_eq!(proposals[2].entry_id, 5);
+    assert_eq!(proposals[2].reason, PromotionReason::VerifiedRepeated);
+    assert_eq!(
+        proposals[2].recommended_target,
+        PromotionTarget::PromptTemplate
+    );
+
+    assert_eq!(proposals[3].entry_id, 4);
+    assert_eq!(proposals[3].reason, PromotionReason::Repeated(2));
+    assert_eq!(proposals[3].recommended_target, PromotionTarget::AgentsMd);
+
+    // Cap at KNOWLEDGE_MAX_PROMOTION_PROPOSALS.
+    let many: Vec<KnowledgeEntry> = (10..20)
+        .map(|id| {
+            promotion_test_entry(
+                id,
+                KnowledgeKind::Pitfall,
+                &format!("Item {id}"),
+                false,
+                2,
+                0,
+                &[CliProvider::Claude],
+            )
+        })
+        .collect();
+    let capped = promotion_proposals(&many, &HashMap::new());
+    assert_eq!(capped.len(), KNOWLEDGE_MAX_PROMOTION_PROPOSALS);
+}
+
+#[test]
+pub(crate) fn knowledge_promotions_table_migrates_and_cascades_on_delete() {
+    let root = temporary_directory("kn-442-migrate");
+    let db_path = root.join("old.sqlite3");
+    // Create an older DB without the `promotions` table.
+    {
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE entries (
+                     id INTEGER PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     body TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     reinforced_at INTEGER NOT NULL,
+                     referenced_at INTEGER NOT NULL,
+                     reference_count INTEGER NOT NULL DEFAULT 0,
+                     recurrences INTEGER NOT NULL DEFAULT 0,
+                     pinned INTEGER NOT NULL DEFAULT 0,
+                     verified INTEGER NOT NULL DEFAULT 0,
+                     vector BLOB NOT NULL
+                 );
+                 CREATE TABLE sources (
+                     id INTEGER PRIMARY KEY,
+                     entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                     provider TEXT NOT NULL,
+                     session_id TEXT NOT NULL,
+                     transcript_path TEXT NOT NULL,
+                     exchange_index INTEGER NOT NULL,
+                     recorded_at INTEGER NOT NULL,
+                     text TEXT NOT NULL,
+                     vector BLOB NOT NULL
+                 );
+                 CREATE TABLE sessions (
+                     provider TEXT NOT NULL,
+                     session_id TEXT NOT NULL,
+                     transcript_path TEXT NOT NULL,
+                     mtime INTEGER NOT NULL,
+                     size INTEGER NOT NULL,
+                     cursor INTEGER NOT NULL DEFAULT 0,
+                     state TEXT NOT NULL DEFAULT 'pending',
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     processed_at INTEGER NOT NULL DEFAULT 0,
+                     paused_at INTEGER,
+                     title TEXT,
+                     text TEXT,
+                     vector BLOB,
+                     PRIMARY KEY (provider, session_id)
+                 );
+                 CREATE TABLE judge_calls (day INTEGER PRIMARY KEY, count INTEGER NOT NULL);
+                 CREATE TABLE layout (
+                     entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                     x REAL NOT NULL,
+                     y REAL NOT NULL,
+                     vector_hash INTEGER NOT NULL
+                 );
+                 INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+    }
+
+    let mut database = KnowledgeDatabase::open(&db_path).unwrap();
+    let id1 = insert_entry_row(&database, ("Rule 1", "Body 1"), &[1.0, 0.0], false);
+    let id2 = insert_entry_row(&database, ("Rule 2", "Body 2"), &[0.0, 1.0], false);
+    database
+        .set_promotion(
+            id1,
+            PromotionState::Promoted,
+            Some(PromotionTarget::AgentsMd),
+            123,
+        )
+        .unwrap();
+    database
+        .set_promotion(id2, PromotionState::Dismissed, None, 456)
+        .unwrap();
+    assert_eq!(database.promotions().unwrap().len(), 2);
+
+    // Deleting an entry cascades into promotions.
+    database.delete_entry(id1).unwrap();
+    let after_delete = database.promotions().unwrap();
+    assert!(!after_delete.contains_key(&id1));
+    assert!(after_delete.contains_key(&id2));
+
+    // clear_and_disable empties promotions too.
+    database.clear_and_disable().unwrap();
+    assert!(database.promotions().unwrap().is_empty());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_apply_promotion_writes_agents_md_and_blocks_duplicates() {
+    let root = temporary_directory("kn-442-agents-md");
+    assert_eq!(agents_md_line_count(&root), None);
+
+    let first = apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule A**: Keep changes small.",
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(first.written_path, root.join(AGENTS_MD_FILENAME));
+    assert!(!first.linked_claude_md);
+    let content = fs::read_to_string(&first.written_path).unwrap();
+    assert!(content.contains(AGENTS_MD_LEARNED_HEADING), "{content}");
+    assert!(
+        content.contains("- **Rule A**: Keep changes small."),
+        "{content}"
+    );
+    assert_eq!(agents_md_line_count(&root), Some(3));
+
+    // Duplicate content is refused.
+    assert!(apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule A**: Keep changes small.",
+        "",
+        false,
+    )
+    .is_err());
+
+    // Empty content is refused.
+    assert!(
+        apply_promotion_to_project(&root, PromotionTarget::AgentsMd, "   ", "", false).is_err()
+    );
+
+    // Appending a second rule reuses the existing heading instead of duplicating it.
+    apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule B**: Run tests first.",
+        "",
+        false,
+    )
+    .unwrap();
+    let updated = fs::read_to_string(&first.written_path).unwrap();
+    assert_eq!(updated.matches(AGENTS_MD_LEARNED_HEADING).count(), 1);
+    assert!(updated.contains("- **Rule B**: Run tests first."));
+
+    // When the heading sits above another section, insert inside that section,
+    // never at the end of the following section.
+    let middle_root = root.join("middle");
+    fs::create_dir_all(&middle_root).unwrap();
+    fs::write(
+        middle_root.join(AGENTS_MD_FILENAME),
+        format!(
+            "# Rules\n\n{AGENTS_MD_LEARNED_HEADING}\n\n- **Old**: First.\n\n## Testing\n\n- Run cargo test.\n"
+        ),
+    )
+    .unwrap();
+    apply_promotion_to_project(
+        &middle_root,
+        PromotionTarget::AgentsMd,
+        "- **New**: Second.",
+        "",
+        false,
+    )
+    .unwrap();
+    let middle_after = fs::read_to_string(middle_root.join(AGENTS_MD_FILENAME)).unwrap();
+    assert_eq!(
+        middle_after,
+        format!(
+            "# Rules\n\n{AGENTS_MD_LEARNED_HEADING}\n\n- **Old**: First.\n- **New**: Second.\n\n## Testing\n\n- Run cargo test.\n"
+        )
+    );
+
+    // Empty heading directly above another section keeps blank lines on both sides.
+    let empty_sec_root = root.join("empty-sec");
+    fs::create_dir_all(&empty_sec_root).unwrap();
+    fs::write(
+        empty_sec_root.join(AGENTS_MD_FILENAME),
+        format!("{AGENTS_MD_LEARNED_HEADING}\n## Testing\n- Run.\n"),
+    )
+    .unwrap();
+    apply_promotion_to_project(
+        &empty_sec_root,
+        PromotionTarget::AgentsMd,
+        "- **Only**: Here.",
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(empty_sec_root.join(AGENTS_MD_FILENAME)).unwrap(),
+        format!("{AGENTS_MD_LEARNED_HEADING}\n\n- **Only**: Here.\n\n## Testing\n- Run.\n")
+    );
+
+    // A heading quoted inside a fenced code block is ignored.
+    let fence_root = root.join("fence");
+    fs::create_dir_all(&fence_root).unwrap();
+    fs::write(
+        fence_root.join(AGENTS_MD_FILENAME),
+        format!("```markdown\n{AGENTS_MD_LEARNED_HEADING}\n```\n\n## Real\nBody\n"),
+    )
+    .unwrap();
+    apply_promotion_to_project(
+        &fence_root,
+        PromotionTarget::AgentsMd,
+        "- **Outside**: Appended.",
+        "",
+        false,
+    )
+    .unwrap();
+    let fence_after = fs::read_to_string(fence_root.join(AGENTS_MD_FILENAME)).unwrap();
+    assert!(
+        fence_after.ends_with(&format!(
+            "## Real\nBody\n\n{AGENTS_MD_LEARNED_HEADING}\n\n- **Outside**: Appended.\n"
+        )),
+        "{fence_after:?}"
+    );
+
+    // Existing AGENTS.md without the heading gets one appended.
+    let existing_root = root.join("existing");
+    fs::create_dir_all(&existing_root).unwrap();
+    let lines: String = (0..AGENTS_MD_BLOAT_WARN_LINES + 5)
+        .map(|i| format!("Line {i}\n"))
+        .collect();
+    fs::write(existing_root.join(AGENTS_MD_FILENAME), &lines).unwrap();
+    assert_eq!(
+        agents_md_line_count(&existing_root),
+        Some(AGENTS_MD_BLOAT_WARN_LINES + 5)
+    );
+    apply_promotion_to_project(
+        &existing_root,
+        PromotionTarget::AgentsMd,
+        "- **Rule C**: Check bounds.",
+        "",
+        false,
+    )
+    .unwrap();
+    let existing_after = fs::read_to_string(existing_root.join(AGENTS_MD_FILENAME)).unwrap();
+    assert!(existing_after.contains("Line 0"));
+    assert!(existing_after.contains(AGENTS_MD_LEARNED_HEADING));
+    assert!(existing_after.contains("- **Rule C**: Check bounds."));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_apply_promotion_links_claude_md_and_guards_symlinks() {
+    let root = temporary_directory("kn-442-claude-link");
+
+    // Case A: neither file exists -> creates AGENTS.md and CLAUDE.md with @AGENTS.md.
+    let fresh = root.join("fresh");
+    fs::create_dir_all(&fresh).unwrap();
+    let ctx_fresh = inspect_agents_md_context(&fresh);
+    assert_eq!(ctx_fresh.claude_md_link, ClaudeMdLinkStatus::NoClaudeMd);
+    assert!(ctx_fresh.default_link_claude_md());
+    let res = apply_promotion_to_project(
+        &fresh,
+        PromotionTarget::AgentsMd,
+        "- **Rule 1**: Always verify.",
+        "",
+        true,
+    )
+    .unwrap();
+    assert!(res.linked_claude_md);
+    assert_eq!(
+        fs::read_to_string(fresh.join(CLAUDE_MD_FILENAME)).unwrap(),
+        format!("{CLAUDE_MD_AGENTS_INCLUDE}\n")
+    );
+
+    // Case B: existing CLAUDE.md without @AGENTS.md -> MissingLink, appends cleanly.
+    let claude_only = root.join("claude-only");
+    fs::create_dir_all(&claude_only).unwrap();
+    fs::write(claude_only.join(CLAUDE_MD_FILENAME), "# Project\n").unwrap();
+    let ctx_only = inspect_agents_md_context(&claude_only);
+    assert_eq!(ctx_only.claude_md_link, ClaudeMdLinkStatus::MissingLink);
+    assert!(ctx_only.default_link_claude_md());
+    let res = apply_promotion_to_project(
+        &claude_only,
+        PromotionTarget::AgentsMd,
+        "- **Rule 2**: Keep diffs small.",
+        "",
+        true,
+    )
+    .unwrap();
+    assert!(res.linked_claude_md);
+    let claude_after = fs::read_to_string(claude_only.join(CLAUDE_MD_FILENAME)).unwrap();
+    assert_eq!(
+        claude_after,
+        format!("# Project\n\n{CLAUDE_MD_AGENTS_INCLUDE}\n")
+    );
+
+    // Case C: already linked -> idempotent, does not duplicate @AGENTS.md.
+    let ctx_linked = inspect_agents_md_context(&claude_only);
+    assert_eq!(ctx_linked.claude_md_link, ClaudeMdLinkStatus::AlreadyLinked);
+    assert!(!ctx_linked.default_link_claude_md());
+    let res2 = apply_promotion_to_project(
+        &claude_only,
+        PromotionTarget::AgentsMd,
+        "- **Rule 3**: Avoid regressions.",
+        "",
+        true,
+    )
+    .unwrap();
+    assert!(!res2.linked_claude_md);
+    assert_eq!(
+        fs::read_to_string(claude_only.join(CLAUDE_MD_FILENAME))
+            .unwrap()
+            .matches(CLAUDE_MD_AGENTS_INCLUDE)
+            .count(),
+        1
+    );
+
+    #[cfg(unix)]
+    {
+        // Case D: AGENTS.md symlinking to CLAUDE.md inside repo -> preserved, no self-include.
+        let sym_in = root.join("sym-in");
+        fs::create_dir_all(&sym_in).unwrap();
+        let claude_in = sym_in.join(CLAUDE_MD_FILENAME);
+        let agents_in = sym_in.join(AGENTS_MD_FILENAME);
+        fs::write(&claude_in, "# Shared\n").unwrap();
+        std::os::unix::fs::symlink(CLAUDE_MD_FILENAME, &agents_in).unwrap();
+        assert_eq!(
+            inspect_agents_md_context(&sym_in).claude_md_link,
+            ClaudeMdLinkStatus::AlreadyLinked
+        );
+        let res_sym = apply_promotion_to_project(
+            &sym_in,
+            PromotionTarget::AgentsMd,
+            "- **Shared**: Rule.",
+            "",
+            true,
+        )
+        .unwrap();
+        assert!(!res_sym.linked_claude_md);
+        assert!(fs::symlink_metadata(&agents_in)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let shared = fs::read_to_string(&claude_in).unwrap();
+        assert!(shared.contains("- **Shared**: Rule."));
+        assert!(!shared.contains(CLAUDE_MD_AGENTS_INCLUDE));
+
+        // Case E: symlinks pointing outside repo root are refused before writing anything.
+        let outside_dir = root.join("outside");
+        let sym_out = root.join("sym-out");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::create_dir_all(&sym_out).unwrap();
+        let outside_file = outside_dir.join("target.md");
+        fs::write(&outside_file, "ORIGINAL\n").unwrap();
+        std::os::unix::fs::symlink(&outside_file, sym_out.join(AGENTS_MD_FILENAME)).unwrap();
+        assert!(apply_promotion_to_project(
+            &sym_out,
+            PromotionTarget::AgentsMd,
+            "- **Evil**: Escape.",
+            "",
+            false,
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "ORIGINAL\n");
+
+        // Escaping CLAUDE.md symlink must fail before writing AGENTS.md.
+        let sym_claude_out = root.join("sym-claude-out");
+        fs::create_dir_all(&sym_claude_out).unwrap();
+        std::os::unix::fs::symlink(&outside_file, sym_claude_out.join(CLAUDE_MD_FILENAME)).unwrap();
+        assert!(apply_promotion_to_project(
+            &sym_claude_out,
+            PromotionTarget::AgentsMd,
+            "- **Blocked**: Should not write.",
+            "",
+            true,
+        )
+        .is_err());
+        assert!(!sym_claude_out.join(AGENTS_MD_FILENAME).exists());
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "ORIGINAL\n");
+    }
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_apply_promotion_writes_prompt_template_and_guards_slug() {
+    let root = temporary_directory("kn-442-template");
+    let ascii_entry =
+        promotion_test_entry(7, KnowledgeKind::Procedure, "Run Check!", true, 1, 0, &[]);
+    assert_eq!(promotion_prompt_slug(&ascii_entry), "run-check");
+    let jp_entry =
+        promotion_test_entry(9, KnowledgeKind::Procedure, "日本語の手順", true, 1, 0, &[]);
+    assert_eq!(promotion_prompt_slug(&jp_entry), "note-9");
+
+    for bad in ["", "../escape", "/etc/passwd", ".hidden", "Upper", "a b"] {
+        assert!(!is_safe_prompt_slug(bad), "expected unsafe: {bad:?}");
+        assert!(apply_promotion_to_project(
+            &root,
+            PromotionTarget::PromptTemplate,
+            "# Safe\n\nBody",
+            bad,
+            false,
+        )
+        .is_err());
+    }
+
+    let written = apply_promotion_to_project(
+        &root,
+        PromotionTarget::PromptTemplate,
+        "# Check flow\n\nRun fmt, clippy, and tests.",
+        "check-flow",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        written.written_path,
+        root.join(PROMPT_TEMPLATES_RELATIVE_DIR)
+            .join("check-flow.md")
+    );
+    assert!(!written.linked_claude_md);
+    assert!(list_prompt_templates(Some(&root))
+        .iter()
+        .any(|t| t.id == "custom-check-flow" && t.is_custom));
+
+    // Overwriting an existing template is refused.
+    assert!(apply_promotion_to_project(
+        &root,
+        PromotionTarget::PromptTemplate,
+        "# Other\n\nBody",
+        "check-flow",
+        false,
+    )
+    .is_err());
+
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside-prompts");
+        let escaped = root.join("escaped-repo");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(escaped.join(".operon")).unwrap();
+        std::os::unix::fs::symlink(&outside, escaped.join(PROMPT_TEMPLATES_RELATIVE_DIR)).unwrap();
+        assert!(apply_promotion_to_project(
+            &escaped,
+            PromotionTarget::PromptTemplate,
+            "# Escape\n\nNope",
+            "escape",
+            false,
+        )
+        .is_err());
+        assert!(!outside.join("escape.md").exists());
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_edit_promote_does_not_mark_db_on_write_failure() {
+    let root = temporary_directory("kn-442-edit");
+    let project = Uuid::new_v4();
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let db_path = knowledge_database_path(&root, project);
+    let database = KnowledgeDatabase::open(&db_path).unwrap();
+    database.set_enabled(true).unwrap();
+    let id = insert_entry_row(&database, ("Test rule", "Always test."), &[1.0, 0.0], false);
+    let id2 = insert_entry_row(&database, ("Skip rule", "Skip me."), &[0.0, 1.0], false);
+    drop(database);
+
+    // Invalid slug fails write; DB must stay unpromoted.
+    let fail = apply_knowledge_promote(
+        &root,
+        project,
+        &PromotionRequest {
+            entry_id: id,
+            project_path: repo.clone(),
+            target: PromotionTarget::PromptTemplate,
+            content: "# Test\n\nBody".to_owned(),
+            slug: "../bad".to_owned(),
+            link_claude_md: false,
+        },
+        100,
+    );
+    assert!(fail.is_err());
+    assert!(knowledge_snapshot(&root, project, 100)
+        .unwrap()
+        .promotions
+        .is_empty());
+
+    // Valid promote writes file and records Promoted.
+    let (ok, applied) = apply_knowledge_promote(
+        &root,
+        project,
+        &PromotionRequest {
+            entry_id: id,
+            project_path: repo.clone(),
+            target: PromotionTarget::AgentsMd,
+            content: "- **Test rule**: Always test.".to_owned(),
+            slug: String::new(),
+            link_claude_md: false,
+        },
+        200,
+    )
+    .unwrap();
+    assert!(!applied.linked_claude_md);
+    let record = ok.promotions.get(&id).copied().unwrap();
+    assert_eq!(record.state, PromotionState::Promoted);
+    assert_eq!(record.target, Some(PromotionTarget::AgentsMd));
+    assert!(repo.join(AGENTS_MD_FILENAME).is_file());
+
+    // Dismiss persists Dismissed.
+    let dismissed =
+        apply_knowledge_edit(&root, project, KnowledgeEdit::DismissPromotion(id2), 300).unwrap();
+    assert_eq!(
+        dismissed.promotions.get(&id2).unwrap().state,
+        PromotionState::Dismissed
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_replace_entry_clears_stale_promotion() {
+    let root = temporary_directory("kn-442-replace");
+    let db_path = root.join("knowledge.sqlite3");
+    let database = KnowledgeDatabase::open(&db_path).unwrap();
+    let id = insert_entry_row(&database, ("Old rule", "Old body."), &[1.0, 0.0], false);
+    database
+        .set_promotion(
+            id,
+            PromotionState::Promoted,
+            Some(PromotionTarget::AgentsMd),
+            100,
+        )
+        .unwrap();
+    assert!(database.promotions().unwrap().contains_key(&id));
+
+    let replacement = NewEntry {
+        kind: KnowledgeKind::Pitfall,
+        title: "New rule".to_owned(),
+        body: "Updated guidance.".to_owned(),
+        verified: true,
+        vector: vec![0.0, 1.0],
+    };
+    let source = NewSource {
+        provider: CliProvider::Claude,
+        session_id: "s-replace".to_owned(),
+        transcript_path: PathBuf::from("/tmp/t.jsonl"),
+        exchange_index: 0,
+        text: "Updated guidance.".to_owned(),
+        vector: vec![0.0, 1.0],
+    };
+    assert!(database
+        .replace_entry(id, &replacement, &source, 200)
+        .unwrap());
+    assert!(!database.promotions().unwrap().contains_key(&id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_promote_result_preserves_draft_on_error_and_toasts_on_ok() {
+    let (mut app, project, snapshot, root) = map_test_app("kn-442-result", &[2]);
+    let entry = snapshot.entries[0].clone();
+    app.open_promotion_dialog(project.id, &project.path, &entry, PromotionTarget::AgentsMd);
+    if let Some(draft) = app.knowledge.promotion_draft.as_mut() {
+        draft.text = "- **Custom**: Edited by user.".to_owned();
+        draft.text_edited = true;
+    }
+
+    // Failure keeps the dialog open with the user's edited text and error.
+    app.apply_knowledge_promoted(project.id, entry.id, Err("disk full".to_owned()));
+    let draft = app
+        .knowledge
+        .promotion_draft
+        .as_ref()
+        .expect("draft must remain open on error");
+    assert_eq!(draft.text, "- **Custom**: Edited by user.");
+    assert_eq!(draft.error.as_deref(), Some("disk full"));
+
+    // Success closes the dialog, shows a brief toast, and invalidates caches.
+    app.cached_prompt_templates = Some((Some(project.path.clone()), Instant::now(), Vec::new()));
+    app.rule_cache
+        .insert(project.id, FileScanSnapshot::default());
+    app.apply_knowledge_promoted(
+        project.id,
+        entry.id,
+        Ok((
+            (*snapshot).clone(),
+            PromotionApplyResult {
+                written_path: project.path.join(AGENTS_MD_FILENAME),
+                linked_claude_md: true,
+            },
+        )),
+    );
+    assert!(app.knowledge.promotion_draft.is_none());
+    assert!(app.brief_notice.is_some());
+    assert!(app.cached_prompt_templates.is_none());
+    assert!(!app.rule_cache.contains_key(&project.id));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_tab_renders_promotion_proposals_without_writing_repo() {
+    let (mut app, project, snapshot, root) = map_test_app("kn-442-ui", &[3]);
+    let mut entries = snapshot.entries.clone();
+    entries[0].kind = KnowledgeKind::Pitfall;
+    entries[0].verified = true;
+    entries[0].recurrences = 1;
+    let updated = Arc::new(KnowledgeSnapshot {
+        entries,
+        ..(*snapshot).clone()
+    });
+    let view = app.knowledge.views.get_mut(&project.id).unwrap();
+    view.snapshot = Some(updated.clone());
+    view.map_for = Some(updated);
+
+    app.knowledge.layout_mode = KnowledgeLayoutMode::List;
+    let texts = knowledge_tab_texts(&mut app, &project);
+    let heading = tf!("ルール反映の提案 ({count})", count = 1);
+    assert!(
+        texts.iter().any(|text| text == &heading),
+        "missing proposal heading {heading:?}: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == tr("確認して反映…")),
+        "missing review button: {texts:?}"
+    );
+    assert!(!project.path.join(AGENTS_MD_FILENAME).exists());
+    assert!(!project.path.join(PROMPT_TEMPLATES_RELATIVE_DIR).exists());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn r1_right_pane_file_actions_matrix() {
+    use RightPaneFileAction as A;
+
+    for deleted in ["D", "AD", " D"] {
+        assert!(is_deleted_git_status(deleted), "{deleted}");
+    }
+    for non_deleted in ["M", "A", "??", "R ", "MM", ""] {
+        assert!(!is_deleted_git_status(non_deleted), "{non_deleted}");
+    }
+
+    let expected_ides = ExternalIde::ALL
+        .into_iter()
+        .filter(|ide| *ide != ExternalIde::Finder)
+        .map(A::OpenInExternalIde)
+        .collect::<Vec<_>>();
+
+    // 1. Normal file (no preview, no diff).
+    let normal = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: false,
+        can_preview: false,
+    });
+    let mut expected_normal = vec![
+        A::Open,
+        A::OpenInNewWindow,
+        A::OpenInSplit,
+        A::RevealInFinder,
+        A::OpenWithDefaultApp,
+    ];
+    expected_normal.extend(expected_ides.iter().copied());
+    expected_normal.extend([A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName]);
+    assert_eq!(normal, expected_normal);
+
+    // 2. Previewable file (.md / .png).
+    let previewable = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: false,
+        can_preview: true,
+    });
+    assert!(previewable.contains(&A::Preview));
+    assert!(!previewable.contains(&A::OpenDiff));
+
+    // 3. Modified file (has_diff: true).
+    let modified = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: true,
+        can_preview: true,
+    });
+    assert!(modified.contains(&A::Preview));
+    assert!(modified.contains(&A::OpenDiff));
+
+    // 4. Deleted file (has_diff: true vs false).
+    let deleted_with_diff = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: true,
+        has_diff: true,
+        can_preview: true,
+    });
+    assert_eq!(
+        deleted_with_diff,
+        vec![
+            A::OpenDiff,
+            A::CopyAbsolutePath,
+            A::CopyRelativePath,
+            A::CopyFileName,
+        ]
+    );
+    let deleted_no_diff = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: true,
+        has_diff: false,
+        can_preview: false,
+    });
+    assert_eq!(
+        deleted_no_diff,
+        vec![A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName,]
+    );
+
+    // 5. Directory.
+    let dir_actions = right_pane_file_actions(RightPaneFileContext {
+        is_dir: true,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: true,
+        can_preview: true,
+    });
+    let mut expected_dir = vec![A::ToggleExpand, A::RevealInFinder];
+    expected_dir.extend(expected_ides);
+    expected_dir.extend([A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName]);
+    assert_eq!(dir_actions, expected_dir);
+    assert!(!dir_actions.contains(&A::Open));
+    assert!(!dir_actions.contains(&A::OpenInNewWindow));
+    assert!(!dir_actions.contains(&A::OpenInSplit));
+    assert!(!dir_actions.contains(&A::OpenWithDefaultApp));
+}
+
+#[test]
+fn r1_right_pane_context_menu_localization_and_surfaces() {
+    let expected_labels = [
+        (
+            Language::Ja,
+            "Operon で開く",
+            "新しいウィンドウで開く",
+            "右に分割して開く",
+            "プレビューを開く",
+            "差分を見る",
+            "Finder で表示",
+            "既定のアプリで開く",
+            "外部エディタで開く",
+            "パスをコピー",
+            "相対パスをコピー",
+            "ファイル名をコピー",
+            "展開",
+            "折りたたむ",
+            "フォルダ名をコピー",
+        ),
+        (
+            Language::En,
+            "Open in Operon",
+            "Open in new window",
+            "Open in split right",
+            "Open preview",
+            "View diff",
+            "Show in Finder",
+            "Open in default app",
+            "Open in external editor",
+            "Copy path",
+            "Copy relative path",
+            "Copy file name",
+            "Expand",
+            "Collapse",
+            "Copy folder name",
+        ),
+        (
+            Language::Ko,
+            "Operon에서 열기",
+            "새 창에서 열기",
+            "오른쪽 분할로 열기",
+            "미리보기 열기",
+            "diff 보기",
+            "Finder에서 보기",
+            "기본 앱으로 열기",
+            "외부 편집기에서 열기",
+            "경로 복사",
+            "상대 경로 복사",
+            "파일 이름 복사",
+            "펼치기",
+            "접기",
+            "폴더 이름 복사",
+        ),
+    ];
+
+    for (
+        lang,
+        open_lbl,
+        new_win_lbl,
+        split_lbl,
+        preview_lbl,
+        diff_lbl,
+        finder_lbl,
+        default_app_lbl,
+        ext_ide_lbl,
+        copy_abs_lbl,
+        copy_rel_lbl,
+        copy_file_lbl,
+        expand_lbl,
+        collapse_lbl,
+        copy_dir_lbl,
+    ) in expected_labels
+    {
+        crate::i18n::with_test_language(lang, || {
+            let palette = AppTheme::Dark.palette();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let open_menu_for = |menu_ctx: RightPaneFileContext| {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                let mut pos = egui::Pos2::ZERO;
+                let out1 = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            pos = res.rect.center();
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                );
+                drop(out1);
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                );
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                )
+            };
+
+            let file_out = open_menu_for(RightPaneFileContext {
+                is_dir: false,
+                is_expanded: false,
+                is_deleted: false,
+                has_diff: true,
+                can_preview: true,
+            });
+            for label in [
+                open_lbl,
+                new_win_lbl,
+                split_lbl,
+                preview_lbl,
+                diff_lbl,
+                finder_lbl,
+                default_app_lbl,
+                ext_ide_lbl,
+                copy_abs_lbl,
+                copy_rel_lbl,
+                copy_file_lbl,
+            ] {
+                assert!(
+                    !drawn_text_rects(&file_out, |t| t == label).is_empty(),
+                    "missing {label:?} in {lang:?}"
+                );
+            }
+
+            let dir_collapsed_out = open_menu_for(RightPaneFileContext {
+                is_dir: true,
+                is_expanded: false,
+                is_deleted: false,
+                has_diff: false,
+                can_preview: false,
+            });
+            assert!(!drawn_text_rects(&dir_collapsed_out, |t| t == expand_lbl).is_empty());
+            assert!(!drawn_text_rects(&dir_collapsed_out, |t| t == copy_dir_lbl).is_empty());
+
+            let dir_expanded_out = open_menu_for(RightPaneFileContext {
+                is_dir: true,
+                is_expanded: true,
+                is_deleted: false,
+                has_diff: false,
+                can_preview: false,
+            });
+            assert!(!drawn_text_rects(&dir_expanded_out, |t| t == collapse_lbl).is_empty());
+        });
+    }
+
+    // Verify all 4 right-pane surfaces open context menus on right-click in Ja.
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, project, session_id) =
+            terminal_293_fixture("r1-surfaces");
+        fs::write(project_path.join("README.md"), "# Hello\n").unwrap();
+        let scan = FileScanSnapshot {
+            paths: vec![PathBuf::from("README.md"), PathBuf::from("src/lib.rs")],
+            truncated: false,
+            unreadable_directories: 0,
+        };
+        app.file_cache.insert(project.id, scan);
+        app.git_changes_cache.insert(
+            project.id,
+            Ok(GitChangesSnapshot {
+                status: " M src/lib.rs\n D gone.rs\n".into(),
+                files: vec![
+                    ChangedFile {
+                        status: "M".into(),
+                        path: "src/lib.rs".into(),
+                    },
+                    ChangedFile {
+                        status: "D".into(),
+                        path: "gone.rs".into(),
+                    },
+                ],
+            }),
+        );
+        app.resolved_paths.insert(
+            "README.md".into(),
+            Some(project_path.join("README.md").canonicalize().unwrap()),
+        );
+        app.resolved_paths_generation = 1;
+
+        let palette = AppTheme::Dark.palette();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0));
+        let session = app.store.sessions[0].clone();
+
+        let right_click_and_check =
+            |draw: &mut dyn FnMut(&mut egui::Ui),
+             target_text: &str,
+             expected_menu_items: &[&str],
+             unexpected_menu_items: &[&str]| {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                let out1 = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                let pos = drawn_text_rects(&out1, |t| t == target_text)
+                    .into_iter()
+                    .next()
+                    .map(|r| r.center());
+                let hit = pos.unwrap_or_else(|| panic!("target {target_text:?} not drawn"));
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(hit),
+                            egui::Event::PointerButton {
+                                pos: hit,
+                                button: egui::PointerButton::Secondary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos: hit,
+                                button: egui::PointerButton::Secondary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                let out_menu = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                for expected in expected_menu_items {
+                    assert!(
+                        !drawn_text_rects(&out_menu, |t| t == *expected).is_empty(),
+                        "expected {expected:?} in menu for {target_text:?}"
+                    );
+                }
+                for unexpected in unexpected_menu_items {
+                    assert!(
+                        drawn_text_rects(&out_menu, |t| t == *unexpected).is_empty(),
+                        "unexpected {unexpected:?} in menu for {target_text:?}"
+                    );
+                }
+            };
+
+        // Surface 1: File tree (project_rooted = true vs worktree project_rooted = false).
+        let tree = build_file_tree(&[PathBuf::from("README.md"), PathBuf::from("src/lib.rs")]);
+        let collapsed: HashSet<(Uuid, PathBuf)> = HashSet::new();
+        let mut expanded: HashSet<(Uuid, PathBuf)> = HashSet::new();
+        expanded.insert((project.id, PathBuf::from("src")));
+        let badges = app.git_status_badge_map(project.id).into_owned();
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "lib.rs",
+            &[
+                "Operon で開く",
+                "新しいウィンドウで開く",
+                "右に分割して開く",
+                "差分を見る",
+            ],
+            &["プレビューを開く"],
+        );
+        // Right-clicking on the status badge ("M") of a file tree row also opens the context menu.
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "M",
+            &[
+                "Operon で開く",
+                "新しいウィンドウで開く",
+                "右に分割して開く",
+                "差分を見る",
+            ],
+            &["プレビューを開く"],
+        );
+        // Worktree-rooted file tree omits "差分を見る".
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        false,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "lib.rs",
+            &["Operon で開く", "新しいウィンドウで開く"],
+            &["差分を見る"],
+        );
+        // Directory entry in file tree.
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &collapsed,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "src",
+            &["展開", "Finder で表示", "フォルダ名をコピー"],
+            &["Operon で開く", "新しいウィンドウで開く"],
+        );
+
+        // Surface 2: Search filter results in ui_session_files_tab.
+        app.session_file_filter = "lib".into();
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_files_tab(ui, &session, project.id, false, palette, 400.0);
+                });
+            },
+            "lib.rs  src",
+            &["Operon で開く", "新しいウィンドウで開く", "差分を見る"],
+            &[],
+        );
+
+        // Surface 3: Touched files in ui_session_files_tab.
+        app.session_file_filter.clear();
+        app.session_filter_results = None;
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_files_tab(ui, &session, project.id, false, palette, 400.0);
+                });
+            },
+            "README.md",
+            &[
+                "Operon で開く",
+                "プレビューを開く",
+                "新しいウィンドウで開く",
+            ],
+            &[],
+        );
+
+        // Surface 4: Changes tab (modified vs deleted file).
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_changes_tab(ui, &session, project.id, palette, false, 400.0);
+                });
+            },
+            "lib.rs  src",
+            &["Operon で開く", "新しいウィンドウで開く", "差分を見る"],
+            &[],
+        );
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_changes_tab(ui, &session, project.id, palette, false, 400.0);
+                });
+            },
+            "gone.rs",
+            &[
+                "差分を見る",
+                "パスをコピー",
+                "相対パスをコピー",
+                "ファイル名をコピー",
+            ],
+            &["Operon で開く", "新しいウィンドウで開く", "Finder で表示"],
+        );
+
+        let _ = session_id;
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn r1_apply_right_pane_file_action_behavior() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, project, session_id) = terminal_293_fixture("r1-actions");
+        app.suppress_system_actions_for_test = true;
+        fs::write(project_path.join("README.md"), "# Readme\n").unwrap();
+        fs::write(project_path.join("src/extra.rs"), "pub fn hi() {}\n").unwrap();
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let palette = AppTheme::Dark.palette();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+
+        // 1. Open navigates main workspace.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::Open,
+            &ctx,
+        );
+        assert_eq!(
+            app.active_document.as_ref().map(|d| d.path.clone()),
+            Some(PathBuf::from("src/lib.rs"))
+        );
+
+        // 2. OpenInNewWindow opens DetachedDocumentWindow without replacing main workspace terminal tab.
+        app.workspace.open_over(WorkspaceTab::Session(session_id));
+        app.active_document = None;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        assert_eq!(app.detached_documents.len(), 1);
+        assert_eq!(
+            app.detached_documents[0].id.path,
+            PathBuf::from("README.md")
+        );
+        assert_eq!(app.detached_documents[0].view, EditorView::Preview);
+        assert_eq!(
+            app.workspace.groups[0]
+                .tabs
+                .get(app.workspace.groups[0].active),
+            Some(&WorkspaceTab::Session(session_id)),
+            "main workspace terminal tab must remain active"
+        );
+        assert_eq!(app.active_document, None);
+
+        // Repeat call focuses existing detached window rather than opening a duplicate.
+        app.detached_documents[0].focus_requested = false;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        assert_eq!(app.detached_documents.len(), 1);
+        assert!(app.detached_documents[0].focus_requested);
+
+        // Wait for FileOpen background load, then render via ui_detached_document_windows.
+        let doc_id = app.detached_documents[0].id.clone();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(doc_id.clone()),
+            Duration::from_secs(5),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_det = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let main_btn = drawn_text_rect(&out_det, |t| t == "メインで開く")
+            .expect("メインで開く button must render in detached window");
+        assert!(drawn_text_rect(&out_det, |t| t == "閉じる").is_some());
+
+        // Clicking "メインで開く" navigates main workspace and closes detached window.
+        let hit = main_btn.center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(hit),
+                    egui::Event::PointerButton {
+                        pos: hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert_eq!(
+            app.active_document.as_ref().map(|d| d.path.clone()),
+            Some(PathBuf::from("README.md"))
+        );
+
+        // Opening another detached window and clicking "閉じる" cleans up unmodified buffer.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        let extra_id = app.detached_documents[0].id.clone();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(extra_id.clone()),
+            Duration::from_secs(5),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_close = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let close_hit = drawn_text_rect(&out_close, |t| t == "閉じる")
+            .expect("閉じる button must render")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(close_hit),
+                    egui::Event::PointerButton {
+                        pos: close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert!(
+            app.document_index(&extra_id).is_none(),
+            "closing unmodified detached window must clean up open_documents"
+        );
+
+        // Modified detached-only window blocks closing with unsaved-changes notice, while "メインで開く" still moves it cleanly.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(extra_id.clone()),
+            Duration::from_secs(5),
+        );
+        let mod_idx = app.document_index(&extra_id).unwrap();
+        app.open_documents[mod_idx].buffer.push_str("// unsaved\n");
+        assert_ne!(
+            app.open_documents[mod_idx].buffer,
+            app.open_documents[mod_idx].disk
+        );
+        app.notice = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_mod = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let mod_close_hit = drawn_text_rect(&out_mod, |t| t == "閉じる")
+            .expect("閉じる button must render for modified detached window")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mod_close_hit),
+                    egui::Event::PointerButton {
+                        pos: mod_close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: mod_close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert_eq!(
+            app.detached_documents.len(),
+            1,
+            "modified detached-only window must stay open on close"
+        );
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("未保存の変更があります。保存するか、ディスクから読み直してから閉じてください。")
+        );
+        let mod_main_hit = drawn_text_rect(&out_mod, |t| t == "メインで開く")
+            .expect("メインで開く button must render for modified detached window")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mod_main_hit),
+                    egui::Event::PointerButton {
+                        pos: mod_main_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: mod_main_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert_eq!(app.active_document.as_ref(), Some(&extra_id));
+        let mod_idx = app.document_index(&extra_id).unwrap();
+        assert_ne!(
+            app.open_documents[mod_idx].buffer,
+            app.open_documents[mod_idx].disk
+        );
+        app.open_documents[mod_idx].buffer = app.open_documents[mod_idx].disk.clone();
+        app.close_document(&extra_id);
+        app.workspace
+            .close(&WorkspaceTab::Document(extra_id.clone()));
+        app.active_document = None;
+
+        // 3. OpenInSplit splits workspace right and switches from ProjectTab::Files to Page::Sessions.
+        app.page = Page::Project;
+        app.project_tab = ProjectTab::Files;
+        app.dock_area = Some(screen);
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInSplit,
+            &ctx,
+        );
+        assert_eq!(app.page, Page::Sessions);
+        assert_eq!(app.workspace.groups.len(), 2);
+        let focused_group = app
+            .workspace
+            .groups
+            .iter()
+            .find(|g| Some(g.id) == app.workspace.focused)
+            .unwrap();
+        assert_eq!(
+            focused_group.tabs.get(focused_group.active),
+            Some(&WorkspaceTab::Document(extra_id))
+        );
+
+        // 4. Preview sets EditorView::Preview.
+        app.editor_view = EditorView::Edit;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::Preview,
+            &ctx,
+        );
+        assert_eq!(app.editor_view, EditorView::Preview);
+
+        // 5. OpenDiff sets EditorView::Diff, including deleted project_rooted file with read_only.is_some().
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("deleted_only.rs"),
+            false,
+            RightPaneFileAction::OpenDiff,
+            &ctx,
+        );
+        assert_eq!(app.editor_view, EditorView::Diff);
+        let deleted_id = app.active_document.clone().unwrap();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(deleted_id.clone()),
+            Duration::from_secs(5),
+        );
+        let deleted_idx = app.document_index(&deleted_id).unwrap();
+        assert!(
+            app.open_documents[deleted_idx].read_only.is_some(),
+            "missing deleted file sets read_only"
+        );
+        app.git_diff_cache.insert(
+            (project.id, Some("deleted_only.rs".into())),
+            Ok("diff --git a/deleted_only.rs b/deleted_only.rs\ndeleted file mode 100644\n--- a/deleted_only.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n".into()),
+        );
+        let out_diff = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_editor_body(ui, &project, palette, 500.0, false);
+                });
+            },
+        );
+        assert!(
+            !drawn_text_rects(&out_diff, |t| t.contains("old")).is_empty(),
+            "deleted file with read_only.is_some() must still render Diff view"
+        );
+
+        // 6. ToggleExpand toggles expanded_directories.
+        let dir_rel = PathBuf::from("src");
+        assert!(!app
+            .expanded_directories
+            .contains(&(project.id, dir_rel.clone())));
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            dir_rel.clone(),
+            true,
+            RightPaneFileAction::ToggleExpand,
+            &ctx,
+        );
+        assert!(app
+            .expanded_directories
+            .contains(&(project.id, dir_rel.clone())));
+
+        // 7. System actions record exact (action, Some(abs_path)) without spawning GUI apps.
+        let abs_lib = project_path.join("src/lib.rs");
+        app.recorded_system_actions.clear();
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::RevealInFinder,
+            &ctx,
+        );
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::OpenWithDefaultApp,
+            &ctx,
+        );
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::OpenInExternalIde(ExternalIde::VsCode),
+            &ctx,
+        );
+        assert_eq!(
+            app.recorded_system_actions,
+            vec![
+                ("Finder で表示".to_owned(), Some(abs_lib.clone())),
+                ("既定のアプリで開く".to_owned(), Some(abs_lib.clone())),
+                ("VS Code で開く".to_owned(), Some(abs_lib.clone())),
+            ]
+        );
+
+        // 8. Copy actions copy expected string and set brief notice.
+        let copied_texts = |out: &egui::FullOutput| {
+            out.platform_output
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let out_abs = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyAbsolutePath,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_abs), vec![abs_lib.display().to_string()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("パスをコピーしました。")
+        );
+
+        let out_rel = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyRelativePath,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_rel), vec!["src/lib.rs".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("相対パスをコピーしました。")
+        );
+
+        let out_fname = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyFileName,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_fname), vec!["lib.rs".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("ファイル名をコピーしました。")
+        );
+
+        let out_dname = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src"),
+                true,
+                RightPaneFileAction::CopyFileName,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_dname), vec!["src".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("フォルダ名をコピーしました。")
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn r2_terminal_targets_enhanced_recognition() {
+    // 1. prefix:path recovery & URL prefix recovery.
+    assert_eq!(
+        terminal_targets("error:src/main.rs:10"),
+        vec![TerminalTarget {
+            column: 6,
+            columns: "src/main.rs:10".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/main.rs".into(),
+                line: Some(10),
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("file:README.md"),
+        vec![TerminalTarget {
+            column: 5,
+            columns: "README.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "README.md".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("error:https://example.com"),
+        vec![TerminalTarget {
+            column: 6,
+            columns: "https://example.com".len(),
+            kind: TerminalTargetKind::Url("https://example.com".into()),
+        }]
+    );
+    assert!(terminal_targets("xhttp://nope").is_empty());
+
+    // 2. UTF-8 paths + particle boundaries + display column offsets.
+    let utf8_cases = [
+        ("docs/設計書.md", "docs/設計書.md", None),
+        ("메모/note.txt", "메모/note.txt", None),
+        ("src/app.rsを作成", "src/app.rs", None),
+        ("docs/設計.mdです", "docs/設計.md", None),
+        ("日本語/src/main.rs", "日本語/src/main.rs", None),
+    ];
+    for (input, expected_path, expected_line) in utf8_cases {
+        let paths: Vec<_> = terminal_targets(input)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            vec![(expected_path.to_owned(), expected_line)],
+            "input: {input:?}"
+        );
+    }
+    let multi_utf8 = terminal_targets("docs/設計書.md and src/main.rs");
+    assert_eq!(multi_utf8.len(), 2);
+    assert_eq!(
+        multi_utf8[0],
+        TerminalTarget {
+            column: 0,
+            columns: terminal_display_columns("docs/設計書.md"),
+            kind: TerminalTargetKind::Path {
+                path: "docs/設計書.md".into(),
+                line: None,
+            },
+        }
+    );
+    assert_eq!(
+        multi_utf8[1],
+        TerminalTarget {
+            column: terminal_display_columns("docs/設計書.md and "),
+            columns: "src/main.rs".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/main.rs".into(),
+                line: None,
+            },
+        }
+    );
+
+    // 3. /@ scoped paths vs @mention vs email.
+    assert_eq!(
+        terminal_targets("node_modules/@types/node/index.d.ts"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: "node_modules/@types/node/index.d.ts".len(),
+            kind: TerminalTargetKind::Path {
+                path: "node_modules/@types/node/index.d.ts".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("@src/app.rs"),
+        vec![TerminalTarget {
+            column: 1,
+            columns: "src/app.rs".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/app.rs".into(),
+                line: None,
+            },
+        }]
+    );
+    assert!(terminal_targets("user@example.com").is_empty());
+
+    // 4. Quoted & backslash-escaped space paths + prose fallback.
+    assert_eq!(
+        terminal_targets(r#""docs/my file.md""#),
+        vec![TerminalTarget {
+            column: 1,
+            columns: "docs/my file.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "docs/my file.md".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets(r"docs/my\ file.md"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: r"docs/my\ file.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "docs/my file.md".into(),
+                line: None,
+            },
+        }]
+    );
+    let prose_quoted: Vec<_> = terminal_targets(r#""Read src/app.rs and check foo.rs""#)
+        .into_iter()
+        .filter_map(|t| match t.kind {
+            TerminalTargetKind::Path { path, .. } => Some(path),
+            TerminalTargetKind::Url(_) => None,
+        })
+        .collect();
+    assert_eq!(prose_quoted, vec!["src/app.rs", "foo.rs"]);
+
+    for (input, expected_path, expected_line) in [
+        ("`cat src/app.rs`", "src/app.rs", None),
+        ("`git diff src/main.rs`", "src/main.rs", None),
+        ("\"Failed in src/main.rs:42\"", "src/main.rs", Some(42)),
+        ("\"Check README.md\"", "README.md", None),
+        ("'Open src/lib.rs'", "src/lib.rs", None),
+        (
+            "\"/Users/Alice Smith/my doc.md\"",
+            "/Users/Alice Smith/my doc.md",
+            None,
+        ),
+    ] {
+        let got: Vec<_> = terminal_targets(input)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![(expected_path.to_owned(), expected_line)],
+            "quoted command/prose/spaced-path mismatch for {input}"
+        );
+    }
+
+    // 5. #L<line>, #L<line>C<col>, #L<line>-L<end> suffixes.
+    for (input, exp_line) in [
+        ("src/app.rs#L42", Some(42)),
+        ("src/app.rs#L10C2", Some(10)),
+        ("src/app.rs#L10-L20", Some(10)),
+    ] {
+        assert_eq!(
+            terminal_targets(input),
+            vec![TerminalTarget {
+                column: 0,
+                columns: input.len(),
+                kind: TerminalTargetKind::Path {
+                    path: "src/app.rs".into(),
+                    line: exp_line,
+                },
+            }],
+            "input: {input}"
+        );
+    }
+
+    // 6. file://localhost/...%20... decoding.
+    assert_eq!(
+        terminal_targets("file://localhost/tmp/my%20dir/file.txt:12"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: "file://localhost/tmp/my%20dir/file.txt:12".len(),
+            kind: TerminalTargetKind::Path {
+                path: "/tmp/my dir/file.txt".into(),
+                line: Some(12),
+            },
+        }]
+    );
+
+    // 7. Rejected tokens must stay rejected.
+    for rejected in ["1.2.3", "src/", "xhttp://nope"] {
+        assert!(
+            terminal_targets(rejected).is_empty(),
+            "expected empty targets for {rejected:?}"
+        );
+    }
+}
+
+#[test]
+fn r2_wrapped_terminal_lines_and_grid_hover() {
+    // 1. Long wrapped path across 2 rows in a 24-col TerminalEngine.
+    let long_rel = "very_long_subdir_name/nested_dir/target_file.rs";
+    let mut engine = TerminalEngine::new(24, 6, 5_000, false);
+    engine.feed(long_rel.as_bytes());
+    let group = engine
+        .wrapped_row_group(1)
+        .expect("row 1 must join wrapped row 0");
+    assert_eq!(group.text, long_rel);
+    let targets = terminal_targets(&group.text);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        group.visible_segments(targets[0].column, targets[0].columns),
+        vec![(0, 0, 24), (1, 0, long_rel.len() - 24)]
+    );
+
+    // 2. LEADING_WIDE_CHAR_SPACER edge case when a 2-col CJK char wraps from col 23 to row 1.
+    let mut wide_engine = TerminalEngine::new(24, 6, 5_000, false);
+    let prefix = "x".repeat(23);
+    let wide_line = format!("{prefix}日/docs/app.rs");
+    wide_engine.feed(wide_line.as_bytes());
+    let wide_group = wide_engine
+        .wrapped_row_group(1)
+        .expect("wide wrap must join row 0 and row 1");
+    assert_eq!(wide_group.text, wide_line);
+    assert_eq!(wide_group.slices[0].logical_col_end, 23);
+    assert_eq!(wide_group.slices[1].logical_col_start, 23);
+
+    // 3. paint_terminal_grid underlines BOTH wrapped rows and detects hovered_target on row 1.
+    let ctx = terminal_grid_context();
+    let palette = AppTheme::Dark.palette();
+    let mut resolved = HashMap::new();
+    resolved.insert(
+        long_rel.to_owned(),
+        Some(PathBuf::from("/tmp/target_file.rs")),
+    );
+    let mut cache = TerminalGridRenderCache::default();
+    let mut grid = egui::Rect::NOTHING;
+    let mut cell = egui::Vec2::ZERO;
+
+    let mut frame =
+        |events: Vec<egui::Event>, grid_out: &mut egui::Rect, cell_out: &mut egui::Vec2| {
+            let mut hovered = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let c = terminal_cell_size(ui);
+                        let paint = paint_terminal_grid(
+                            ui,
+                            &engine,
+                            egui::vec2(400.0, 6.0 * c.y),
+                            0.0,
+                            c,
+                            true,
+                            true,
+                            "",
+                            TerminalSearchOverlay {
+                                matches: &[],
+                                current: None,
+                                scroll_to: None,
+                                palette,
+                            },
+                            &mut TerminalLinkOverlay {
+                                resolved: &resolved,
+                                unresolved: &mut Vec::new(),
+                                palette,
+                                raw_output: None,
+                            },
+                            AppTheme::default(),
+                            &mut cache,
+                            palette,
+                        );
+                        *grid_out = paint.grid_rect;
+                        *cell_out = c;
+                        hovered = paint.hovered_target;
+                    });
+                },
+            );
+            (output, hovered)
+        };
+
+    let _ = frame(Vec::new(), &mut grid, &mut cell);
+    let hover_row1 = grid.min + egui::vec2(3.5 * cell.x, 1.5 * cell.y);
+    let (hover_out, hovered) = frame(
+        vec![egui::Event::PointerMoved(hover_row1)],
+        &mut grid,
+        &mut cell,
+    );
+    assert_eq!(
+        hovered,
+        Some(TerminalTargetKind::Path {
+            path: long_rel.to_owned(),
+            line: None,
+        })
+    );
+    let underlines: Vec<_> = hover_out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke }
+                if stroke.color == palette.accent_text =>
+            {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        underlines.len(),
+        2,
+        "hovering wrapped path must draw underline segments on both rows"
+    );
+}
+
+#[test]
+fn r2_resolve_terminal_session_path_with_cwd_and_split_panes() {
+    let root = temporary_directory("r2-cwd-split");
+    let proj1 = root.join("proj1");
+    let subdir = proj1.join("packages/web");
+    let shared = proj1.join("packages/shared");
+    let proj2 = root.join("proj2");
+    let external = root.join("outside.txt");
+    fs::create_dir_all(subdir.join("src")).unwrap();
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&proj2).unwrap();
+    fs::write(subdir.join("src/index.ts"), "export {};\n").unwrap();
+    fs::write(shared.join("file.rs"), "pub fn shared() {}\n").unwrap();
+    fs::write(&external, "outside\n").unwrap();
+    fs::write(proj2.join("only_p2.rs"), "fn p2() {}\n").unwrap();
+    fs::write(proj1.join("same_name.rs"), "fn p1() {}\n").unwrap();
+
+    let proj1_c = proj1.canonicalize().unwrap();
+    let subdir_c = subdir.canonicalize().unwrap();
+    let proj2_c = proj2.canonicalize().unwrap();
+
+    // 1. Subdir relative + ../shared/file.rs inside project vs ../outside.txt outside project.
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "src/index.ts"
+        ),
+        Some(subdir_c.join("src/index.ts"))
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "../shared/file.rs"
+        ),
+        Some(shared.canonicalize().unwrap().join("file.rs"))
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "../../outside.txt"
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&proj1_c),
+            Some(&proj1_c),
+            "../outside.txt"
+        ),
+        None
+    );
+
+    // 2. Live PaneFacts::cwd update invalidates negative misses and resolves subdir path.
+    let mut app = test_app(root.join("store.json"));
+    let p1 = Project {
+        id: Uuid::new_v4(),
+        name: "p1".into(),
+        path: proj1_c.clone(),
+        added_at: 0,
+    };
+    let p2 = Project {
+        id: Uuid::new_v4(),
+        name: "p2".into(),
+        path: proj2_c.clone(),
+        added_at: 0,
+    };
+    let pathless = Project {
+        id: UNSORTED_PROJECT_ID,
+        name: "未分類".into(),
+        path: PathBuf::new(),
+        added_at: 0,
+    };
+    app.store
+        .projects
+        .extend([p1.clone(), p2.clone(), pathless]);
+
+    let mut s1 = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s1.project_id = p1.id;
+    let mut s2 = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s2.project_id = p2.id;
+    let mut s_unsorted = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s_unsorted.project_id = UNSORTED_PROJECT_ID;
+    let (s1_id, s2_id, s_unsorted_id) = (s1.id, s2.id, s_unsorted.id);
+    app.store.sessions.extend([s1, s2, s_unsorted]);
+    app.selected_session = Some(s1_id);
+
+    app.unresolved_paths.push("src/index.ts".into());
+    app.resolve_terminal_paths();
+    assert_eq!(app.resolved_paths.get("src/index.ts"), Some(&None));
+
+    app.update_pane_cwd(s1_id, subdir_c.clone());
+    app.unresolved_paths.push("src/index.ts".into());
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.resolved_paths.get("src/index.ts"),
+        Some(&Some(subdir_c.join("src/index.ts")))
+    );
+
+    // 3. Unfocused split pane resolution & pane_negative_path_probed_at isolation.
+    // s2 probes "only_p2.rs" and "same_name.rs" (which exists in s1 but NOT in s2).
+    app.unresolved_pane_paths.push((s2_id, "only_p2.rs".into()));
+    app.unresolved_pane_paths
+        .push((s2_id, "same_name.rs".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s2_id].get("only_p2.rs"),
+        Some(&Some(proj2_c.join("only_p2.rs")))
+    );
+    assert_eq!(
+        app.terminal_path_caches[&s2_id].get("same_name.rs"),
+        Some(&None)
+    );
+    assert!(app
+        .pane_negative_path_probed_at
+        .contains_key(&(s2_id, "same_name.rs".into())));
+    // Negative miss in s2 must not prevent s1 from resolving "same_name.rs".
+    app.unresolved_pane_paths
+        .push((s1_id, "same_name.rs".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s1_id].get("same_name.rs"),
+        Some(&Some(proj1_c.join("same_name.rs")))
+    );
+
+    // 4. Pathless / 「未分類」 session resolves absolute and cwd-relative paths.
+    app.update_pane_cwd(s_unsorted_id, subdir_c.clone());
+    let ext_abs = external.canonicalize().unwrap();
+    app.unresolved_pane_paths
+        .push((s_unsorted_id, ext_abs.display().to_string()));
+    app.unresolved_pane_paths
+        .push((s_unsorted_id, "src/index.ts".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s_unsorted_id].get(&ext_abs.display().to_string()),
+        Some(&Some(ext_abs))
+    );
+    assert_eq!(
+        app.terminal_path_caches[&s_unsorted_id].get("src/index.ts"),
+        Some(&Some(subdir_c.join("src/index.ts")))
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn r2_open_clicked_terminal_target_for_dispatch_and_context_menu() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, _project, session_id) =
+            terminal_293_fixture("r2-dispatch-menu");
+        app.suppress_system_actions_for_test = true;
+
+        fs::write(project_path.join("report.html"), "<h1>Hi</h1>\n").unwrap();
+        fs::write(project_path.join("clip.mp4"), b"mp4").unwrap();
+        fs::write(project_path.join("song.mp3"), b"mp3").unwrap();
+        fs::write(project_path.join("spec.pdf"), b"%PDF").unwrap();
+        fs::write(project_path.join("bundle.zip"), b"PK").unwrap();
+        fs::write(project_path.join("README.md"), "# Doc\n").unwrap();
+        fs::write(
+            project_path.join("logo.png"),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+        )
+        .unwrap();
+        fs::write(project_path.join("photo.heic"), b"heic").unwrap();
+        let ext_dir = root.join("external");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let ext_rs = ext_dir.join("outside.rs");
+        fs::write(&ext_rs, "fn outside() {}\n").unwrap();
+        let ext_rs_c = ext_rs.canonicalize().unwrap();
+
+        let cmd = egui::Modifiers::COMMAND;
+
+        // 1. System-dispatched file kinds.
+        for (rel, expected_action) in [
+            ("report.html", "ブラウザで開く"),
+            ("clip.mp4", "動画ソフトで再生"),
+            ("song.mp3", "オーディオプレーヤーで再生"),
+            ("spec.pdf", "既定のアプリで開く"),
+            ("bundle.zip", "既定のアプリで開く"),
+            ("photo.heic", "既定のアプリで開く"),
+        ] {
+            app.recorded_system_actions.clear();
+            app.open_clicked_terminal_target_for(
+                session_id,
+                &cmd,
+                TerminalTargetKind::Path {
+                    path: rel.into(),
+                    line: None,
+                },
+            );
+            assert_eq!(
+                app.recorded_system_actions,
+                vec![(
+                    expected_action.to_owned(),
+                    Some(project_path.join(rel).canonicalize().unwrap()),
+                )],
+                "dispatch mismatch for {rel}"
+            );
+        }
+
+        // External CodeOrText falls back to open_path_or_reveal rather than failing.
+        app.recorded_system_actions.clear();
+        app.open_clicked_terminal_target_for(
+            session_id,
+            &cmd,
+            TerminalTargetKind::Path {
+                path: ext_rs_c.display().to_string(),
+                line: None,
+            },
+        );
+        assert_eq!(
+            app.recorded_system_actions,
+            vec![("既定のアプリで開く".to_owned(), Some(ext_rs_c))]
+        );
+
+        // In-project CodeOrText, Markdown, Image open inside Operon without system action.
+        app.recorded_system_actions.clear();
+        for (rel, expected_view) in [
+            ("src/lib.rs", EditorView::Edit),
+            ("README.md", EditorView::Preview),
+            ("logo.png", EditorView::Preview),
+        ] {
+            app.open_clicked_terminal_target_for(
+                session_id,
+                &cmd,
+                TerminalTargetKind::Path {
+                    path: rel.into(),
+                    line: None,
+                },
+            );
+            assert_eq!(
+                app.active_document.as_ref().map(|d| d.path.clone()),
+                Some(PathBuf::from(rel))
+            );
+            assert_eq!(app.editor_view, expected_view);
+        }
+        assert!(app.recorded_system_actions.is_empty());
+
+        // 2. extract_selected_terminal_path.
+        assert_eq!(
+            extract_selected_terminal_path(r#""docs/my file.md""#),
+            Some(("docs/my file.md".into(), None))
+        );
+        assert_eq!(
+            extract_selected_terminal_path(r"docs/my\ file.md"),
+            Some(("docs/my file.md".into(), None))
+        );
+        assert_eq!(
+            extract_selected_terminal_path("file://localhost/tmp/a%20b.rs#L12"),
+            Some(("/tmp/a b.rs".into(), Some(12)))
+        );
+        assert_eq!(
+            extract_selected_terminal_path("src/a.rs and src/b.rs"),
+            None
+        );
+
+        // 3. ui_terminal_context_menu with cached vs uncached selected file path + screen-bound clamping.
+        use alacritty_terminal::{index::Side, selection::SelectionType};
+        app.pty_terminals
+            .ensure_static(session_id, 1, "src/lib.rs\n", (40, 4));
+        app.pty_terminals.with_engine(session_id, |engine| {
+            let start = engine.viewport_to_point(0, 0);
+            let end = engine.viewport_to_point(0, "src/lib.rs".len() - 1);
+            engine.start_selection(start, Side::Left, SelectionType::Simple);
+            engine.update_selection(end, Side::Right);
+        });
+        assert_eq!(
+            app.pty_terminals.selected_text(session_id).as_deref(),
+            Some("src/lib.rs")
+        );
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+        // Uncached selection queues into unresolved_pane_paths.
+        app.resolved_paths_session = Some(session_id);
+        app.resolved_paths.clear();
+        app.unresolved_pane_paths.clear();
+        app.terminal_context_menu = Some((session_id, egui::pos2(790.0, 590.0)));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_terminal_context_menu(ui, session_id, true);
+                });
+            },
+        );
+        assert!(
+            app.unresolved_pane_paths
+                .contains(&(session_id, "src/lib.rs".into())),
+            "uncached selected text must queue into unresolved_pane_paths"
+        );
+
+        // Cached selection shows file actions and clamps inside screen bounds.
+        app.resolved_paths.insert(
+            "src/lib.rs".into(),
+            Some(project_path.join("src/lib.rs").canonicalize().unwrap()),
+        );
+        app.terminal_context_menu = Some((session_id, egui::pos2(790.0, 590.0)));
+        let out_menu = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_terminal_context_menu(ui, session_id, true);
+                });
+            },
+        );
+        for expected in [
+            "Operon で開く",
+            "既定のアプリで開く",
+            "Finder で表示",
+            "パスをコピー",
+            "コピー",
+            "表示中のログをすべてコピー",
+        ] {
+            let rects = drawn_text_rects(&out_menu, |t| t == expected);
+            assert!(!rects.is_empty(), "missing menu item {expected:?}");
+            for r in rects {
+                assert!(
+                    screen.contains_rect(r),
+                    "menu item {expected:?} at {r:?} clipped outside {screen:?}"
+                );
+            }
+        }
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+pub(crate) fn notification_450_title_names_group_and_project() {
+    let root = temporary_directory("notification-450-title");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.store.projects[0].name = "alpha".to_owned();
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("beta"),
+        name: "beta".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    app.session_arrangement
+        .groups
+        .push(crate::app::project_groups::ProjectGroup {
+            id: Uuid::new_v4(),
+            name: "Work".to_owned(),
+            projects: vec![other],
+            folded: true,
+        });
+
+    app.store.projects.push(Project {
+        id: UNSORTED_PROJECT_ID,
+        path: root.join("unsorted"),
+        name: "未分類".to_owned(),
+        added_at: now(),
+    });
+    let unsorted_session = Uuid::new_v4();
+    let mut unsorted = test_session(unsorted_session, SessionStatus::Active);
+    unsorted.project_id = UNSORTED_PROJECT_ID;
+    app.store.sessions.push(unsorted);
+
+    let orphan_session = Uuid::new_v4();
+    let mut orphan = test_session(orphan_session, SessionStatus::Active);
+    orphan.project_id = Uuid::new_v4();
+    app.store.sessions.push(orphan);
+
+    assert_eq!(app.notification_title(second), "Work › beta");
+    assert_eq!(app.notification_title(first), "alpha");
+    assert_eq!(
+        crate::i18n::with_test_language(Language::Ja, || app.notification_title(unsorted_session)),
+        "未分類"
+    );
+    assert_eq!(
+        crate::i18n::with_test_language(Language::En, || app.notification_title(unsorted_session)),
+        "Unsorted"
+    );
+    assert_eq!(
+        crate::i18n::with_test_language(Language::Ko, || app.notification_title(unsorted_session)),
+        "미분류"
+    );
+    assert_eq!(app.notification_title(Uuid::new_v4()), APP_NAME);
+    assert_eq!(app.notification_title(orphan_session), APP_NAME);
+
+    let send_fn = include_str!("app.rs")
+        .split_once("pub(crate) fn send_notification(")
+        .and_then(|(_, rest)| rest.split_once("\n    }\n"))
+        .map(|(body, _)| body)
+        .expect("send_notification");
+    assert!(send_fn.contains("self.notification_title(session)"));
+    assert!(send_fn.contains("send_macos_notification(&title, &body, session)"));
+    assert!(!send_fn.contains("APP_NAME"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn notification_450_click_syncs_left_sidebar() {
+    let root = temporary_directory("notification-450-sync");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    let other = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other,
+        path: root.join("other"),
+        name: "other".to_owned(),
+        added_at: now(),
+    });
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == second)
+        .unwrap()
+        .project_id = other;
+    let group_id = Uuid::new_v4();
+    app.session_arrangement
+        .groups
+        .push(crate::app::project_groups::ProjectGroup {
+            id: group_id,
+            name: "Work".to_owned(),
+            projects: vec![other],
+            folded: true,
+        });
+    app.session_arrangement.unfolded.clear();
+    app.commit_session_arrangement(app.session_arrangement.clone());
+    app.open_session_in_terminal(first);
+    app.agent_filter[session_agent_filter_index("codex")] = true;
+
+    let (click_sender, click_receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(click_receiver);
+    let (handoff_sender, handoff_receiver) = std::sync::mpsc::channel();
+    app.handoffs = Some(handoff_receiver);
+    let frame = |app: &mut OperonApp| {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.open_clicked_notification(ui.ctx());
+        });
+    };
+    let fold_group_and_project = |app: &mut OperonApp| {
+        let mut arrangement = app.session_arrangement.clone();
+        arrangement
+            .groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded = true;
+        arrangement.unfolded.retain(|id| *id != other);
+        app.commit_session_arrangement(arrangement);
+        app.column_reveal = None;
+    };
+
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.is_session_on_screen(second));
+    assert_eq!(app.selected_project, Some(other));
+    assert_eq!(app.selected_session, Some(second));
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    let saved = load_session_arrangement(&app.data_file);
+    assert!(
+        !saved
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(saved.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+    assert!(!app.has_session_filters());
+    let cache = app.ensure_sidebar_view_cache();
+    let other_data = cache.projects.iter().find(|p| p.id == other).unwrap();
+    assert!(other_data.unfolded);
+    assert!(other_data.rows.iter().any(|row| row.id == second));
+
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.ui_workspace_projects(ui);
+    });
+    assert_eq!(app.column_reveal, None);
+
+    // An unread idle session hidden once opened under the NeedsYou filter clears the filter.
+    app.open_session_in_terminal(first);
+    fold_group_and_project(&mut app);
+    app.unread_hold = None;
+    app.unread_sessions.insert(second);
+    app.status_filter[SessionStatusGroup::NeedsYou.index()] = true;
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(!app.is_session_unread(second));
+    let second_record = app
+        .store
+        .sessions
+        .iter()
+        .find(|session| session.id == second)
+        .unwrap();
+    assert!(!app.session_in_status_group(second_record, SessionStatusGroup::NeedsYou));
+    assert!(!app.has_session_filters());
+    let cache = app.ensure_sidebar_view_cache();
+    assert!(cache
+        .projects
+        .iter()
+        .find(|p| p.id == other)
+        .is_some_and(|p| p.unfolded && p.rows.iter().any(|row| row.id == second)));
+
+    // A matching filter stays in place while the group and project unfold.
+    fold_group_and_project(&mut app);
+    app.agent_filter[session_agent_filter_index("claude")] = true;
+    click_sender.send(second).unwrap();
+    frame(&mut app);
+    assert!(app.has_session_filters());
+    assert!(app.agent_filter[session_agent_filter_index("claude")]);
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+
+    // A handed-off notification click also unfolds and reveals the session.
+    app.clear_session_filters();
+    fold_group_and_project(&mut app);
+    handoff_sender.send(Handoff::Open(second)).unwrap();
+    frame(&mut app);
+    assert!(
+        !app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(app.session_arrangement.unfolded.contains(&other));
+    assert_eq!(app.column_reveal, Some(second));
+
+    // An unknown session leaves folds, filters, and column_reveal untouched.
+    fold_group_and_project(&mut app);
+    app.agent_filter[session_agent_filter_index("codex")] = true;
+    click_sender.send(Uuid::new_v4()).unwrap();
+    frame(&mut app);
+    assert!(
+        app.session_arrangement
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap()
+            .folded
+    );
+    assert!(!app.session_arrangement.unfolded.contains(&other));
+    assert!(app.agent_filter[session_agent_filter_index("codex")]);
+    assert_eq!(app.column_reveal, None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn usage_limit_446_detects_plan_exhaustion_and_respects_extra_usage_and_unlimited() {
+    let ts = 1_760_000_000_u64;
+    let claude_owner = UsageOwner {
+        agent: "claude".into(),
+        account: None,
+    };
+    let codex_owner = UsageOwner {
+        agent: "codex".into(),
+        account: None,
+    };
+
+    let mut account_limits = HashMap::new();
+    let mut plan_facts = HashMap::new();
+
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts + 1800),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 45.0,
+                    resets_at: Some(ts + 86_400),
+                }),
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts - 60,
+        ),
+    );
+    let signal =
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .expect("exhausted 5h window must trigger signal");
+    assert_eq!(signal.window, UsageLimitWindow::FiveHour);
+    assert_eq!(signal.resets_at, Some(ts + 1800));
+
+    // Stale reading (> 30m) must not trigger.
+    assert!(detect_plan_usage_limit(
+        &account_limits,
+        &plan_facts,
+        CliProvider::Claude,
+        None,
+        ts + USAGE_LIMIT_STALE_SECONDS + 10,
+    )
+    .is_none());
+
+    // Expired resets_at must not trigger.
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts - 1),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .is_none()
+    );
+
+    // Claude extra_usage == Some(true) suppresses hard limit banner.
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    plan_facts.insert(
+        claude_owner,
+        PlanFacts {
+            extra_usage: Some(true),
+            ..PlanFacts::default()
+        },
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .is_none()
+    );
+
+    // Codex unlimited credits suppress hard limit banner even when limit_reached is true.
+    plan_facts.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            credits: Some(CodexCredits::Unlimited),
+            limit_reached: true,
+            read_at: Some(ts),
+            ..PlanFacts::default()
+        },
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Codex, None, ts)
+            .is_none()
+    );
+
+    // Without Unlimited credits, limit_reached triggers ReportedByProvider.
+    plan_facts.insert(
+        codex_owner,
+        PlanFacts {
+            credits: Some(CodexCredits::Balance(0.0)),
+            limit_reached: true,
+            read_at: Some(ts),
+            ..PlanFacts::default()
+        },
+    );
+    let codex_sig =
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Codex, None, ts)
+            .expect("limit_reached without unlimited credits must trigger");
+    assert_eq!(codex_sig.window, UsageLimitWindow::ReportedByProvider);
+}
+
+#[test]
+pub(crate) fn usage_limit_446_recommends_targets_respecting_locked_account_binding() {
+    let root = temporary_root().join(format!("operon-ul-rec-{}", Uuid::new_v4()));
+    let work_dir = root.join("work-codex");
+    let personal_dir = root.join("personal-codex");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&personal_dir).unwrap();
+
+    let project_id = Uuid::new_v4();
+    let work_id = Uuid::new_v4();
+    let personal_id = Uuid::new_v4();
+    let mut accounts = AgentAccounts::default();
+    accounts.accounts.push(AgentAccount {
+        id: work_id,
+        agent: "codex".into(),
+        name: "Work".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: work_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    accounts.accounts.push(AgentAccount {
+        id: personal_id,
+        agent: "codex".into(),
+        name: "Personal".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: personal_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    accounts.set_binding(
+        AccountBindingScope::Project(project_id),
+        "codex",
+        Some(work_id),
+        true,
+    );
+
+    let mut tools = ToolStatus::default();
+    tools.tmux = true;
+    tools.claude = true;
+    tools.codex = true;
+    tools.antigravity = true;
+
+    let ts = 1_760_000_000_u64;
+    let mut account_limits = HashMap::new();
+    account_limits.insert(
+        UsageOwner {
+            agent: "codex".into(),
+            account: Some(work_id),
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    account_limits.insert(
+        UsageOwner {
+            agent: "codex".into(),
+            account: Some(personal_id),
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 5.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+
+    let recs = recommend_switch_targets(
+        &tools,
+        &account_limits,
+        &HashMap::new(),
+        &accounts,
+        project_id,
+        None,
+        CliProvider::Claude,
+        None,
+        ts,
+    );
+    let codex_recs: Vec<_> = recs
+        .iter()
+        .filter(|r| r.provider == CliProvider::Codex)
+        .collect();
+    assert_eq!(codex_recs.len(), 1);
+    assert_eq!(codex_recs[0].account_id, Some(work_id));
+    assert_eq!(recs[0].account_id, Some(work_id));
+    assert_eq!(recs[0].remaining_percent, Some(80.0));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn usage_limit_446_handoff_preserves_worktree_and_honors_locked_binding_and_no_orphan_on_unready_account(
+) {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-ul-handoff-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    let wt_dir = root.join("wt-feature");
+    let valid_acc_dir = root.join("codex-valid");
+    let missing_acc_dir = root.join("codex-missing");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&valid_acc_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "handoff\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/ul",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let transcript = root.join("claude.jsonl");
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Preserve worktree\"}}\n",
+    )
+    .unwrap();
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "repo".into(),
+        added_at: now(),
+    };
+    let valid_acc = Uuid::new_v4();
+    let missing_acc = Uuid::new_v4();
+    let mut app = test_app(root.join("store.json"));
+    app.store.projects.push(project.clone());
+    app.tools.tmux = true;
+    app.tools.claude = true;
+    app.tools.codex = true;
+    app.accounts.accounts.push(AgentAccount {
+        id: valid_acc,
+        agent: "codex".into(),
+        name: "Valid".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: valid_acc_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    app.accounts.accounts.push(AgentAccount {
+        id: missing_acc,
+        agent: "codex".into(),
+        name: "Missing".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: missing_acc_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+
+    let cli_source = CliSession {
+        provider: CliProvider::Claude,
+        native_id: "claude-ul-1".into(),
+        id: "claude-ul-1".into(),
+        title: Some("UL Handoff".into()),
+        last_user_message: Some("Preserve worktree".into()),
+        branch: Some("feature/ul".into()),
+        updated_at: now(),
+        path: transcript,
+        cwd: Some(wt_dir.clone()),
+    };
+
+    // Unready target account must fail before spawning any background import or orphan session.
+    app.handoff_cli_session_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        HandoffExecutionOptions {
+            target_account: Some(Some(missing_acc)),
+        },
+    );
+    assert!(app.restore_progress.is_none());
+    assert!(app.store.sessions.is_empty());
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("Missing")));
+
+    // Locked binding rejects mismatched target account before spawning.
+    app.accounts.set_binding(
+        AccountBindingScope::Project(project.id),
+        "codex",
+        Some(valid_acc),
+        true,
+    );
+    app.handoff_cli_session_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        HandoffExecutionOptions {
+            target_account: Some(Some(missing_acc)),
+        },
+    );
+    assert!(app.restore_progress.is_none());
+    assert!(app.store.sessions.is_empty());
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("Valid")));
+
+    // Finishing import preserves allowed linked worktree and records effective locked account.
+    app.tools.tmux = false;
+    let imported = ImportedNativeSession {
+        managed_session_id: Uuid::new_v4(),
+        provider: CliProvider::Codex,
+        native_session_id: None,
+        native_session_path: root.join("snap.jsonl"),
+        archive_path: root.join("snap.jsonl"),
+        agent_command: "codex".into(),
+        handoff_bundle: "bundle".into(),
+        imported_records: 1,
+        classification: RestoreClassification::default(),
+        reused_bundle_created_at: None,
+    };
+    let created_id = imported.managed_session_id;
+    app.finish_full_history_import_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        "",
+        imported,
+        HandoffExecutionOptions::default(),
+    );
+    let created = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == created_id)
+        .expect("session should be created");
+    assert_eq!(created.worktree_path.as_deref(), Some(wt_dir.as_path()));
+    assert_eq!(
+        created.native_session_cwd.as_deref(),
+        Some(wt_dir.as_path())
+    );
+    assert_eq!(app.accounts.account_of_session(created_id), Some(valid_acc));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn usage_limit_446_cleans_up_state_on_session_and_project_removal() {
+    let root = temporary_root().join(format!("operon-ul-clean-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: root.clone(),
+        name: "cleanup".into(),
+        added_at: now(),
+    };
+    let s1 = Uuid::new_v4();
+    let s2 = Uuid::new_v4();
+    app.store.projects.push(project.clone());
+    for id in [s1, s2] {
+        app.store.sessions.push(Session {
+            id,
+            project_id: project.id,
+            name: "s".into(),
+            goal: String::new(),
+            agent: "claude".into(),
+            tmux_name: format!("operon-{}", id.simple()),
+            created_at: now(),
+            launched_at: None,
+            status: SessionStatus::Exited,
+            worktree_path: Some(root.clone()),
+            branch: Some("main".into()),
+            agent_command: "claude".into(),
+            native_session_id: None,
+            native_session_path: None,
+            native_session_cwd: None,
+            origin: None,
+            depends_on: Vec::new(),
+            auto_named: false,
+        });
+        app.dismissed_usage_limits.insert(id, 12345);
+        app.usage_limit_target_choices.insert(id, "codex".into());
+    }
+
+    app.cleanup_removed_session_state(s1);
+    assert!(!app.dismissed_usage_limits.contains_key(&s1));
+    assert!(!app.usage_limit_target_choices.contains_key(&s1));
+    assert!(app.dismissed_usage_limits.contains_key(&s2));
+
+    app.remove_project(project.id);
+    assert!(app.dismissed_usage_limits.is_empty());
+    assert!(app.usage_limit_target_choices.is_empty());
+
     fs::remove_dir_all(&root).ok();
 }
 

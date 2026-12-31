@@ -41,7 +41,7 @@ struct NavigationPad: View {
         }
     }
 
-    private func arrow(_ symbol: String, _ label: String, _ key: Key) -> some View {
+    private func arrow(_ symbol: String, _ label: LocalizedStringKey, _ key: Key) -> some View {
         Button { press(key) } label: {
             Image(systemName: symbol).font(.body.weight(.semibold))
         }

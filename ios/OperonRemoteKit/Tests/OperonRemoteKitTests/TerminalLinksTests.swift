@@ -209,4 +209,29 @@ final class TerminalLinksTests: XCTestCase {
         let reencodedFiles = try JSONDecoder().decode(RemoteEvent.self, from: try JSONEncoder().encode(filesEvent))
         XCTAssertEqual(reencodedFiles, filesEvent)
     }
+
+    func testFileKindAndPermissionModeLocalization() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
+
+        XCTAssertEqual(TerminalFileKind.video.displayBadge(locale: ja), "動画")
+        XCTAssertEqual(TerminalFileKind.video.displayBadge(locale: en), "Video")
+        XCTAssertEqual(TerminalFileKind.video.displayBadge(locale: ko), "동영상")
+        XCTAssertEqual(TerminalFileKind.image.displayBadge(locale: en), "Image")
+        XCTAssertEqual(TerminalFileKind.audio.displayBadge(locale: ko), "오디오")
+        XCTAssertEqual(TerminalFileKind.code.displayBadge(locale: en), "Code")
+        XCTAssertEqual(TerminalFileKind.other.displayBadge(locale: en), "File")
+        XCTAssertEqual(TerminalFileKind.other.displayBadge(locale: ko), "파일")
+
+        XCTAssertEqual(RemotePermissionMode.readOnly.displayLabel(locale: ja), "読み取り専用")
+        XCTAssertEqual(RemotePermissionMode.readOnly.displayLabel(locale: en), "Read-only")
+        XCTAssertEqual(RemotePermissionMode.readOnly.displayLabel(locale: ko), "읽기 전용")
+        XCTAssertEqual(RemotePermissionMode.chatAndApprove.displayLabel(locale: ja), "対話と承認")
+        XCTAssertEqual(RemotePermissionMode.chatAndApprove.displayLabel(locale: en), "Chat & approve")
+        XCTAssertEqual(RemotePermissionMode.chatAndApprove.displayLabel(locale: ko), "대화 및 승인")
+        XCTAssertEqual(RemotePermissionMode.fullControl.displayLabel(locale: ja), "フル操作")
+        XCTAssertEqual(RemotePermissionMode.fullControl.displayLabel(locale: en), "Full control")
+        XCTAssertEqual(RemotePermissionMode.fullControl.displayLabel(locale: ko), "전체 제어")
+    }
 }

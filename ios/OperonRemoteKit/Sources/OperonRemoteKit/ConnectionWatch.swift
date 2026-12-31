@@ -57,16 +57,16 @@ public struct ConnectionWatch: Sendable, Equatable {
 
 /// Why the relay would not open a connection, from the status it answered with.
 public enum RelayRefusal {
-    public static func message(status: Int) -> String? {
+    public static func message(status: Int, locale: Locale = .current) -> String? {
         switch status {
         case 503:
-            return "Mac がリレーに接続していません。"
+            return KitL10n.string("Mac がリレーに接続していません。", locale: locale)
         case 429:
-            return "リレーの利用上限に達しました。"
+            return KitL10n.string("リレーの利用上限に達しました。", locale: locale)
         case 403:
-            return "リレーがこの端末を拒否しました。"
+            return KitL10n.string("リレーがこの端末を拒否しました。", locale: locale)
         case 401:
-            return "リレーへのサインインが必要です。"
+            return KitL10n.string("リレーへのサインインが必要です。", locale: locale)
         default:
             return nil
         }

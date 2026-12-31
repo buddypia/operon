@@ -111,15 +111,19 @@ public enum TerminalFileKind: String, Codable, Equatable, Hashable, Sendable {
     }
 
     public var displayBadge: String {
+        displayBadge(locale: .current)
+    }
+
+    public func displayBadge(locale: Locale = .current) -> String {
         switch self {
         case .html: return "HTML"
-        case .video: return "動画"
-        case .image: return "画像"
-        case .audio: return "音声"
+        case .video: return KitL10n.string("動画", locale: locale)
+        case .image: return KitL10n.string("画像", locale: locale)
+        case .audio: return KitL10n.string("音声", locale: locale)
         case .pdf: return "PDF"
         case .markdown: return "Markdown"
-        case .code: return "コード"
-        case .other: return "ファイル"
+        case .code: return KitL10n.string("コード", locale: locale)
+        case .other: return KitL10n.string("ファイル", locale: locale)
         }
     }
 

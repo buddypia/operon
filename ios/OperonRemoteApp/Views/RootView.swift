@@ -169,12 +169,12 @@ struct RootView: View {
     private func authenticateBiometrics() {
         let context = LAContext()
         var authError: NSError?
-        let reason = "Operon Remote へのアクセスを保護します。"
+        let reason = String(localized: "Operon Remote へのアクセスを保護します。")
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
             // Fail closed: never unlock when biometric/passcode protection is enabled
             // and device authentication cannot be evaluated.
             biometricError = authError?.localizedDescription
-                ?? "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。"
+                ?? String(localized: "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。")
             isUnlocked = false
             return
         }
@@ -185,7 +185,7 @@ struct RootView: View {
                     isUnlocked = true
                     manager.startupIfNeeded()
                 } else {
-                    biometricError = err?.localizedDescription ?? "認証がキャンセルされました。"
+                    biometricError = err?.localizedDescription ?? String(localized: "認証がキャンセルされました。")
                 }
             }
         }

@@ -115,12 +115,16 @@ public struct WorkspaceColumn: Sendable {
 public extension RemoteSessionEntry {
     /// Like working_time_label on Mac, use whole minutes and then hours.
     /// The timestamp is fixed during a turn. No polling of the host is needed.
-    func workingTime(at date: Date) -> String? {
+    func workingTime(at date: Date, locale: Locale = .current) -> String? {
         guard state == "working", let start = working_since else { return nil }
         let elapsed = date.timeIntervalSince1970 - Double(start)
         guard elapsed >= 60 else { return nil }
-        let minutes = Int(elapsed / 60)
-        return minutes < 60 ? "\(minutes) 分" : "\(minutes / 60) 時間"
+        let minutes = Int64(elapsed / 60)
+        if minutes < 60 {
+            return KitL10n.format("%lld 分", locale: locale, minutes)
+        }
+        let hours = minutes / 60
+        return KitL10n.format("%lld 時間", locale: locale, hours)
     }
 }
 
@@ -181,16 +185,16 @@ public struct ModelOptionSection: Identifiable, Equatable, Sendable {
         self.options = options
     }
 
-    public static func title(for group: String) -> String {
+    public static func title(for group: String, locale: Locale = .current) -> String {
         switch group {
         case "latest":
-            return "最新"
+            return KitL10n.string("最新", locale: locale)
         case "earlier":
-            return "以前のバージョン"
+            return KitL10n.string("以前のバージョン", locale: locale)
         case "typed":
-            return "入力したモデル"
+            return KitL10n.string("入力したモデル", locale: locale)
         case "":
-            return "モデル"
+            return KitL10n.string("モデル", locale: locale)
         default:
             return group
         }
@@ -198,7 +202,8 @@ public struct ModelOptionSection: Identifiable, Equatable, Sendable {
 
     public static func sections(
         from options: [RemoteModelOption],
-        query: String = ""
+        query: String = "",
+        locale: Locale = .current
     ) -> [ModelOptionSection] {
         let tokens = query
             .lowercased()
@@ -239,7 +244,7 @@ public struct ModelOptionSection: Identifiable, Equatable, Sendable {
         return orderedKeys.map { key in
             ModelOptionSection(
                 id: key.isEmpty ? "__default__" : key,
-                title: title(for: key),
+                title: title(for: key, locale: locale),
                 options: matched.filter { ($0.group ?? "") == key }
             )
         }

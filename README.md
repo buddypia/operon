@@ -15,9 +15,8 @@ Claude Code, Codex CLI, Antigravity CLI, OpenCode, Grok Build, or any custom
 agent across all of your projects. Each agent runs in its own `tmux` session, so
 the work outlives the app and stays attachable from any terminal.
 
-Operon has no telemetry, no account, and no cloud service. The Mac app and the
-mobile web app speak English, Japanese, and Korean. The iPhone and iPad app is in
-Japanese only.
+Operon has no telemetry, no account, and no cloud service. The Mac app, the
+mobile web app, and the iPhone and iPad app speak English, Japanese, and Korean.
 
 ![Operon home: sessions waiting on you, running, and idle across every project](docs/images/01-home.png)
 
@@ -97,7 +96,7 @@ To build `dist/Operon.app` instead, run `bash scripts/package-macos.sh`
 | Codex CLI | `codex` | Hooks | ✓ | ✓ | ✓ | Plan, API |
 | Antigravity CLI | `agy` | Hooks | ✓ | ✓ | ✓ | API |
 | Grok Build | `grok` | Hooks | — | ✓ | — | Plan, API |
-| OpenCode | `opencode` | Plugin | — | ✓ | — | Plan, API |
+| OpenCode | `opencode` | Plugin | ✓ | ✓ | — | Plan, API |
 | Custom | any command | Screen | — | — | — | — |
 
 Hooks are small entries that Operon adds to a CLI's own settings when you turn
@@ -298,9 +297,11 @@ hook settings alone; its own sessions still report to it.
 - **Handoff archives** hold original transcripts, which can include sensitive
   prompts, tool output, and code. Only your macOS account can read them, and each
   is deleted seven days after its last use.
-- **Project knowledge** is stored in Operon's data folder, never in the repository.
-  The model is downloaded once from huggingface.co. Exchanges chosen for a summary
-  go to the provider of the CLI that writes it.
+- **Project knowledge** is stored in Operon's data folder; automatic collection
+  never writes to the repository. Only entries you review and apply are written
+  to `AGENTS.md` (optionally linked from `CLAUDE.md` via `@AGENTS.md`) or
+  `.operon/prompts/<slug>.md`. The model is downloaded once from huggingface.co.
+  Exchanges chosen for a summary go to the provider of the CLI that writes it.
 - **Remote access** connects only to the relay URL you set. The relay sees
   ciphertext and routing hashes, not your content.
 

@@ -2480,6 +2480,315 @@ const PATH_BYTE_TABLE: [bool; 256] = {
     table
 };
 
+fn is_utf8_path_char(ch: char) -> bool {
+    if ch.is_whitespace() || ch.is_control() {
+        return false;
+    }
+    if ('\u{2500}'..='\u{25FF}').contains(&ch)
+        || ('\u{2190}'..='\u{21FF}').contains(&ch)
+        || ('\u{2700}'..='\u{27BF}').contains(&ch)
+        || ('\u{E000}'..='\u{F8FF}').contains(&ch)
+    {
+        return false;
+    }
+    !matches!(
+        ch,
+        '「' | '」'
+            | '『'
+            | '』'
+            | '（'
+            | '）'
+            | '［'
+            | '］'
+            | '｛'
+            | '｝'
+            | '〈'
+            | '〉'
+            | '《'
+            | '》'
+            | '【'
+            | '】'
+            | '〔'
+            | '〕'
+            | '、'
+            | '。'
+            | '，'
+            | '：'
+            | '；'
+            | '！'
+            | '？'
+            | '・'
+            | '…'
+            | '〜'
+            | '～'
+            | '＂'
+            | '＇'
+            | '｀'
+    )
+}
+
+fn is_path_continuation_start(rest: &str) -> bool {
+    let Some(ch) = rest.chars().next() else {
+        return false;
+    };
+    if ch.is_ascii() {
+        PATH_BYTE_TABLE[ch as usize]
+    } else {
+        is_utf8_path_char(ch)
+    }
+}
+
+fn hash_line_anchor_end(bytes: &[u8], pos: usize) -> Option<usize> {
+    if pos + 2 >= bytes.len()
+        || bytes[pos] != b'#'
+        || bytes[pos + 1] != b'L'
+        || !bytes[pos + 2].is_ascii_digit()
+    {
+        return None;
+    }
+    let mut p = pos + 2;
+    while p < bytes.len() && bytes[p].is_ascii_digit() {
+        p += 1;
+    }
+    if p + 2 < bytes.len()
+        && bytes[p] == b'-'
+        && bytes[p + 1] == b'L'
+        && bytes[p + 2].is_ascii_digit()
+    {
+        p += 2;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+    }
+    if p + 1 < bytes.len() && bytes[p] == b'C' && bytes[p + 1].is_ascii_digit() {
+        p += 1;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+    }
+    Some(p)
+}
+
+fn has_completed_ext_before_utf8(segment: &str) -> bool {
+    let base = if let Some((before_hash, anchor)) = segment.rsplit_once("#L") {
+        let anchor_bytes = anchor.as_bytes();
+        if !anchor_bytes.is_empty()
+            && anchor_bytes[0].is_ascii_digit()
+            && hash_line_anchor_end(&segment.as_bytes()[before_hash.len()..], 0)
+                == Some(segment.len() - before_hash.len())
+        {
+            before_hash
+        } else {
+            segment
+        }
+    } else if let Some((before_colon, suffix)) = segment.split_once(':') {
+        if !suffix.is_empty()
+            && suffix
+                .split(':')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            before_colon
+        } else {
+            segment
+        }
+    } else {
+        segment
+    };
+    if let Some((stem, extension)) = base.rsplit_once('.') {
+        if !stem.is_empty()
+            && !extension.is_empty()
+            && extension
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && extension.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            return true;
+        }
+    }
+    is_well_known_bare_extensionless_filename(base)
+}
+
+fn remaining_run_has_slash(text: &str, start: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut pos = start;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b < 0x80 {
+            if b == b'/' {
+                return true;
+            }
+            if PATH_BYTE_TABLE[usize::from(b)]
+                || (b == b'@' && pos > start && bytes[pos - 1] == b'/')
+            {
+                pos += 1;
+            } else {
+                break;
+            }
+        } else if let Some(ch) = text[pos..].chars().next() {
+            if !is_utf8_path_char(ch) {
+                break;
+            }
+            pos += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn non_prose_spaced_path(path: &str) -> bool {
+    if !path.contains(' ') {
+        return true;
+    }
+    if path.trim() != path {
+        return false;
+    }
+    if path.contains("&&")
+        || path.contains("||")
+        || path
+            .chars()
+            .any(|c| matches!(c, '|' | ';' | '=' | '>' | '<' | '\t' | '\n' | '\r'))
+    {
+        return false;
+    }
+    if path.contains("/ ") || path.contains(" /") {
+        return false;
+    }
+    // Reject internal whitespace immediately following a completed extension
+    // (e.g. "Read src/app.rs and check foo.rs" or "see a.md for details").
+    let bytes = path.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'.' && idx + 1 < bytes.len() {
+            let mut p = idx + 1;
+            let mut has_alpha = false;
+            while p < bytes.len()
+                && (bytes[p].is_ascii_alphanumeric() || matches!(bytes[p], b'_' | b'-'))
+            {
+                if bytes[p].is_ascii_alphabetic() {
+                    has_alpha = true;
+                }
+                p += 1;
+            }
+            if has_alpha && p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                return false;
+            }
+        }
+    }
+    if path.starts_with('/')
+        || path.starts_with("~/")
+        || path.starts_with("./")
+        || path.starts_with("../")
+    {
+        return true;
+    }
+    if path.contains('/') {
+        return path
+            .split('/')
+            .all(|seg| seg.bytes().filter(|&b| b == b' ').count() <= 2);
+    }
+    let space_count = path.bytes().filter(|&b| b == b' ').count();
+    if space_count > 2 {
+        return false;
+    }
+    let base = path.rsplit('/').next().unwrap_or(path);
+    base.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && !ext.is_empty()
+            && ext
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && ext.bytes().any(|b| b.is_ascii_alphabetic())
+    })
+}
+
+fn decode_percent_utf8(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+pub(crate) fn strip_file_url_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix("file://localhost/") {
+        let decoded = decode_percent_utf8(rest);
+        std::borrow::Cow::Owned(format!("/{decoded}"))
+    } else if let Some(rest) = path.strip_prefix("file://") {
+        std::borrow::Cow::Owned(decode_percent_utf8(rest))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
+fn quoted_spaced_path(path: &str) -> bool {
+    if !non_prose_spaced_path(path) {
+        return false;
+    }
+    if path.starts_with('/')
+        || path.starts_with("~/")
+        || path.starts_with("./")
+        || path.starts_with("../")
+    {
+        return true;
+    }
+    path.contains('/')
+        && path
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| first.contains('/'))
+}
+
+fn quoted_path_target(text: &str, open_idx: usize) -> Option<(usize, String, Option<usize>)> {
+    let bytes = text.as_bytes();
+    let quote = bytes[open_idx];
+    let mut close_idx = open_idx + 1;
+    while close_idx < bytes.len() {
+        let b = bytes[close_idx];
+        if b == quote {
+            break;
+        }
+        if matches!(b, b'\n' | b'\r' | b'\t' | 0x00..=0x1f | 0x7f) {
+            return None;
+        }
+        close_idx += 1;
+    }
+    if close_idx >= bytes.len() || close_idx == open_idx + 1 {
+        return None;
+    }
+    let inner = &text[open_idx + 1..close_idx];
+    if inner.trim() != inner || !inner.contains(' ') {
+        return None;
+    }
+    let stripped = strip_file_url_prefix(inner);
+    let candidate = trim_path_end_bytes(&stripped);
+    let (path, line) = split_path_and_line(candidate)?;
+    if !path.contains(' ') || !quoted_spaced_path(&path) {
+        return None;
+    }
+    Some((close_idx, path, line))
+}
+
 pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
     let bytes = text.as_bytes();
     let len = bytes.len();
@@ -2488,13 +2797,17 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
     let mut col_cursor = 0usize;
     let mut col_at_cursor = 0usize;
     let mut ascii_prefix = true;
+    let mut force_boundary = false;
 
     let advance_col = |target_byte: usize,
                        col_cursor: &mut usize,
                        col_at_cursor: &mut usize,
-                       ascii_prefix: bool| {
+                       ascii_prefix: &mut bool| {
         if target_byte > *col_cursor {
-            *col_at_cursor += if ascii_prefix {
+            if *ascii_prefix && !text[*col_cursor..target_byte].is_ascii() {
+                *ascii_prefix = false;
+            }
+            *col_at_cursor += if *ascii_prefix {
                 target_byte - *col_cursor
             } else {
                 terminal_display_columns(&text[*col_cursor..target_byte])
@@ -2505,23 +2818,76 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
 
     while byte_index < len {
         let byte = bytes[byte_index];
-        if !(0x20..0x7f).contains(&byte) {
+        if byte < 0x20 || byte == 0x7f {
             ascii_prefix = false;
+            force_boundary = false;
             byte_index += 1;
-            while byte_index < len && bytes[byte_index] >= 0x80 {
-                byte_index += 1;
+            continue;
+        }
+        if byte >= 0x80 {
+            ascii_prefix = false;
+            let ch = text[byte_index..].chars().next();
+            if !ch.is_some_and(is_utf8_path_char) {
+                force_boundary = false;
+                byte_index += ch.map_or(1, char::len_utf8);
+                continue;
             }
-            continue;
+        } else {
+            if matches!(byte, b'"' | b'\'' | b'`') {
+                if let Some((close_idx, path, line)) = quoted_path_target(text, byte_index) {
+                    advance_col(
+                        byte_index + 1,
+                        &mut col_cursor,
+                        &mut col_at_cursor,
+                        &mut ascii_prefix,
+                    );
+                    let inner = &text[byte_index + 1..close_idx];
+                    let cols = if ascii_prefix && inner.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+                        inner.len()
+                    } else {
+                        ascii_prefix = false;
+                        terminal_display_columns(inner)
+                    };
+                    targets.push(TerminalTarget {
+                        column: col_at_cursor,
+                        columns: cols,
+                        kind: TerminalTargetKind::Path { path, line },
+                    });
+                    byte_index = close_idx + 1;
+                    force_boundary = false;
+                    continue;
+                }
+                force_boundary = false;
+                byte_index += 1;
+                continue;
+            }
+            if !PATH_BYTE_TABLE[usize::from(byte)] {
+                if byte == b'@'
+                    && byte_index > 0
+                    && (bytes[byte_index - 1].is_ascii_alphanumeric()
+                        || matches!(bytes[byte_index - 1], b'_' | b'.' | b'-' | b'+'))
+                {
+                    byte_index += 1;
+                    while byte_index < len && PATH_BYTE_TABLE[usize::from(bytes[byte_index])] {
+                        byte_index += 1;
+                    }
+                    force_boundary = false;
+                    continue;
+                }
+                force_boundary = false;
+                byte_index += 1;
+                continue;
+            }
         }
-        if !PATH_BYTE_TABLE[usize::from(byte)] {
-            byte_index += 1;
-            continue;
-        }
-        // `byte` starts a path-byte run (since every previous non-path byte was skipped
-        // and each matched run advances `byte_index` past its end).
-        let prev_is_path = byte_index > 0 && PATH_BYTE_TABLE[usize::from(bytes[byte_index - 1])];
+        // `byte` starts a path-byte run (or valid UTF-8 path char).
+        let prev_is_path = !force_boundary
+            && byte_index > 0
+            && PATH_BYTE_TABLE[usize::from(bytes[byte_index - 1])];
+        let allow_after_boundary = force_boundary;
+        force_boundary = false;
+
         if !prev_is_path && matches!(byte, b'h' | b'f') {
-            if let Some(end) = url_end(text, byte_index) {
+            if let Some(end) = url_end(text, byte_index, allow_after_boundary) {
                 let raw = &text[byte_index..end];
                 let trimmed = trim_trailing_punctuation(raw);
                 if !trimmed.is_empty() {
@@ -2529,7 +2895,7 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                         byte_index,
                         &mut col_cursor,
                         &mut col_at_cursor,
-                        ascii_prefix,
+                        &mut ascii_prefix,
                     );
                     let cols = if ascii_prefix && trimmed.bytes().all(|b| (0x20..0x7f).contains(&b))
                     {
@@ -2538,8 +2904,9 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                         ascii_prefix = false;
                         terminal_display_columns(trimmed)
                     };
-                    if let Some(file_path) = trimmed.strip_prefix("file://") {
-                        let token = trim_path_end_bytes(file_path);
+                    if trimmed.starts_with("file://") {
+                        let decoded = strip_file_url_prefix(trimmed);
+                        let token = trim_path_end_bytes(&decoded);
                         let (path, line) =
                             split_path_and_line(token).unwrap_or((token.to_owned(), None));
                         targets.push(TerminalTarget {
@@ -2559,25 +2926,63 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                 continue;
             }
         }
+
         let mut end = byte_index;
         let mut saw_dot = false;
         let mut saw_slash = false;
+        let mut saw_backslash_space = false;
         let mut all_ident = byte.is_ascii_alphabetic();
+        let mut stopped_at_particle = false;
         while end < len {
             let b = bytes[end];
-            if !PATH_BYTE_TABLE[usize::from(b)] {
+            if b < 0x80 {
+                if PATH_BYTE_TABLE[usize::from(b)] {
+                    if b == b'.' {
+                        saw_dot = true;
+                        all_ident = false;
+                    } else if b == b'/' {
+                        saw_slash = true;
+                        all_ident = false;
+                    } else if all_ident && !(b.is_ascii_alphanumeric() || b == b'_') {
+                        all_ident = false;
+                    }
+                    end += 1;
+                } else if b == b'@' && end > byte_index && bytes[end - 1] == b'/' {
+                    all_ident = false;
+                    end += 1;
+                } else if b == b'\\'
+                    && end + 1 < len
+                    && bytes[end + 1] == b' '
+                    && end + 2 < len
+                    && is_path_continuation_start(&text[end + 2..])
+                {
+                    saw_backslash_space = true;
+                    all_ident = false;
+                    end += 2;
+                } else if b == b'#' && end > byte_index {
+                    if let Some(anchor_end) = hash_line_anchor_end(bytes, end) {
+                        all_ident = false;
+                        end = anchor_end;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            } else if let Some(ch) = text[end..].chars().next() {
+                if !is_utf8_path_char(ch) {
+                    break;
+                }
+                all_ident = false;
+                let last_seg = text[byte_index..end].rsplit('/').next().unwrap_or("");
+                if has_completed_ext_before_utf8(last_seg) && !remaining_run_has_slash(text, end) {
+                    stopped_at_particle = true;
+                    break;
+                }
+                end += ch.len_utf8();
+            } else {
                 break;
             }
-            if b == b'.' {
-                saw_dot = true;
-                all_ident = false;
-            } else if b == b'/' {
-                saw_slash = true;
-                all_ident = false;
-            } else if all_ident && !(b.is_ascii_alphanumeric() || b == b'_') {
-                all_ident = false;
-            }
-            end += 1;
         }
         if all_ident && end < len && bytes[end] == b'(' {
             if let Some((call_end, path, line)) = tool_call_target(text, byte_index) {
@@ -2585,7 +2990,7 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                     byte_index,
                     &mut col_cursor,
                     &mut col_at_cursor,
-                    ascii_prefix,
+                    &mut ascii_prefix,
                 );
                 let slice = &text[byte_index..call_end];
                 let cols = if ascii_prefix && slice.bytes().all(|b| (0x20..0x7f).contains(&b)) {
@@ -2603,35 +3008,126 @@ pub(crate) fn terminal_targets(text: &str) -> Vec<TerminalTarget> {
                 continue;
             }
         }
+        let mut emitted = false;
         if !prev_is_path {
             let bare_dot_call = !saw_slash && byte == b'.' && end < len && bytes[end] == b'(';
             if !bare_dot_call {
-                let token = trim_path_end_bytes(&text[byte_index..end]);
+                let raw_token = trim_path_end_bytes(&text[byte_index..end]);
+                let unescaped: std::borrow::Cow<'_, str> = if saw_backslash_space {
+                    std::borrow::Cow::Owned(raw_token.replace("\\ ", " "))
+                } else {
+                    std::borrow::Cow::Borrowed(raw_token)
+                };
                 let maybe_path = saw_dot
                     || saw_slash
                     || is_well_known_bare_extensionless_filename(
-                        token.split(':').next().unwrap_or(token),
+                        unescaped.split([':', '#']).next().unwrap_or(&unescaped),
                     );
                 if maybe_path {
-                    if let Some((path, line)) = split_path_and_line(token) {
+                    if let Some((path, line)) = split_path_and_line(&unescaped) {
                         advance_col(
                             byte_index,
                             &mut col_cursor,
                             &mut col_at_cursor,
-                            ascii_prefix,
+                            &mut ascii_prefix,
                         );
+                        let cols = if ascii_prefix
+                            && raw_token.bytes().all(|b| (0x20..0x7f).contains(&b))
+                        {
+                            raw_token.len()
+                        } else {
+                            ascii_prefix = false;
+                            terminal_display_columns(raw_token)
+                        };
                         targets.push(TerminalTarget {
                             column: col_at_cursor,
-                            columns: token.len(),
+                            columns: cols,
                             kind: TerminalTargetKind::Path { path, line },
                         });
+                        emitted = true;
                     }
                 }
             }
         }
+        if !emitted && !prev_is_path {
+            if let Some(colon_rel) = text[byte_index..end].find(':') {
+                if ascii_prefix && !text[byte_index..byte_index + colon_rel + 1].is_ascii() {
+                    ascii_prefix = false;
+                }
+                byte_index = byte_index + colon_rel + 1;
+                force_boundary = true;
+                continue;
+            }
+        }
+        if ascii_prefix && !text[byte_index..end].is_ascii() {
+            ascii_prefix = false;
+        }
         byte_index = end;
+        if stopped_at_particle {
+            while byte_index < len && bytes[byte_index] >= 0x80 {
+                let Some(ch) = text[byte_index..].chars().next() else {
+                    break;
+                };
+                if !is_utf8_path_char(ch) {
+                    break;
+                }
+                ascii_prefix = false;
+                byte_index += ch.len_utf8();
+            }
+        }
     }
     targets
+}
+
+/// Extract a file path (and optional 1-based line) from user-selected terminal text.
+pub(crate) fn extract_selected_terminal_path(selected: &str) -> Option<(String, Option<usize>)> {
+    let mut trimmed = selected.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    loop {
+        let next = if trimmed.len() >= 2
+            && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+                || (trimmed.starts_with('`') && trimmed.ends_with('`'))
+                || (trimmed.starts_with('(') && trimmed.ends_with(')'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+                || (trimmed.starts_with('<') && trimmed.ends_with('>')))
+        {
+            trimmed[1..trimmed.len() - 1].trim()
+        } else {
+            break;
+        };
+        if next.is_empty() {
+            return None;
+        }
+        trimmed = next;
+    }
+    if !trimmed.contains('\n') && !trimmed.contains('\r') {
+        let stripped = strip_file_url_prefix(trimmed);
+        let candidate = trim_path_end_bytes(&stripped);
+        let unescaped: std::borrow::Cow<'_, str> = if candidate.contains("\\ ") {
+            std::borrow::Cow::Owned(candidate.replace("\\ ", " "))
+        } else {
+            std::borrow::Cow::Borrowed(candidate)
+        };
+        if let Some((path, line)) = split_path_and_line(&unescaped) {
+            if !path.contains(' ') || non_prose_spaced_path(&path) {
+                return Some((path, line));
+            }
+        }
+    }
+    let mut path_targets = terminal_targets(selected)
+        .into_iter()
+        .filter_map(|target| match target.kind {
+            TerminalTargetKind::Path { path, line } => Some((path, line)),
+            TerminalTargetKind::Url(_) => None,
+        });
+    let first = path_targets.next()?;
+    if path_targets.next().is_some() {
+        return None;
+    }
+    Some(first)
 }
 
 #[inline]
@@ -2688,14 +3184,16 @@ fn tool_call_target(text: &str, index: usize) -> Option<(usize, String, Option<u
     let unquoted = raw_arg
         .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
         .trim();
-    let token = unquoted.trim_end_matches([':', '.', ',', ';']);
+    let stripped = strip_file_url_prefix(unquoted);
+    let token = stripped.trim_end_matches([':', '.', ',', ';']);
     let (path, line) = split_path_and_line(token)?;
     Some((paren_end + 1, path, line))
 }
 
-fn url_end(text: &str, index: usize) -> Option<usize> {
+fn url_end(text: &str, index: usize, allow_after_boundary: bool) -> Option<usize> {
     let bytes = text.as_bytes();
     let rest = &bytes[index..];
+    let is_file = rest.starts_with(b"file://");
     let scheme_len = if bytes[index] == b'h' {
         if rest.starts_with(b"https://") {
             8
@@ -2704,12 +3202,12 @@ fn url_end(text: &str, index: usize) -> Option<usize> {
         } else {
             return None;
         }
-    } else if rest.starts_with(b"file://") {
+    } else if is_file {
         7
     } else {
         return None;
     };
-    if index > 0 && PATH_BYTE_TABLE[usize::from(bytes[index - 1])] {
+    if !allow_after_boundary && index > 0 && PATH_BYTE_TABLE[usize::from(bytes[index - 1])] {
         return None;
     }
     let mut pos = index + scheme_len;
@@ -2721,12 +3219,22 @@ fn url_end(text: &str, index: usize) -> Option<usize> {
             }
             pos += 1;
         } else {
-            let after = &text[pos..];
-            let rel_end = after
-                .char_indices()
-                .find(|&(_, ch)| ch.is_whitespace())
-                .map_or(after.len(), |(idx, _)| idx);
-            return Some(pos + rel_end);
+            let Some(ch) = text[pos..].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() || (is_file && !is_utf8_path_char(ch)) {
+                return Some(pos);
+            }
+            if is_file {
+                let last_seg = text[index + scheme_len..pos]
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                if has_completed_ext_before_utf8(last_seg) && !remaining_run_has_slash(text, pos) {
+                    return Some(pos);
+                }
+            }
+            pos += ch.len_utf8();
         }
     }
     Some(bytes.len())
@@ -2748,11 +3256,30 @@ fn trim_trailing_punctuation(url: &str) -> &str {
     &url[..end]
 }
 
-/// Split a `<file>:<line>:<column>` token into the path and the line.
+/// Split a `<file>:<line>:<column>` or `<file>#L<line>[C<col>|-L<end>]` token into the path and the line.
 ///
 /// The column is read and dropped: the editor opens at a line, and a column
 /// nobody can act on is a number that only makes the row longer.
 fn split_path_and_line(token: &str) -> Option<(String, Option<usize>)> {
+    let base_start = token.rfind('/').map_or(0, |idx| idx + 1);
+    if let Some(rel_hash) = token[base_start..].rfind("#L") {
+        let hash_idx = base_start + rel_hash;
+        let path = &token[..hash_idx];
+        let anchor = &token[hash_idx + 2..];
+        let anchor_bytes = anchor.as_bytes();
+        let mut digits_end = 0;
+        while digits_end < anchor_bytes.len() && anchor_bytes[digits_end].is_ascii_digit() {
+            digits_end += 1;
+        }
+        if digits_end > 0
+            && hash_line_anchor_end(&token.as_bytes()[hash_idx..], 0)
+                == Some(token.len() - hash_idx)
+            && looks_like_a_path(path)
+        {
+            let line = anchor[..digits_end].parse::<usize>().ok();
+            return Some((path.to_owned(), line.filter(|line| *line > 0)));
+        }
+    }
     let mut parts = token.split(':');
     let path = parts.next()?;
     if !looks_like_a_path(path) {
@@ -2808,7 +3335,8 @@ fn is_well_known_bare_extensionless_filename(name: &str) -> bool {
 /// `.` and `..`, trailing dots/slashes, version numbers (`1.2.3`), and nested
 /// call delimiters (`foo(Read(...))`) are rejected.
 fn looks_like_a_path(path: &str) -> bool {
-    let clean = path.strip_prefix("file://").unwrap_or(path);
+    let clean = strip_file_url_prefix(path);
+    let clean = clean.as_ref();
     if clean.is_empty() || clean.contains("//") || clean.ends_with('/') {
         return false;
     }
@@ -2884,7 +3412,8 @@ pub(crate) fn resolve_candidate_path_under(
     path: &str,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    let clean = path.strip_prefix("file://").unwrap_or(path);
+    let clean = strip_file_url_prefix(path);
+    let clean = clean.as_ref();
     let candidate = if let Some(stripped) = clean.strip_prefix("~/") {
         home?.join(stripped)
     } else if clean == "~" {
@@ -2958,6 +3487,7 @@ fn is_inside_folder(path: &Path, folder: &Path) -> bool {
 /// are taken as they are; either way the result has to be inside the folder,
 /// so a stack trace naming somebody's home directory cannot turn a click into
 /// a way of reading files this session has nothing to do with.
+#[cfg(test)]
 pub(crate) fn resolve_terminal_path(worktree: &Path, path: &str) -> Option<PathBuf> {
     let resolved = resolve_candidate_path(worktree, path)?;
     let root = worktree
@@ -2969,6 +3499,7 @@ pub(crate) fn resolve_terminal_path(worktree: &Path, path: &str) -> Option<PathB
 /// Where a path found in terminal output is, resolving first against the session's
 /// active worktree (if any) and falling back to the project root.
 /// For absolute and tilde paths, also resolves if the file exists on disk outside project root.
+#[cfg(test)]
 pub(crate) fn resolve_terminal_session_path(
     worktree: Option<&Path>,
     project_root: &Path,
@@ -2982,9 +3513,77 @@ pub(crate) fn resolve_terminal_session_path(
     if let Some(resolved) = resolve_terminal_path(project_root, path) {
         return Some(resolved);
     }
-    let clean = path.strip_prefix("file://").unwrap_or(path);
+    let clean = strip_file_url_prefix(path);
+    let clean = clean.as_ref();
     if clean.starts_with('/') || clean.starts_with('~') {
         if let Some(resolved) = resolve_candidate_path(project_root, path) {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+/// Resolve a terminal output path using `worktree`, live `cwd`, and optional
+/// `project_root` (allowing pathless / 「未分類」 sessions to resolve absolute,
+/// `~/`, and `cwd`-relative paths, and allowing `..` paths that remain inside
+/// `worktree`/`project_root`, or `cwd` when no project exists).
+pub(crate) fn resolve_terminal_session_path_with_cwd(
+    worktree: Option<&Path>,
+    cwd: Option<&Path>,
+    project_root: Option<&Path>,
+    path: &str,
+) -> Option<PathBuf> {
+    let clean = strip_file_url_prefix(path);
+    let clean = clean.as_ref();
+    if clean.is_empty() {
+        return None;
+    }
+    let is_abs_or_tilde = clean.starts_with('/') || clean.starts_with("~/") || clean == "~";
+    if is_abs_or_tilde {
+        for base in [worktree, cwd, project_root].into_iter().flatten() {
+            if let Some(resolved) = resolve_candidate_path(base, clean) {
+                return Some(resolved);
+            }
+        }
+        return resolve_candidate_path(Path::new("/"), clean);
+    }
+
+    let has_project_or_worktree = project_root.is_some() || worktree.is_some();
+    let boundary_roots: Vec<PathBuf> = if has_project_or_worktree {
+        [worktree, project_root]
+            .into_iter()
+            .flatten()
+            .map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()))
+            .collect()
+    } else {
+        cwd.into_iter()
+            .map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()))
+            .collect()
+    };
+    if boundary_roots.is_empty() {
+        return None;
+    }
+
+    let check_under = |base: &Path| -> Option<PathBuf> {
+        let resolved = resolve_candidate_path(base, clean)?;
+        boundary_roots
+            .iter()
+            .any(|root| resolved.starts_with(root))
+            .then_some(resolved)
+    };
+
+    if let Some(wt) = worktree.filter(|wt| Some(*wt) != project_root) {
+        if let Some(resolved) = check_under(wt) {
+            return Some(resolved);
+        }
+    }
+    if let Some(cwd_dir) = cwd.filter(|c| Some(*c) != worktree && Some(*c) != project_root) {
+        if let Some(resolved) = check_under(cwd_dir) {
+            return Some(resolved);
+        }
+    }
+    if let Some(proj) = project_root {
+        if let Some(resolved) = check_under(proj) {
             return Some(resolved);
         }
     }

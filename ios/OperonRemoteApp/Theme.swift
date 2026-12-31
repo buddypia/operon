@@ -126,7 +126,7 @@ extension PrimitiveButtonStyle where Self == TargetButtonStyle {
     /// is, and every other answer is filled.
     static func answer(_ option: PromptOption) -> Self {
         let words = option.label.lowercased()
-        if words.hasPrefix("no") || words.contains("拒否") || words.contains("deny") || words.contains("cancel") {
+        if words.hasPrefix("no") || words.contains("拒否") || words.contains("deny") || words.contains("cancel") || words.contains("거부") || words.contains("취소") {
             return .target(OperonPalette.danger)
         }
         return .prominentTarget(option.index == 1 || option.selected ? OperonPalette.success : OperonPalette.accent)
@@ -175,11 +175,21 @@ private struct OperonField: ViewModifier {
 /// A word that tells one row of a list from another. A colour is for the one
 /// that needs a second look.
 struct RowBadge: View {
-    let title: String
+    private let label: Text
     var color: Color?
 
+    init(title: LocalizedStringKey, color: Color? = nil) {
+        self.label = Text(title)
+        self.color = color
+    }
+
+    init(verbatim: String, color: Color? = nil) {
+        self.label = Text(verbatim: verbatim)
+        self.color = color
+    }
+
     var body: some View {
-        Text(title)
+        label
             .font(.caption2.weight(.semibold))
             .foregroundStyle(color ?? OperonPalette.text)
             .padding(.horizontal, 6)

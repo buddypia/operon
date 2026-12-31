@@ -65,25 +65,60 @@ final class SlashCommandTests: XCTestCase {
     }
 
     func testSearchGroupingAndComposeText() {
-        // Command name with and without leading slash
-        XCTAssertEqual(SlashCommandCatalog.search("/swarm", for: "gemini").map(\.command), ["/swarm"])
-        XCTAssertEqual(SlashCommandCatalog.search("swarm", for: "gemini").map(\.command), ["/swarm"])
-        // Japanese label and description
-        XCTAssertTrue(SlashCommandCatalog.search("圧縮", for: "gemini").map(\.command).contains("/compact"))
-        XCTAssertTrue(SlashCommandCatalog.search("自律", for: "gemini").map(\.command).contains("/goal"))
-        // Multilingual keywords and multi-word query
-        XCTAssertTrue(SlashCommandCatalog.search("multi parallel", for: "gemini").map(\.command).contains("/swarm"))
-        XCTAssertTrue(SlashCommandCatalog.search("병렬", for: "gemini").map(\.command).contains("/swarm"))
-        XCTAssertEqual(SlashCommandCatalog.search("", for: "gemini").count, SlashCommandCatalog.commands(for: "gemini").count)
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
 
-        let groups = SlashCommandCatalog.grouped(SlashCommandCatalog.commands(for: "gemini"))
+        // Command name with and without leading slash
+        XCTAssertEqual(SlashCommandCatalog.search("/swarm", for: "gemini", locale: ja).map(\.command), ["/swarm"])
+        XCTAssertEqual(SlashCommandCatalog.search("swarm", for: "gemini", locale: ja).map(\.command), ["/swarm"])
+        // Japanese label and description
+        XCTAssertTrue(SlashCommandCatalog.search("圧縮", for: "gemini", locale: ja).map(\.command).contains("/compact"))
+        XCTAssertTrue(SlashCommandCatalog.search("自律", for: "gemini", locale: ja).map(\.command).contains("/goal"))
+        // English and Korean localized labels/descriptions
+        XCTAssertTrue(SlashCommandCatalog.search("Compact", for: "gemini", locale: en).map(\.command).contains("/compact"))
+        XCTAssertTrue(SlashCommandCatalog.search("요약", for: "gemini", locale: ko).map(\.command).contains("/compact"))
+        // Multilingual keywords and multi-word query
+        XCTAssertTrue(SlashCommandCatalog.search("multi parallel", for: "gemini", locale: ja).map(\.command).contains("/swarm"))
+        XCTAssertTrue(SlashCommandCatalog.search("병렬", for: "gemini", locale: ko).map(\.command).contains("/swarm"))
+        XCTAssertEqual(SlashCommandCatalog.search("", for: "gemini", locale: ja).count, SlashCommandCatalog.commands(for: "gemini", locale: ja).count)
+
+        let groups = SlashCommandCatalog.grouped(SlashCommandCatalog.commands(for: "gemini", locale: ja))
         XCTAssertEqual(groups.map(\.category), [.cliSpecific, .session, .tools])
 
-        let swarm = SlashCommandCatalog.commands(for: "gemini").first { $0.command == "/swarm" }!
+        let swarm = SlashCommandCatalog.commands(for: "gemini", locale: ja).first { $0.command == "/swarm" }!
         XCTAssertTrue(swarm.takesArgument)
         XCTAssertEqual(SlashCommandCatalog.composeText(for: swarm, existing: ""), "/swarm ")
         XCTAssertEqual(SlashCommandCatalog.composeText(for: swarm, existing: "fix bug"), "/swarm fix bug")
         XCTAssertEqual(SlashCommandCatalog.composeText(for: swarm, existing: "/swarm already"), "/swarm already")
         XCTAssertEqual(SlashCommandCatalog.composeText(for: swarm, existing: "/swarm"), "/swarm")
+    }
+
+    func testSlashCommandsLocalizationAcrossJaEnKo() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
+
+        XCTAssertEqual(SlashCommandCategory.cliSpecific.title(locale: ja), "CLI 専用・ワークフロー")
+        XCTAssertEqual(SlashCommandCategory.cliSpecific.title(locale: en), "CLI-specific & workflow")
+        XCTAssertEqual(SlashCommandCategory.cliSpecific.title(locale: ko), "CLI 전용 · 워크플로")
+        XCTAssertEqual(SlashCommandCategory.session.title(locale: en), "Session & history")
+        XCTAssertEqual(SlashCommandCategory.tools.title(locale: ko), "모델 · 설정 · 도구")
+
+        for agent in ["claude", "codex", "gemini", "opencode", "grok"] {
+            for locale in [ja, en, ko] {
+                let commands = SlashCommandCatalog.commands(for: agent, locale: locale)
+                XCTAssertFalse(commands.isEmpty)
+                for command in commands {
+                    XCTAssertFalse(command.label.isEmpty, "\(agent) \(command.command)")
+                    XCTAssertFalse(command.detail.isEmpty, "\(agent) \(command.command)")
+                }
+            }
+        }
+
+        let claudeEn = SlashCommandCatalog.commands(for: "claude", locale: en)
+        XCTAssertEqual(claudeEn.first { $0.command == "/resume" }?.label, "Resume")
+        let claudeKo = SlashCommandCatalog.commands(for: "claude", locale: ko)
+        XCTAssertEqual(claudeKo.first { $0.command == "/resume" }?.label, "재개")
     }
 }

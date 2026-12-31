@@ -1,0 +1,50 @@
+{
+  "sourceLanguage" : "ja",
+  "strings" : {
+    "NSCameraUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera access is used to scan the pairing QR code for E2EE connection with Operon on your Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上の Operon と E2EE ペアリングする QR コードを読み取るためにカメラを使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac의 Operon과 E2EE 페어링을 위한 QR 코드를 스캔하기 위해 카메라를 사용합니다."
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID is used to protect access to Operon Remote."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Operon Remote へのアクセスを保護するために Face ID を使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Operon Remote 접근을 보호하기 위해 Face ID를 사용합니다."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

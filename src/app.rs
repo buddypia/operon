@@ -13,6 +13,7 @@ pub(crate) mod dialogs;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
+pub(crate) mod history_cli;
 pub(crate) mod idle_stop;
 mod keymap;
 pub(crate) mod knowledge;
@@ -42,6 +43,8 @@ pub(crate) mod terminal_output;
 pub(crate) mod terminal_paths;
 pub(crate) mod toast;
 pub(crate) mod topbar;
+pub(crate) mod usage_limit;
+pub(crate) use usage_limit::*;
 pub(crate) mod waiting_reply;
 pub(crate) mod working_time;
 
@@ -185,6 +188,8 @@ pub(crate) enum BackgroundKey {
     KnowledgeRun,
     KnowledgeLoad(Uuid),
     KnowledgeEdit(Uuid),
+    KnowledgePromote(Uuid),
+    KnowledgeDismiss(Uuid, i64),
     /// Laying out one project's map (change 171).
     KnowledgeMap(Uuid),
     KnowledgeSearch,
@@ -481,6 +486,7 @@ pub(crate) enum BackgroundResult {
     },
     ToolStatus {
         status: ToolStatus,
+        opencode_db_status: OpenCodeDbStatus,
         path_notice: Option<String>,
     },
     MeterRefreshed(MeterSnapshot),
@@ -536,6 +542,11 @@ pub(crate) enum BackgroundResult {
         project_id: Uuid,
         result: UiResult<KnowledgeSnapshot>,
     },
+    KnowledgePromoted {
+        project_id: Uuid,
+        entry_id: i64,
+        result: UiResult<(KnowledgeSnapshot, PromotionApplyResult)>,
+    },
     KnowledgeMapped {
         project_id: Uuid,
         /// The snapshot the map was made from: drawn only against it.
@@ -571,6 +582,7 @@ pub(crate) struct FullHistoryImportResult {
     pub(crate) source: CliSession,
     pub(crate) target: String,
     pub(crate) note: String,
+    pub(crate) target_account: Option<Uuid>,
     pub(crate) result: UiResult<ImportedNativeSession>,
 }
 
@@ -711,6 +723,7 @@ pub(crate) struct OperonApp {
     /// Each session's last reading, so the poll can tell what has changed.
     pub(crate) session_observer: Arc<SessionObserver>,
     pub(crate) negative_path_probed_at: HashMap<String, Instant>,
+    pub(crate) pane_negative_path_probed_at: HashMap<(Uuid, String), Instant>,
     /// The fingerprint of each terminal's text whose rows a capture thread
     /// laid out, which lets the next capture skip an unchanged one.
     pub(crate) terminal_output_fingerprints: HashMap<Uuid, u64>,
@@ -836,6 +849,7 @@ pub(crate) struct OperonApp {
     pub(crate) command_search: String,
     pub(crate) orphaned_tmux_sessions: Vec<OrphanedTmuxSession>,
     pub(crate) tools: ToolStatus,
+    pub(crate) opencode_db_status: OpenCodeDbStatus,
     pub(crate) meter: MeterSnapshot,
     pub(crate) meter_jobs: meter_view::MeterJobs,
     pub(crate) notice: Option<String>,
@@ -1038,6 +1052,8 @@ pub(crate) struct OperonApp {
     pub(crate) usage_popover_open: bool,
     pub(crate) usage_popover_focus: Option<UsageOwner>,
     pub(crate) usage_strip_rect: Option<egui::Rect>,
+    pub(crate) dismissed_usage_limits: HashMap<Uuid, u64>,
+    pub(crate) usage_limit_target_choices: HashMap<Uuid, String>,
     /// Where a path seen in output actually is, once. `None` means it was
     /// looked for and is not a file, which is as worth remembering as a hit:
     /// output repeats itself, and the answer does not change while a session
@@ -1055,6 +1071,7 @@ pub(crate) struct OperonApp {
     /// Filled inside the draw and drained outside it, because a `fs::metadata`
     /// call in a draw path is what the Rust rule forbids.
     pub(crate) unresolved_paths: Vec<String>,
+    pub(crate) unresolved_pane_paths: Vec<(Uuid, String)>,
     /// Which session the current resolved_paths cache belongs to.
     pub(crate) resolved_paths_session: Option<Uuid>,
     /// Path resolution cache partitioned per session.
@@ -1231,6 +1248,13 @@ pub(crate) struct OperonApp {
     pub(crate) file_tree_row_cache: FileTreeRowCache,
     pub(crate) editor_cursor_line_cache: Option<(u64, usize, usize)>,
     pub(crate) palette_cache: CachedPaletteView,
+    pub(crate) detached_documents: Vec<DetachedDocumentWindow>,
+    pub(crate) detached_editor_caches:
+        HashMap<egui::ViewportId, (EditorTextLayoutCache, MarkdownPreviewCache)>,
+    #[cfg(test)]
+    pub(crate) suppress_system_actions_for_test: bool,
+    #[cfg(test)]
+    pub(crate) recorded_system_actions: Vec<(String, Option<PathBuf>)>,
 }
 
 #[derive(Default)]
@@ -1280,7 +1304,10 @@ impl OperonApp {
         if fresh_install {
             store.language = detected_language();
         }
-        Self::from_state(loaded.data_file, store, ToolStatus::detect(), loaded.notice)
+        let mut app =
+            Self::from_state(loaded.data_file, store, ToolStatus::detect(), loaded.notice);
+        app.opencode_db_status = detect_opencode_db_status();
+        app
     }
 
     pub(crate) fn new_with_instance_locks(
@@ -1552,6 +1579,7 @@ impl OperonApp {
             terminal_streams: TerminalStreamManager::default(),
             session_observer: Arc::default(),
             negative_path_probed_at: HashMap::new(),
+            pane_negative_path_probed_at: HashMap::new(),
             terminal_output_fingerprints: HashMap::new(),
             terminal_pane_render_cache: TerminalPaneRenderCache::default(),
             terminal_output_generations: HashMap::new(),
@@ -1617,6 +1645,7 @@ impl OperonApp {
             command_search: String::new(),
             orphaned_tmux_sessions: Vec::new(),
             tools,
+            opencode_db_status: OpenCodeDbStatus::NotFound,
             meter: MeterSnapshot::default(),
             meter_jobs: meter_view::MeterJobs::default(),
             // Everything said so far is about a file that could not be read.
@@ -1709,10 +1738,13 @@ impl OperonApp {
             usage_popover_open: false,
             usage_popover_focus: None,
             usage_strip_rect: None,
+            dismissed_usage_limits: HashMap::new(),
+            usage_limit_target_choices: HashMap::new(),
             resolved_paths: HashMap::new(),
             resolved_paths_generation: 0,
             touched_files_cache: None,
             unresolved_paths: Vec::new(),
+            unresolved_pane_paths: Vec::new(),
             resolved_paths_session: None,
             terminal_path_caches: HashMap::new(),
             editor_jump_line: None,
@@ -1798,6 +1830,12 @@ impl OperonApp {
             file_tree_row_cache: FileTreeRowCache::default(),
             editor_cursor_line_cache: None,
             palette_cache: CachedPaletteView::default(),
+            detached_documents: Vec::new(),
+            detached_editor_caches: HashMap::new(),
+            #[cfg(test)]
+            suppress_system_actions_for_test: false,
+            #[cfg(test)]
+            recorded_system_actions: Vec::new(),
         };
         app.relaunch_candidates = app
             .store
@@ -1914,8 +1952,10 @@ impl OperonApp {
     /// shown rather than dropped (change 208).
     pub(crate) fn open_in_editor(&mut self, path: &Path, editor: ExternalEditor) {
         let path = path.to_path_buf();
-        self.request_system_action(
+        let recorded = path.clone();
+        self.request_system_action_for_path(
             tf!("{editor} で開く", editor = editor.label()),
+            Some(recorded),
             move || open_in_external_editor(&path, editor),
         );
     }
@@ -1979,9 +2019,18 @@ impl OperonApp {
         action: impl Into<String>,
         job: impl FnOnce() -> Result<()> + Send + 'static,
     ) {
+        self.request_system_action_for_path(action, None, job);
+    }
+
+    pub(crate) fn request_system_action_for_path(
+        &mut self,
+        action: impl Into<String>,
+        path: Option<PathBuf>,
+        job: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
         let action = action.into();
         let done = tf!("「{action}」を実行しました。", action = action);
-        self.request_system_action_saying(action, done, job);
+        self.request_system_action_saying_for_path(action, done, path, job);
     }
 
     /// The same, for an action whose own words say more than that it was done.
@@ -1993,9 +2042,26 @@ impl OperonApp {
         done: impl Into<String>,
         job: impl FnOnce() -> Result<()> + Send + 'static,
     ) {
-        let id = Uuid::new_v4();
+        self.request_system_action_saying_for_path(action, done, None, job);
+    }
+
+    pub(crate) fn request_system_action_saying_for_path(
+        &mut self,
+        action: impl Into<String>,
+        done: impl Into<String>,
+        path: Option<PathBuf>,
+        job: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
         let action = action.into();
         let done = done.into();
+        #[cfg(test)]
+        if self.suppress_system_actions_for_test {
+            self.recorded_system_actions.push((action.clone(), path));
+            self.notice = Some(format!("{action}…"));
+            return;
+        }
+        let _ = path;
+        let id = Uuid::new_v4();
         let result_action = action.clone();
         self.spawn_background(BackgroundKey::SystemAction(id), move || {
             BackgroundResult::SystemAction {
@@ -2409,6 +2475,9 @@ impl OperonApp {
                         self.adopt_terminal_cli_observed(session_id, obs);
                     }
                     self.apply_pane_readings(readings.panes);
+                    for (session_id, cwd) in &readings.live_cwds {
+                        self.update_pane_cwd(*session_id, cwd.clone());
+                    }
                     self.terminal_prelaid.extend(laid_out);
                     self.apply_session_poll(
                         readings.states,
@@ -2456,6 +2525,13 @@ impl OperonApp {
                 } => {
                     self.background_tasks.remove(&key);
                     self.apply_knowledge_snapshot(project_id, result);
+                }
+                BackgroundResult::KnowledgePromoted {
+                    project_id,
+                    entry_id,
+                    result,
+                } => {
+                    self.apply_knowledge_promoted(project_id, entry_id, result);
                 }
                 BackgroundResult::KnowledgeMapped {
                     project_id,
@@ -2779,6 +2855,7 @@ impl OperonApp {
                         source,
                         target,
                         note,
+                        target_account,
                         result,
                     } = *imported_result;
                     self.background_tasks
@@ -2794,8 +2871,15 @@ impl OperonApp {
                         self.restore_progress = None;
                     }
                     match result {
-                        Ok(imported) => self.finish_full_history_import(
-                            &project, &source, &target, &note, imported,
+                        Ok(imported) => self.finish_full_history_import_with_options(
+                            &project,
+                            &source,
+                            &target,
+                            &note,
+                            imported,
+                            HandoffExecutionOptions {
+                                target_account: Some(target_account),
+                            },
                         ),
                         Err(error) => {
                             self.notice_failed(tf!("会話全履歴を復元できませんでした。元の CLI セッションは変更されていません: {error}", error = error));
@@ -3265,10 +3349,12 @@ impl OperonApp {
                 }
                 BackgroundResult::ToolStatus {
                     status,
+                    opencode_db_status,
                     path_notice,
                 } => {
                     self.background_tasks.remove(&BackgroundKey::ToolStatus);
                     self.tools = status;
+                    self.opencode_db_status = opencode_db_status;
                     self.refresh_agent_models();
                     if let Some(notice) = path_notice {
                         self.brief_notice = None;
@@ -3921,12 +4007,14 @@ impl OperonApp {
         self.open_document_at(project, project.path.clone(), file);
     }
 
-    /// The same, for a file that is not under the project folder — one followed
-    /// from a link in a session running in a worktree. The root travels with
-    /// the document because a worktree sits beside the project, not inside it.
-    pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
+    pub(crate) fn ensure_open_document(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        file: PathBuf,
+    ) -> Option<(DocumentId, bool)> {
         if !project.has_folder() && root.as_os_str().is_empty() {
-            return;
+            return None;
         }
         // One spelling of a root, or the same file is two documents: two tabs,
         // two background keys, and a buffer that can reach the wrong copy. On
@@ -3955,14 +4043,8 @@ impl OperonApp {
             root: root.clone(),
             path: file.clone(),
         };
-        self.project_tab = ProjectTab::Files;
-        if self.page == Page::Sessions {
-            self.switch_workspace_project(project.id);
-            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
-        }
-        self.active_document = Some(id.clone());
         if self.document_index(&id).is_some() {
-            return;
+            return Some((id, false));
         }
         let project_rooted = root == project_root;
         let branch = (!project_rooted)
@@ -3971,7 +4053,7 @@ impl OperonApp {
         self.open_documents.push(OpenDocument {
             project: project.id,
             root,
-            path: file.clone(),
+            path: file,
             branch,
             project_rooted,
             disk: String::new(),
@@ -3984,14 +4066,186 @@ impl OperonApp {
             image_data: None,
             viewer: None,
         });
-        // Markdown and images open rendered in Preview mode.
-        // Everything else opens as text, which is the only way it can be read.
-        self.editor_view = if is_markdown(&file) || is_image(&file) {
+        self.request_file_open(&id);
+        Some((id, true))
+    }
+
+    /// The same, for a file that is not under the project folder — one followed
+    /// from a link in a session running in a worktree. The root travels with
+    /// the document because a worktree sits beside the project, not inside it.
+    pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
+        let Some((id, newly_opened)) = self.ensure_open_document(project, root, file) else {
+            return;
+        };
+        self.project_tab = ProjectTab::Files;
+        if self.page == Page::Sessions {
+            self.switch_workspace_project(project.id);
+            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
+        }
+        self.active_document = Some(id.clone());
+        if newly_opened {
+            // Markdown and images open rendered in Preview mode.
+            // Everything else opens as text, which is the only way it can be read.
+            self.editor_view = if is_markdown(&id.path) || is_image(&id.path) {
+                EditorView::Preview
+            } else {
+                EditorView::Edit
+            };
+        }
+    }
+
+    pub(crate) fn open_document_in_new_window(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        path: PathBuf,
+        line: Option<usize>,
+    ) {
+        let Some((id, _)) = self.ensure_open_document(project, root, path) else {
+            return;
+        };
+        if let Some(existing) = self
+            .detached_documents
+            .iter_mut()
+            .find(|window| window.id == id)
+        {
+            existing.focus_requested = true;
+            if line.is_some() {
+                existing.jump_line = line;
+                existing.focus_line = line;
+                existing.view = EditorView::Edit;
+            }
+            return;
+        }
+        let viewport_id = egui::ViewportId::from_hash_of(("detached-document", &id));
+        let default_view = if (is_markdown(&id.path) || is_image(&id.path)) && line.is_none() {
             EditorView::Preview
         } else {
             EditorView::Edit
         };
-        self.request_file_open(&id);
+        self.detached_documents.push(DetachedDocumentWindow {
+            id,
+            viewport_id,
+            view: default_view,
+            jump_line: line,
+            focus_line: line,
+            cursor_line_cache: None,
+            focus_requested: true,
+        });
+    }
+
+    pub(crate) fn open_document_in_split(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        path: PathBuf,
+    ) {
+        let Some((id, newly_opened)) = self.ensure_open_document(project, root, path) else {
+            return;
+        };
+        self.page = Page::Sessions;
+        self.selected_project = Some(project.id);
+        self.project_tab = ProjectTab::Files;
+        self.switch_workspace_project(project.id);
+        self.workspace
+            .open_in_right_split(WorkspaceTab::Document(id.clone()), self.dock_area);
+        self.active_document = Some(id.clone());
+        self.terminal_focus_request = None;
+        if newly_opened {
+            let view = if is_markdown(&id.path) || is_image(&id.path) {
+                EditorView::Preview
+            } else {
+                EditorView::Edit
+            };
+            self.editor_view = view;
+            self.workspace_editor_views.insert(id, view);
+        } else if let Some(&view) = self.workspace_editor_views.get(&id) {
+            self.editor_view = view;
+        }
+    }
+
+    pub(crate) fn apply_right_pane_file_action(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        rel_path: PathBuf,
+        is_dir: bool,
+        action: RightPaneFileAction,
+        ctx: &egui::Context,
+    ) {
+        let abs_path = root.join(&rel_path);
+        match action {
+            RightPaneFileAction::Open => {
+                self.navigate_to_file(project, root, rel_path, None);
+            }
+            RightPaneFileAction::OpenInNewWindow => {
+                self.open_document_in_new_window(project, root, rel_path, None);
+            }
+            RightPaneFileAction::OpenInSplit => {
+                self.open_document_in_split(project, root, rel_path);
+            }
+            RightPaneFileAction::Preview => {
+                self.navigate_to_file(project, root, rel_path, None);
+                self.editor_view = EditorView::Preview;
+                if let Some(id) = &self.active_document {
+                    self.workspace_editor_views
+                        .insert(id.clone(), EditorView::Preview);
+                }
+            }
+            RightPaneFileAction::OpenDiff => {
+                self.navigate_to_file(project, root, rel_path.clone(), None);
+                self.editor_view = EditorView::Diff;
+                if let Some(id) = &self.active_document {
+                    self.workspace_editor_views
+                        .insert(id.clone(), EditorView::Diff);
+                }
+                self.invalidate_open_editor_diff(project.id);
+                self.forget_compare_data(project.id, &rel_path.to_string_lossy());
+            }
+            RightPaneFileAction::ToggleExpand => {
+                let key = (project.id, rel_path);
+                if !self.expanded_directories.remove(&key) {
+                    self.expanded_directories.insert(key);
+                }
+            }
+            RightPaneFileAction::RevealInFinder => {
+                self.request_system_action_for_path(
+                    tr("Finder で表示"),
+                    Some(abs_path.clone()),
+                    move || reveal_path(&abs_path),
+                );
+            }
+            RightPaneFileAction::OpenWithDefaultApp => {
+                self.request_system_action_for_path(
+                    tr("既定のアプリで開く"),
+                    Some(abs_path.clone()),
+                    move || terminal_paths::open_path_or_reveal(&abs_path),
+                );
+            }
+            RightPaneFileAction::OpenInExternalIde(ide) => {
+                self.open_in_external_ide_action(&abs_path, ide, None);
+            }
+            RightPaneFileAction::CopyAbsolutePath => {
+                ctx.copy_text(abs_path.display().to_string());
+                self.notice_briefly(tr("パスをコピーしました。"));
+            }
+            RightPaneFileAction::CopyRelativePath => {
+                ctx.copy_text(rel_path.display().to_string());
+                self.notice_briefly(tr("相対パスをコピーしました。"));
+            }
+            RightPaneFileAction::CopyFileName => {
+                let name = abs_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rel_path.display().to_string());
+                ctx.copy_text(name);
+                self.notice_briefly(if is_dir {
+                    tr("フォルダ名をコピーしました。")
+                } else {
+                    tr("ファイル名をコピーしました。")
+                });
+            }
+        }
     }
 
     pub(crate) fn request_file_open(&mut self, document: &DocumentId) {
@@ -4074,7 +4328,11 @@ impl OperonApp {
         let Some(document) = self.active_document.clone() else {
             return;
         };
-        let Some(index) = self.document_index(&document) else {
+        self.save_document_by_id(&document);
+    }
+
+    pub(crate) fn save_document_by_id(&mut self, document: &DocumentId) {
+        let Some(index) = self.document_index(document) else {
             return;
         };
         if !self.open_documents[index].modified() {
@@ -4093,9 +4351,10 @@ impl OperonApp {
         // of a worktree file is the one failure this change could introduce.
         let root = document.root.clone();
         let path = document.path.clone();
-        self.spawn_background(BackgroundKey::FileSave(document.clone()), move || {
+        let doc = document.clone();
+        self.spawn_background(BackgroundKey::FileSave(doc.clone()), move || {
             BackgroundResult::FileSaved {
-                document,
+                document: doc,
                 result: save_project_file(&root, &path, &expected, &contents)
                     .map(|()| contents)
                     .map_err(|error| format!("{error:#}")),
@@ -4183,15 +4442,29 @@ impl OperonApp {
         let Some(index) = self.document_index(document) else {
             return;
         };
-        self.open_documents.remove(index);
+        let detached = self
+            .detached_documents
+            .iter()
+            .any(|window| &window.id == document);
+        if !detached {
+            self.open_documents.remove(index);
+        }
         if self.active_document.as_ref() != Some(document) {
             return;
         }
-        let neighbour = self.open_documents.get(index).or_else(|| {
-            index
-                .checked_sub(1)
-                .and_then(|left| self.open_documents.get(left))
-        });
+        let neighbour = if !detached {
+            self.open_documents.get(index).or_else(|| {
+                index
+                    .checked_sub(1)
+                    .and_then(|left| self.open_documents.get(left))
+            })
+        } else {
+            self.open_documents
+                .iter()
+                .skip(index + 1)
+                .chain(self.open_documents[..index].iter().rev())
+                .find(|candidate| candidate.id() != *document)
+        };
         self.active_document = neighbour.map(OpenDocument::id);
     }
 
@@ -4783,10 +5056,11 @@ impl OperonApp {
 
     pub(crate) fn send_notification(&mut self, session: Uuid, body: String) {
         let id = Uuid::new_v4();
+        let title = self.notification_title(session);
         self.spawn_background(BackgroundKey::Notification(id), move || {
             BackgroundResult::Notification {
                 id,
-                result: send_macos_notification(APP_NAME, &body, session)
+                result: send_macos_notification(&title, &body, session)
                     .map_err(|error| error.root_cause().to_string()),
             }
         });
@@ -4858,6 +5132,7 @@ impl OperonApp {
             let path_notice = refresh_command_path();
             BackgroundResult::ToolStatus {
                 status: ToolStatus::detect(),
+                opencode_db_status: detect_opencode_db_status(),
                 path_notice,
             }
         });
@@ -4948,6 +5223,10 @@ impl OperonApp {
         self.terminal_output_generations
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.terminal_resize_changed_at
+            .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
+        self.dismissed_usage_limits
+            .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
+        self.usage_limit_target_choices
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.pending_project_removal = None;
         self.pr_feedback_cache
@@ -5906,6 +6185,21 @@ impl OperonApp {
         source: &CliSession,
         target: &str,
     ) {
+        self.handoff_cli_session_with_options(
+            project,
+            source,
+            target,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn handoff_cli_session_with_options(
+        &mut self,
+        project: &Project,
+        source: &CliSession,
+        target: &str,
+        options: HandoffExecutionOptions,
+    ) {
         let transcript = match full_history_restore_transcript(source) {
             Ok(transcript) => transcript,
             Err(error) => {
@@ -5923,6 +6217,23 @@ impl OperonApp {
             );
             return;
         };
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        let effective_account = options.target_account.unwrap_or_else(|| {
+            self.accounts
+                .resolve_binding(project.id, group_id, target)
+                .and_then(|binding| binding.account)
+        });
+        if let Err(reason) =
+            self.accounts
+                .validate_launch_account(project.id, group_id, target, effective_account)
+        {
+            self.notice_failed(reason);
+            return;
+        }
+        if let Err(reason) = account_ready_to_launch(&self.accounts, effective_account) {
+            self.notice_failed(reason);
+            return;
+        }
         // The same options whichever entry point the handoff came from: the
         // session menu ends here too. Refused before anything is copied.
         let launch = self
@@ -5978,6 +6289,7 @@ impl OperonApp {
                 source: source.clone(),
                 target: target.clone(),
                 note: note.clone(),
+                target_account: effective_account,
                 result: import_full_cli_history_with_note(
                     &project,
                     &source,
@@ -6003,6 +6315,7 @@ impl OperonApp {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_full_history_import(
         &mut self,
         project: &Project,
@@ -6011,6 +6324,48 @@ impl OperonApp {
         note: &str,
         imported: ImportedNativeSession,
     ) {
+        self.finish_full_history_import_with_options(
+            project,
+            source,
+            target,
+            note,
+            imported,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn finish_full_history_import_with_options(
+        &mut self,
+        project: &Project,
+        source: &CliSession,
+        target: &str,
+        note: &str,
+        imported: ImportedNativeSession,
+        options: HandoffExecutionOptions,
+    ) {
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        let effective_account = options.target_account.unwrap_or_else(|| {
+            self.accounts
+                .resolve_binding(project.id, group_id, target)
+                .and_then(|binding| binding.account)
+        });
+        if let Err(reason) =
+            self.accounts
+                .validate_launch_account(project.id, group_id, target, effective_account)
+        {
+            self.notice_failed(reason);
+            return;
+        }
+        if let Err(reason) = account_ready_to_launch(&self.accounts, effective_account) {
+            self.notice_failed(reason);
+            return;
+        }
+        let worktree_path = source
+            .cwd
+            .as_deref()
+            .filter(|cwd| is_allowed_session_path(&project.path, cwd))
+            .map(Path::to_path_buf)
+            .or_else(|| project.launch_directory());
         let id = imported.managed_session_id;
         let tmux_name = managed_tmux_name(id);
         let uses_handoff_bundle = !imported.handoff_bundle.is_empty();
@@ -6053,13 +6408,12 @@ impl OperonApp {
             created_at: now(),
             launched_at: None,
             status: SessionStatus::Starting,
-            worktree_path: project.launch_directory(),
+            worktree_path: worktree_path.clone(),
             branch: source.branch.clone(),
             agent_command: imported.agent_command.clone(),
             native_session_id: imported.native_session_id.clone(),
             native_session_path,
-            native_session_cwd: cli_provider_for_agent(target)
-                .and_then(|_| project.launch_directory()),
+            native_session_cwd: cli_provider_for_agent(target).and(worktree_path),
             origin: Some(SessionOrigin::Restored {
                 from: source.provider,
             }),
@@ -6074,6 +6428,7 @@ impl OperonApp {
             });
             return;
         }
+        self.remember_session_account(id, effective_account);
         self.handoff_note_input.clear();
         let handoff_notice = match imported.reused_bundle_created_at {
             Some(created_at) => tf!(
@@ -6108,6 +6463,19 @@ impl OperonApp {
     /// Restores a managed Codex or Claude session into another CLI without
     /// forging or reusing provider-specific conversation IDs.
     pub(crate) fn handoff_managed_session(&mut self, source_id: Uuid, target: &str) {
+        self.handoff_managed_session_with_options(
+            source_id,
+            target,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn handoff_managed_session_with_options(
+        &mut self,
+        source_id: Uuid,
+        target: &str,
+        options: HandoffExecutionOptions,
+    ) {
         let Some(source) = self
             .store
             .sessions
@@ -6123,6 +6491,12 @@ impl OperonApp {
             );
             return;
         };
+        if source_provider == CliProvider::Grok {
+            self.notice_failed(tr(
+                "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+            ));
+            return;
+        }
         let Some(project) = self
             .store
             .projects
@@ -6242,6 +6616,13 @@ impl OperonApp {
                     &expanded_workspaces,
                     &native_session_id,
                 )
+            })
+            .or_else(|| {
+                if source_provider == CliProvider::OpenCode {
+                    opencode_db_path_for_session(&native_session_id)
+                } else {
+                    None
+                }
             });
         let Some(native_session_path) = native_session_path else {
             self.notice_failed(tr(
@@ -6251,28 +6632,29 @@ impl OperonApp {
         };
         // Restoring the wrong conversation is indistinguishable from a restore
         // that did nothing, so re-read the terminal's own conversation whenever
-        // the stored identity cannot be its.
-        let (native_session_id, native_session_path) = match (
-            claude_session_registry_root(),
-            claude_projects_root(),
-        ) {
-            (Some(registry_root), Some(projects_root)) => {
-                match corrected_managed_claude_conversation_in_workspaces(
-                    &registry_root,
-                    &projects_root,
-                    &source,
-                    &expanded_workspaces,
-                    Some(&native_session_path),
-                ) {
-                    Ok(Some(corrected)) => (corrected.native_id, corrected.path),
-                    Ok(None) => (native_session_id, native_session_path),
-                    Err(error) => {
-                        self.notice_failed(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
-                        return;
+        // the stored identity cannot be its (Claude Code only).
+        let (native_session_id, native_session_path) = if source_provider == CliProvider::Claude {
+            match (claude_session_registry_root(), claude_projects_root()) {
+                (Some(registry_root), Some(projects_root)) => {
+                    match corrected_managed_claude_conversation_in_workspaces(
+                        &registry_root,
+                        &projects_root,
+                        &source,
+                        &expanded_workspaces,
+                        Some(&native_session_path),
+                    ) {
+                        Ok(Some(corrected)) => (corrected.native_id, corrected.path),
+                        Ok(None) => (native_session_id, native_session_path),
+                        Err(error) => {
+                            self.notice_failed(tf!("このセッションの実際の Claude 会話を特定できませんでした。元の会話は変更されていません: {error}", error = error));
+                            return;
+                        }
                     }
                 }
+                _ => (native_session_id, native_session_path),
             }
-            _ => (native_session_id, native_session_path),
+        } else {
+            (native_session_id, native_session_path)
         };
         if source.native_session_id.as_deref() != Some(&native_session_id)
             || source.native_session_path.as_deref() != Some(native_session_path.as_path())
@@ -6292,7 +6674,7 @@ impl OperonApp {
                 return;
             }
         }
-        self.handoff_cli_session(
+        self.handoff_cli_session_with_options(
             &project,
             &CliSession {
                 provider: source_provider,
@@ -6306,9 +6688,13 @@ impl OperonApp {
                 branch: source.branch.clone(),
                 updated_at: source.created_at,
                 path: native_session_path,
-                cwd: source.native_session_cwd.clone(),
+                cwd: source
+                    .worktree_path
+                    .clone()
+                    .or_else(|| source.native_session_cwd.clone()),
             },
             target,
+            options,
         );
     }
 
@@ -7225,6 +7611,8 @@ impl OperonApp {
                 selection.target_session = None;
             }
         }
+        self.dismissed_usage_limits.remove(&session_id);
+        self.usage_limit_target_choices.remove(&session_id);
         self.clear_session_ended_timestamp(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;
@@ -7389,6 +7777,7 @@ impl eframe::App for OperonApp {
         self.ui_brief_notice_toast(ctx, palette);
         self.ui_account_usage_popover(ctx, palette);
         self.ui_dialogs(ctx, palette);
+        self.ui_detached_document_windows(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
     }
 
@@ -7719,6 +8108,17 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
 /// agent's work without saying so. It is also what the unsaved-changes mark and
 /// the editor's own diff are computed from.
 /// Image preview data held by an open image document.
+#[derive(Debug, Clone)]
+pub(crate) struct DetachedDocumentWindow {
+    pub(crate) id: DocumentId,
+    pub(crate) viewport_id: egui::ViewportId,
+    pub(crate) view: EditorView,
+    pub(crate) jump_line: Option<usize>,
+    pub(crate) focus_line: Option<usize>,
+    pub(crate) cursor_line_cache: Option<(u64, usize, usize)>,
+    pub(crate) focus_requested: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImageDocumentData {
     pub(crate) bytes: Vec<u8>,

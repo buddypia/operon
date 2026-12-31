@@ -106,7 +106,7 @@ public extension RemoteAccountUsageEntry {
 }
 
 public enum AccountUsageFormat {
-    private static let japaneseWeekdays = ["日", "月", "火", "水", "木", "金", "土"]
+    private static let weekdayKeys: [String] = ["日", "月", "火", "水", "木", "金", "土"]
 
     public static func canonicalAgentId(_ raw: String) -> String {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -192,12 +192,12 @@ public enum AccountUsageFormat {
         }
     }
 
-    public static func bucketLabel(_ raw: String) -> String {
+    public static func bucketLabel(_ raw: String, locale: Locale = .current) -> String {
         switch raw {
         case "5h":
-            return "5 時間枠"
+            return KitL10n.string("5 時間枠", locale: locale)
         case "7d":
-            return "7 日枠"
+            return KitL10n.string("7 日枠", locale: locale)
         default:
             return raw
         }
@@ -207,12 +207,13 @@ public enum AccountUsageFormat {
         resetsAt: UInt64,
         now: UInt64,
         isWeekly: Bool,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        locale: Locale = .current
     ) -> String {
-        guard resetsAt > now else { return "まもなく" }
+        guard resetsAt > now else { return KitL10n.string("まもなく", locale: locale) }
         let seconds = resetsAt - now
         guard isWeekly else {
-            return compactDuration(seconds: seconds)
+            return compactDuration(seconds: seconds, locale: locale)
         }
         let calendar = gregorianCalendar(timeZone: timeZone)
         let currentDate = Date(timeIntervalSince1970: TimeInterval(now))
@@ -223,20 +224,21 @@ public enum AccountUsageFormat {
         if c.year == r.year && c.month == r.month && c.day == r.day && seconds < 86_400 {
             return clock
         }
-        let weekday = weekdayLabel(r.weekday)
+        let weekday = weekdayLabel(r.weekday, locale: locale)
         return "\(weekday) \(clock)"
     }
 
     public static func detailedReset(
         resetsAt: UInt64,
         now: UInt64,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        locale: Locale = .current
     ) -> String {
         guard resetsAt > now else {
-            return "リセット済み（次回応答で更新）"
+            return KitL10n.string("リセット済み（次回応答で更新）", locale: locale)
         }
         let seconds = resetsAt - now
-        let countdown = detailedCountdown(seconds: seconds)
+        let countdown = detailedCountdown(seconds: seconds, locale: locale)
         let calendar = gregorianCalendar(timeZone: timeZone)
         let currentDate = Date(timeIntervalSince1970: TimeInterval(now))
         let resetDate = Date(timeIntervalSince1970: TimeInterval(resetsAt))
@@ -247,51 +249,65 @@ public enum AccountUsageFormat {
         if c.year == r.year && c.month == r.month && c.day == r.day && seconds < 86_400 {
             when = clock
         } else {
-            let weekday = weekdayLabel(r.weekday)
-            when = "\(r.month ?? 1)/\(r.day ?? 1)（\(weekday)）\(clock)"
+            let weekday = weekdayLabel(r.weekday, locale: locale)
+            let month = r.month ?? 1
+            let day = r.day ?? 1
+            when = KitL10n.format("%lld/%lld（%@）%@", locale: locale, Int64(month), Int64(day), weekday as NSString, clock as NSString)
         }
         return "\(when) · \(countdown)"
     }
 
-    public static func relativeAge(recordedAt: UInt64, now: UInt64) -> String {
-        guard now > recordedAt else { return "たった今" }
+    public static func relativeAge(recordedAt: UInt64, now: UInt64, locale: Locale = .current) -> String {
+        guard now > recordedAt else { return KitL10n.string("たった今", locale: locale) }
         let seconds = now - recordedAt
         if seconds < 60 {
-            return "たった今"
+            return KitL10n.string("たった今", locale: locale)
         } else if seconds < 3_600 {
-            return "\(seconds / 60) 分前"
+            let mins = Int64(seconds / 60)
+            return KitL10n.format("%lld 分前", locale: locale, mins)
         } else if seconds < 86_400 {
-            return "\(seconds / 3_600) 時間前"
+            let hours = Int64(seconds / 3_600)
+            return KitL10n.format("%lld 時間前", locale: locale, hours)
         } else {
-            return "\(seconds / 86_400) 日前"
+            let days = Int64(seconds / 86_400)
+            return KitL10n.format("%lld 日前", locale: locale, days)
         }
     }
 
-    private static func compactDuration(seconds: UInt64) -> String {
+    private static func compactDuration(seconds: UInt64, locale: Locale) -> String {
         if seconds < 3_600 {
-            return "\((seconds + 59) / 60) 分"
+            let mins = Int64((seconds + 59) / 60)
+            return KitL10n.format("%lld 分", locale: locale, mins)
         } else if seconds < 86_400 {
-            return "\(seconds / 3_600) 時間"
+            let hours = Int64(seconds / 3_600)
+            return KitL10n.format("%lld 時間", locale: locale, hours)
         } else {
-            return "\(seconds / 86_400) 日"
+            let days = Int64(seconds / 86_400)
+            return KitL10n.format("%lld 日", locale: locale, days)
         }
     }
 
-    private static func detailedCountdown(seconds: UInt64) -> String {
+    private static func detailedCountdown(seconds: UInt64, locale: Locale) -> String {
         if seconds == 0 {
-            return "まもなく"
+            return KitL10n.string("まもなく", locale: locale)
         } else if seconds < 60 {
-            return "あと \(seconds) 秒"
+            let secs = Int64(seconds)
+            return KitL10n.format("あと %lld 秒", locale: locale, secs)
         } else if seconds < 3_600 {
-            return "あと \((seconds + 59) / 60) 分"
+            let mins = Int64((seconds + 59) / 60)
+            return KitL10n.format("あと %lld 分", locale: locale, mins)
         } else if seconds < 86_400 {
-            let hours = seconds / 3_600
-            let mins = (seconds % 3_600) / 60
-            return mins > 0 ? "あと \(hours) 時間 \(mins) 分" : "あと \(hours) 時間"
+            let hours = Int64(seconds / 3_600)
+            let mins = Int64((seconds % 3_600) / 60)
+            return mins > 0
+                ? KitL10n.format("あと %lld 時間 %lld 分", locale: locale, hours, mins)
+                : KitL10n.format("あと %lld 時間", locale: locale, hours)
         } else {
-            let days = seconds / 86_400
-            let hours = (seconds % 86_400) / 3_600
-            return hours > 0 ? "あと \(days) 日 \(hours) 時間" : "あと \(days) 日"
+            let days = Int64(seconds / 86_400)
+            let hours = Int64((seconds % 86_400) / 3_600)
+            return hours > 0
+                ? KitL10n.format("あと %lld 日 %lld 時間", locale: locale, days, hours)
+                : KitL10n.format("あと %lld 日", locale: locale, days)
         }
     }
 
@@ -301,8 +317,8 @@ public enum AccountUsageFormat {
         return calendar
     }
 
-    private static func weekdayLabel(_ calendarWeekday: Int?) -> String {
+    private static func weekdayLabel(_ calendarWeekday: Int?, locale: Locale) -> String {
         guard let calendarWeekday, (1...7).contains(calendarWeekday) else { return "" }
-        return japaneseWeekdays[calendarWeekday - 1]
+        return KitL10n.string(weekdayKeys[calendarWeekday - 1], locale: locale)
     }
 }
