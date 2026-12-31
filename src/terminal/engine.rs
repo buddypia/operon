@@ -1063,6 +1063,100 @@ impl TerminalEngine {
         self.row_plain_text(line)
     }
 
+    /// Reconstructs the logical line containing `viewport_row` across soft-wrapped
+    /// (`Flags::WRAPLINE`) rows (bounded to ±8 rows), preserving wrapped row widths
+    /// and mapping logical column spans back to per-row visible segments.
+    pub(crate) fn wrapped_row_group(&self, viewport_row: usize) -> Option<WrappedRowGroup> {
+        let screen_lines = self.screen_lines();
+        let cols = self.columns();
+        if viewport_row >= screen_lines || cols == 0 {
+            return None;
+        }
+        let grid = self.term.grid();
+        let display_offset = self.display_offset() as i32;
+        let center_line = Line(viewport_row as i32 - display_offset);
+        if center_line < grid.topmost_line() || center_line > grid.bottommost_line() {
+            return None;
+        }
+
+        const MAX_WRAP_EXTENSION: usize = 8;
+        let mut start_line = center_line;
+        let mut back = 0usize;
+        while back < MAX_WRAP_EXTENSION && start_line > grid.topmost_line() {
+            let prev = Line(start_line.0 - 1);
+            if !grid[prev][Column(cols - 1)].flags.contains(Flags::WRAPLINE) {
+                break;
+            }
+            start_line = prev;
+            back += 1;
+        }
+
+        let mut end_line = center_line;
+        let mut forward = 0usize;
+        while forward < MAX_WRAP_EXTENSION
+            && end_line < grid.bottommost_line()
+            && grid[end_line][Column(cols - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        {
+            end_line = Line(end_line.0 + 1);
+            forward += 1;
+        }
+
+        let mut text = String::new();
+        let mut slices = Vec::with_capacity((end_line.0 - start_line.0 + 1) as usize);
+        let mut logical_col = 0usize;
+        let mut row_buf = String::with_capacity(cols);
+
+        for raw_line in start_line.0..=end_line.0 {
+            let grid_line = Line(raw_line);
+            let row = &grid[grid_line];
+            let wrapped =
+                raw_line < end_line.0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            row_buf.clear();
+            for col_idx in 0..cols {
+                let cell = &row[Column(col_idx)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_buf.push(cell.c);
+                if let Some(zw) = cell.zerowidth() {
+                    for &ch in zw {
+                        row_buf.push(ch);
+                    }
+                }
+            }
+            let row_cols = if wrapped {
+                if row[Column(cols - 1)]
+                    .flags
+                    .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    cols.saturating_sub(1)
+                } else {
+                    cols
+                }
+            } else {
+                let trimmed_len = row_buf.trim_end_matches(' ').len();
+                row_buf.truncate(trimmed_len);
+                terminal_display_columns(&row_buf)
+            };
+            text.push_str(&row_buf);
+            let vr_signed = raw_line + display_offset;
+            let vr = (vr_signed >= 0 && (vr_signed as usize) < screen_lines)
+                .then_some(vr_signed as usize);
+            slices.push(WrappedRowSlice {
+                viewport_row: vr,
+                logical_col_start: logical_col,
+                logical_col_end: logical_col + row_cols,
+            });
+            logical_col += row_cols;
+        }
+
+        Some(WrappedRowGroup { text, slices })
+    }
+
     /// Converts screen-relative `(viewport_row, col)` into a grid `Point`
     /// accounting for `display_offset`.
     pub(crate) fn viewport_to_point(&self, viewport_row: usize, col: usize) -> Point {
@@ -1142,6 +1236,49 @@ impl TerminalEngine {
 /// The row `index` rows above the newest one in history.
 fn history_line(index: usize) -> Line {
     Line(-(index as i32) - 1)
+}
+
+/// One row's contribution to a soft-wrapped logical line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WrappedRowSlice {
+    pub(crate) viewport_row: Option<usize>,
+    pub(crate) logical_col_start: usize,
+    pub(crate) logical_col_end: usize,
+}
+
+/// A logical line reconstructed across soft-wrapped (`Flags::WRAPLINE`) terminal rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WrappedRowGroup {
+    pub(crate) text: String,
+    pub(crate) slices: Vec<WrappedRowSlice>,
+}
+
+impl WrappedRowGroup {
+    /// Maps a logical `(logical_col, logical_cols)` target span in `self.text` back
+    /// to visible `(viewport_row, row_col_start, row_col_len)` segments.
+    pub(crate) fn visible_segments(
+        &self,
+        logical_col: usize,
+        logical_cols: usize,
+    ) -> Vec<(usize, usize, usize)> {
+        let target_start = logical_col;
+        let target_end = logical_col.saturating_add(logical_cols);
+        if target_end <= target_start {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for slice in &self.slices {
+            let Some(vr) = slice.viewport_row else {
+                continue;
+            };
+            let seg_start = target_start.max(slice.logical_col_start);
+            let seg_end = target_end.min(slice.logical_col_end);
+            if seg_end > seg_start {
+                out.push((vr, seg_start - slice.logical_col_start, seg_end - seg_start));
+            }
+        }
+        out
+    }
 }
 
 /// Whether two rows read the same, whichever of the two ways to print them tmux

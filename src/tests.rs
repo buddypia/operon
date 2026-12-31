@@ -162201,3 +162201,1762 @@ pub(crate) fn knowledge_tab_renders_promotion_proposals_without_writing_repo() {
     assert!(!project.path.join(PROMPT_TEMPLATES_RELATIVE_DIR).exists());
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn r1_right_pane_file_actions_matrix() {
+    use RightPaneFileAction as A;
+
+    for deleted in ["D", "AD", " D"] {
+        assert!(is_deleted_git_status(deleted), "{deleted}");
+    }
+    for non_deleted in ["M", "A", "??", "R ", "MM", ""] {
+        assert!(!is_deleted_git_status(non_deleted), "{non_deleted}");
+    }
+
+    let expected_ides = ExternalIde::ALL
+        .into_iter()
+        .filter(|ide| *ide != ExternalIde::Finder)
+        .map(A::OpenInExternalIde)
+        .collect::<Vec<_>>();
+
+    // 1. Normal file (no preview, no diff).
+    let normal = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: false,
+        can_preview: false,
+    });
+    let mut expected_normal = vec![
+        A::Open,
+        A::OpenInNewWindow,
+        A::OpenInSplit,
+        A::RevealInFinder,
+        A::OpenWithDefaultApp,
+    ];
+    expected_normal.extend(expected_ides.iter().copied());
+    expected_normal.extend([A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName]);
+    assert_eq!(normal, expected_normal);
+
+    // 2. Previewable file (.md / .png).
+    let previewable = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: false,
+        can_preview: true,
+    });
+    assert!(previewable.contains(&A::Preview));
+    assert!(!previewable.contains(&A::OpenDiff));
+
+    // 3. Modified file (has_diff: true).
+    let modified = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: true,
+        can_preview: true,
+    });
+    assert!(modified.contains(&A::Preview));
+    assert!(modified.contains(&A::OpenDiff));
+
+    // 4. Deleted file (has_diff: true vs false).
+    let deleted_with_diff = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: true,
+        has_diff: true,
+        can_preview: true,
+    });
+    assert_eq!(
+        deleted_with_diff,
+        vec![
+            A::OpenDiff,
+            A::CopyAbsolutePath,
+            A::CopyRelativePath,
+            A::CopyFileName,
+        ]
+    );
+    let deleted_no_diff = right_pane_file_actions(RightPaneFileContext {
+        is_dir: false,
+        is_expanded: false,
+        is_deleted: true,
+        has_diff: false,
+        can_preview: false,
+    });
+    assert_eq!(
+        deleted_no_diff,
+        vec![A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName,]
+    );
+
+    // 5. Directory.
+    let dir_actions = right_pane_file_actions(RightPaneFileContext {
+        is_dir: true,
+        is_expanded: false,
+        is_deleted: false,
+        has_diff: true,
+        can_preview: true,
+    });
+    let mut expected_dir = vec![A::ToggleExpand, A::RevealInFinder];
+    expected_dir.extend(expected_ides);
+    expected_dir.extend([A::CopyAbsolutePath, A::CopyRelativePath, A::CopyFileName]);
+    assert_eq!(dir_actions, expected_dir);
+    assert!(!dir_actions.contains(&A::Open));
+    assert!(!dir_actions.contains(&A::OpenInNewWindow));
+    assert!(!dir_actions.contains(&A::OpenInSplit));
+    assert!(!dir_actions.contains(&A::OpenWithDefaultApp));
+}
+
+#[test]
+fn r1_right_pane_context_menu_localization_and_surfaces() {
+    let expected_labels = [
+        (
+            Language::Ja,
+            "Operon で開く",
+            "新しいウィンドウで開く",
+            "右に分割して開く",
+            "プレビューを開く",
+            "差分を見る",
+            "Finder で表示",
+            "既定のアプリで開く",
+            "外部エディタで開く",
+            "パスをコピー",
+            "相対パスをコピー",
+            "ファイル名をコピー",
+            "展開",
+            "折りたたむ",
+            "フォルダ名をコピー",
+        ),
+        (
+            Language::En,
+            "Open in Operon",
+            "Open in new window",
+            "Open in split right",
+            "Open preview",
+            "View diff",
+            "Show in Finder",
+            "Open in default app",
+            "Open in external editor",
+            "Copy path",
+            "Copy relative path",
+            "Copy file name",
+            "Expand",
+            "Collapse",
+            "Copy folder name",
+        ),
+        (
+            Language::Ko,
+            "Operon에서 열기",
+            "새 창에서 열기",
+            "오른쪽 분할로 열기",
+            "미리보기 열기",
+            "diff 보기",
+            "Finder에서 보기",
+            "기본 앱으로 열기",
+            "외부 편집기에서 열기",
+            "경로 복사",
+            "상대 경로 복사",
+            "파일 이름 복사",
+            "펼치기",
+            "접기",
+            "폴더 이름 복사",
+        ),
+    ];
+
+    for (
+        lang,
+        open_lbl,
+        new_win_lbl,
+        split_lbl,
+        preview_lbl,
+        diff_lbl,
+        finder_lbl,
+        default_app_lbl,
+        ext_ide_lbl,
+        copy_abs_lbl,
+        copy_rel_lbl,
+        copy_file_lbl,
+        expand_lbl,
+        collapse_lbl,
+        copy_dir_lbl,
+    ) in expected_labels
+    {
+        crate::i18n::with_test_language(lang, || {
+            let palette = AppTheme::Dark.palette();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let open_menu_for = |menu_ctx: RightPaneFileContext| {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                let mut pos = egui::Pos2::ZERO;
+                let out1 = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            pos = res.rect.center();
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                );
+                drop(out1);
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                );
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let res = ui.button("anchor");
+                            res.context_menu(|ui| {
+                                let _ = ui_right_pane_file_context_menu(ui, palette, menu_ctx);
+                            });
+                        });
+                    },
+                )
+            };
+
+            let file_out = open_menu_for(RightPaneFileContext {
+                is_dir: false,
+                is_expanded: false,
+                is_deleted: false,
+                has_diff: true,
+                can_preview: true,
+            });
+            for label in [
+                open_lbl,
+                new_win_lbl,
+                split_lbl,
+                preview_lbl,
+                diff_lbl,
+                finder_lbl,
+                default_app_lbl,
+                ext_ide_lbl,
+                copy_abs_lbl,
+                copy_rel_lbl,
+                copy_file_lbl,
+            ] {
+                assert!(
+                    !drawn_text_rects(&file_out, |t| t == label).is_empty(),
+                    "missing {label:?} in {lang:?}"
+                );
+            }
+
+            let dir_collapsed_out = open_menu_for(RightPaneFileContext {
+                is_dir: true,
+                is_expanded: false,
+                is_deleted: false,
+                has_diff: false,
+                can_preview: false,
+            });
+            assert!(!drawn_text_rects(&dir_collapsed_out, |t| t == expand_lbl).is_empty());
+            assert!(!drawn_text_rects(&dir_collapsed_out, |t| t == copy_dir_lbl).is_empty());
+
+            let dir_expanded_out = open_menu_for(RightPaneFileContext {
+                is_dir: true,
+                is_expanded: true,
+                is_deleted: false,
+                has_diff: false,
+                can_preview: false,
+            });
+            assert!(!drawn_text_rects(&dir_expanded_out, |t| t == collapse_lbl).is_empty());
+        });
+    }
+
+    // Verify all 4 right-pane surfaces open context menus on right-click in Ja.
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, project, session_id) =
+            terminal_293_fixture("r1-surfaces");
+        fs::write(project_path.join("README.md"), "# Hello\n").unwrap();
+        let scan = FileScanSnapshot {
+            paths: vec![PathBuf::from("README.md"), PathBuf::from("src/lib.rs")],
+            truncated: false,
+            unreadable_directories: 0,
+        };
+        app.file_cache.insert(project.id, scan);
+        app.git_changes_cache.insert(
+            project.id,
+            Ok(GitChangesSnapshot {
+                status: " M src/lib.rs\n D gone.rs\n".into(),
+                files: vec![
+                    ChangedFile {
+                        status: "M".into(),
+                        path: "src/lib.rs".into(),
+                    },
+                    ChangedFile {
+                        status: "D".into(),
+                        path: "gone.rs".into(),
+                    },
+                ],
+            }),
+        );
+        app.resolved_paths.insert(
+            "README.md".into(),
+            Some(project_path.join("README.md").canonicalize().unwrap()),
+        );
+        app.resolved_paths_generation = 1;
+
+        let palette = AppTheme::Dark.palette();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0));
+        let session = app.store.sessions[0].clone();
+
+        let right_click_and_check =
+            |draw: &mut dyn FnMut(&mut egui::Ui),
+             target_text: &str,
+             expected_menu_items: &[&str],
+             unexpected_menu_items: &[&str]| {
+                let ctx = egui::Context::default();
+                configure_macos_fonts(&ctx, TerminalFont::default());
+                let out1 = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                let pos = drawn_text_rects(&out1, |t| t == target_text)
+                    .into_iter()
+                    .next()
+                    .map(|r| r.center());
+                let hit = pos.unwrap_or_else(|| panic!("target {target_text:?} not drawn"));
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(hit),
+                            egui::Event::PointerButton {
+                                pos: hit,
+                                button: egui::PointerButton::Secondary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos: hit,
+                                button: egui::PointerButton::Secondary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                let out_menu = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| draw(ui),
+                );
+                for expected in expected_menu_items {
+                    assert!(
+                        !drawn_text_rects(&out_menu, |t| t == *expected).is_empty(),
+                        "expected {expected:?} in menu for {target_text:?}"
+                    );
+                }
+                for unexpected in unexpected_menu_items {
+                    assert!(
+                        drawn_text_rects(&out_menu, |t| t == *unexpected).is_empty(),
+                        "unexpected {unexpected:?} in menu for {target_text:?}"
+                    );
+                }
+            };
+
+        // Surface 1: File tree (project_rooted = true vs worktree project_rooted = false).
+        let tree = build_file_tree(&[PathBuf::from("README.md"), PathBuf::from("src/lib.rs")]);
+        let collapsed: HashSet<(Uuid, PathBuf)> = HashSet::new();
+        let mut expanded: HashSet<(Uuid, PathBuf)> = HashSet::new();
+        expanded.insert((project.id, PathBuf::from("src")));
+        let badges = app.git_status_badge_map(project.id).into_owned();
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "lib.rs",
+            &[
+                "Operon で開く",
+                "新しいウィンドウで開く",
+                "右に分割して開く",
+                "差分を見る",
+            ],
+            &["プレビューを開く"],
+        );
+        // Right-clicking on the status badge ("M") of a file tree row also opens the context menu.
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "M",
+            &[
+                "Operon で開く",
+                "新しいウィンドウで開く",
+                "右に分割して開く",
+                "差分を見る",
+            ],
+            &["プレビューを開く"],
+        );
+        // Worktree-rooted file tree omits "差分を見る".
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &expanded,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        false,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "lib.rs",
+            &["Operon で開く", "新しいウィンドウで開く"],
+            &["差分を見る"],
+        );
+        // Directory entry in file tree.
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut actions = Vec::new();
+                    file_tree_rows_for_root(
+                        ui,
+                        &tree,
+                        project.id,
+                        &collapsed,
+                        &badges,
+                        None,
+                        false,
+                        0,
+                        true,
+                        palette,
+                        &mut actions,
+                    );
+                });
+            },
+            "src",
+            &["展開", "Finder で表示", "フォルダ名をコピー"],
+            &["Operon で開く", "新しいウィンドウで開く"],
+        );
+
+        // Surface 2: Search filter results in ui_session_files_tab.
+        app.session_file_filter = "lib".into();
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_files_tab(ui, &session, project.id, false, palette, 400.0);
+                });
+            },
+            "lib.rs  src",
+            &["Operon で開く", "新しいウィンドウで開く", "差分を見る"],
+            &[],
+        );
+
+        // Surface 3: Touched files in ui_session_files_tab.
+        app.session_file_filter.clear();
+        app.session_filter_results = None;
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_files_tab(ui, &session, project.id, false, palette, 400.0);
+                });
+            },
+            "README.md",
+            &[
+                "Operon で開く",
+                "プレビューを開く",
+                "新しいウィンドウで開く",
+            ],
+            &[],
+        );
+
+        // Surface 4: Changes tab (modified vs deleted file).
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_changes_tab(ui, &session, project.id, palette, false, 400.0);
+                });
+            },
+            "lib.rs  src",
+            &["Operon で開く", "新しいウィンドウで開く", "差分を見る"],
+            &[],
+        );
+        right_click_and_check(
+            &mut |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_session_changes_tab(ui, &session, project.id, palette, false, 400.0);
+                });
+            },
+            "gone.rs",
+            &[
+                "差分を見る",
+                "パスをコピー",
+                "相対パスをコピー",
+                "ファイル名をコピー",
+            ],
+            &["Operon で開く", "新しいウィンドウで開く", "Finder で表示"],
+        );
+
+        let _ = session_id;
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn r1_apply_right_pane_file_action_behavior() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, project, session_id) = terminal_293_fixture("r1-actions");
+        app.suppress_system_actions_for_test = true;
+        fs::write(project_path.join("README.md"), "# Readme\n").unwrap();
+        fs::write(project_path.join("src/extra.rs"), "pub fn hi() {}\n").unwrap();
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let palette = AppTheme::Dark.palette();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+
+        // 1. Open navigates main workspace.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::Open,
+            &ctx,
+        );
+        assert_eq!(
+            app.active_document.as_ref().map(|d| d.path.clone()),
+            Some(PathBuf::from("src/lib.rs"))
+        );
+
+        // 2. OpenInNewWindow opens DetachedDocumentWindow without replacing main workspace terminal tab.
+        app.workspace.open_over(WorkspaceTab::Session(session_id));
+        app.active_document = None;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        assert_eq!(app.detached_documents.len(), 1);
+        assert_eq!(
+            app.detached_documents[0].id.path,
+            PathBuf::from("README.md")
+        );
+        assert_eq!(app.detached_documents[0].view, EditorView::Preview);
+        assert_eq!(
+            app.workspace.groups[0]
+                .tabs
+                .get(app.workspace.groups[0].active),
+            Some(&WorkspaceTab::Session(session_id)),
+            "main workspace terminal tab must remain active"
+        );
+        assert_eq!(app.active_document, None);
+
+        // Repeat call focuses existing detached window rather than opening a duplicate.
+        app.detached_documents[0].focus_requested = false;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        assert_eq!(app.detached_documents.len(), 1);
+        assert!(app.detached_documents[0].focus_requested);
+
+        // Wait for FileOpen background load, then render via ui_detached_document_windows.
+        let doc_id = app.detached_documents[0].id.clone();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(doc_id.clone()),
+            Duration::from_secs(5),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_det = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let main_btn = drawn_text_rect(&out_det, |t| t == "メインで開く")
+            .expect("メインで開く button must render in detached window");
+        assert!(drawn_text_rect(&out_det, |t| t == "閉じる").is_some());
+
+        // Clicking "メインで開く" navigates main workspace and closes detached window.
+        let hit = main_btn.center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(hit),
+                    egui::Event::PointerButton {
+                        pos: hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert_eq!(
+            app.active_document.as_ref().map(|d| d.path.clone()),
+            Some(PathBuf::from("README.md"))
+        );
+
+        // Opening another detached window and clicking "閉じる" cleans up unmodified buffer.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        let extra_id = app.detached_documents[0].id.clone();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(extra_id.clone()),
+            Duration::from_secs(5),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_close = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let close_hit = drawn_text_rect(&out_close, |t| t == "閉じる")
+            .expect("閉じる button must render")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(close_hit),
+                    egui::Event::PointerButton {
+                        pos: close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert!(
+            app.document_index(&extra_id).is_none(),
+            "closing unmodified detached window must clean up open_documents"
+        );
+
+        // Modified detached-only window blocks closing with unsaved-changes notice, while "メインで開く" still moves it cleanly.
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInNewWindow,
+            &ctx,
+        );
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(extra_id.clone()),
+            Duration::from_secs(5),
+        );
+        let mod_idx = app.document_index(&extra_id).unwrap();
+        app.open_documents[mod_idx].buffer.push_str("// unsaved\n");
+        assert_ne!(
+            app.open_documents[mod_idx].buffer,
+            app.open_documents[mod_idx].disk
+        );
+        app.notice = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let out_mod = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        let mod_close_hit = drawn_text_rect(&out_mod, |t| t == "閉じる")
+            .expect("閉じる button must render for modified detached window")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mod_close_hit),
+                    egui::Event::PointerButton {
+                        pos: mod_close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: mod_close_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert_eq!(
+            app.detached_documents.len(),
+            1,
+            "modified detached-only window must stay open on close"
+        );
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("未保存の変更があります。保存するか、ディスクから読み直してから閉じてください。")
+        );
+        let mod_main_hit = drawn_text_rect(&out_mod, |t| t == "メインで開く")
+            .expect("メインで開く button must render for modified detached window")
+            .center();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mod_main_hit),
+                    egui::Event::PointerButton {
+                        pos: mod_main_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: mod_main_hit,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.ui_detached_document_windows(ui.ctx(), palette);
+            },
+        );
+        assert!(app.detached_documents.is_empty());
+        assert_eq!(app.active_document.as_ref(), Some(&extra_id));
+        let mod_idx = app.document_index(&extra_id).unwrap();
+        assert_ne!(
+            app.open_documents[mod_idx].buffer,
+            app.open_documents[mod_idx].disk
+        );
+        app.open_documents[mod_idx].buffer = app.open_documents[mod_idx].disk.clone();
+        app.close_document(&extra_id);
+        app.workspace
+            .close(&WorkspaceTab::Document(extra_id.clone()));
+        app.active_document = None;
+
+        // 3. OpenInSplit splits workspace right and switches from ProjectTab::Files to Page::Sessions.
+        app.page = Page::Project;
+        app.project_tab = ProjectTab::Files;
+        app.dock_area = Some(screen);
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/extra.rs"),
+            false,
+            RightPaneFileAction::OpenInSplit,
+            &ctx,
+        );
+        assert_eq!(app.page, Page::Sessions);
+        assert_eq!(app.workspace.groups.len(), 2);
+        let focused_group = app
+            .workspace
+            .groups
+            .iter()
+            .find(|g| Some(g.id) == app.workspace.focused)
+            .unwrap();
+        assert_eq!(
+            focused_group.tabs.get(focused_group.active),
+            Some(&WorkspaceTab::Document(extra_id))
+        );
+
+        // 4. Preview sets EditorView::Preview.
+        app.editor_view = EditorView::Edit;
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("README.md"),
+            false,
+            RightPaneFileAction::Preview,
+            &ctx,
+        );
+        assert_eq!(app.editor_view, EditorView::Preview);
+
+        // 5. OpenDiff sets EditorView::Diff, including deleted project_rooted file with read_only.is_some().
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("deleted_only.rs"),
+            false,
+            RightPaneFileAction::OpenDiff,
+            &ctx,
+        );
+        assert_eq!(app.editor_view, EditorView::Diff);
+        let deleted_id = app.active_document.clone().unwrap();
+        wait_for_background_task(
+            &mut app,
+            &BackgroundKey::FileOpen(deleted_id.clone()),
+            Duration::from_secs(5),
+        );
+        let deleted_idx = app.document_index(&deleted_id).unwrap();
+        assert!(
+            app.open_documents[deleted_idx].read_only.is_some(),
+            "missing deleted file sets read_only"
+        );
+        app.git_diff_cache.insert(
+            (project.id, Some("deleted_only.rs".into())),
+            Ok("diff --git a/deleted_only.rs b/deleted_only.rs\ndeleted file mode 100644\n--- a/deleted_only.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n".into()),
+        );
+        let out_diff = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.ui_editor_body(ui, &project, palette, 500.0, false);
+                });
+            },
+        );
+        assert!(
+            !drawn_text_rects(&out_diff, |t| t.contains("old")).is_empty(),
+            "deleted file with read_only.is_some() must still render Diff view"
+        );
+
+        // 6. ToggleExpand toggles expanded_directories.
+        let dir_rel = PathBuf::from("src");
+        assert!(!app
+            .expanded_directories
+            .contains(&(project.id, dir_rel.clone())));
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            dir_rel.clone(),
+            true,
+            RightPaneFileAction::ToggleExpand,
+            &ctx,
+        );
+        assert!(app
+            .expanded_directories
+            .contains(&(project.id, dir_rel.clone())));
+
+        // 7. System actions record exact (action, Some(abs_path)) without spawning GUI apps.
+        let abs_lib = project_path.join("src/lib.rs");
+        app.recorded_system_actions.clear();
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::RevealInFinder,
+            &ctx,
+        );
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::OpenWithDefaultApp,
+            &ctx,
+        );
+        app.apply_right_pane_file_action(
+            &project,
+            project_path.clone(),
+            PathBuf::from("src/lib.rs"),
+            false,
+            RightPaneFileAction::OpenInExternalIde(ExternalIde::VsCode),
+            &ctx,
+        );
+        assert_eq!(
+            app.recorded_system_actions,
+            vec![
+                ("Finder で表示".to_owned(), Some(abs_lib.clone())),
+                ("既定のアプリで開く".to_owned(), Some(abs_lib.clone())),
+                ("VS Code で開く".to_owned(), Some(abs_lib.clone())),
+            ]
+        );
+
+        // 8. Copy actions copy expected string and set brief notice.
+        let copied_texts = |out: &egui::FullOutput| {
+            out.platform_output
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let out_abs = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyAbsolutePath,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_abs), vec![abs_lib.display().to_string()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("パスをコピーしました。")
+        );
+
+        let out_rel = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyRelativePath,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_rel), vec!["src/lib.rs".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("相対パスをコピーしました。")
+        );
+
+        let out_fname = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src/lib.rs"),
+                false,
+                RightPaneFileAction::CopyFileName,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_fname), vec!["lib.rs".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("ファイル名をコピーしました。")
+        );
+
+        let out_dname = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.apply_right_pane_file_action(
+                &project,
+                project_path.clone(),
+                PathBuf::from("src"),
+                true,
+                RightPaneFileAction::CopyFileName,
+                ui.ctx(),
+            );
+        });
+        assert_eq!(copied_texts(&out_dname), vec!["src".to_owned()]);
+        assert_eq!(
+            app.brief_notice.as_ref().map(|(m, _)| m.as_str()),
+            Some("フォルダ名をコピーしました。")
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn r2_terminal_targets_enhanced_recognition() {
+    // 1. prefix:path recovery & URL prefix recovery.
+    assert_eq!(
+        terminal_targets("error:src/main.rs:10"),
+        vec![TerminalTarget {
+            column: 6,
+            columns: "src/main.rs:10".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/main.rs".into(),
+                line: Some(10),
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("file:README.md"),
+        vec![TerminalTarget {
+            column: 5,
+            columns: "README.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "README.md".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("error:https://example.com"),
+        vec![TerminalTarget {
+            column: 6,
+            columns: "https://example.com".len(),
+            kind: TerminalTargetKind::Url("https://example.com".into()),
+        }]
+    );
+    assert!(terminal_targets("xhttp://nope").is_empty());
+
+    // 2. UTF-8 paths + particle boundaries + display column offsets.
+    let utf8_cases = [
+        ("docs/設計書.md", "docs/設計書.md", None),
+        ("메모/note.txt", "메모/note.txt", None),
+        ("src/app.rsを作成", "src/app.rs", None),
+        ("docs/設計.mdです", "docs/設計.md", None),
+        ("日本語/src/main.rs", "日本語/src/main.rs", None),
+    ];
+    for (input, expected_path, expected_line) in utf8_cases {
+        let paths: Vec<_> = terminal_targets(input)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            vec![(expected_path.to_owned(), expected_line)],
+            "input: {input:?}"
+        );
+    }
+    let multi_utf8 = terminal_targets("docs/設計書.md and src/main.rs");
+    assert_eq!(multi_utf8.len(), 2);
+    assert_eq!(
+        multi_utf8[0],
+        TerminalTarget {
+            column: 0,
+            columns: terminal_display_columns("docs/設計書.md"),
+            kind: TerminalTargetKind::Path {
+                path: "docs/設計書.md".into(),
+                line: None,
+            },
+        }
+    );
+    assert_eq!(
+        multi_utf8[1],
+        TerminalTarget {
+            column: terminal_display_columns("docs/設計書.md and "),
+            columns: "src/main.rs".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/main.rs".into(),
+                line: None,
+            },
+        }
+    );
+
+    // 3. /@ scoped paths vs @mention vs email.
+    assert_eq!(
+        terminal_targets("node_modules/@types/node/index.d.ts"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: "node_modules/@types/node/index.d.ts".len(),
+            kind: TerminalTargetKind::Path {
+                path: "node_modules/@types/node/index.d.ts".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets("@src/app.rs"),
+        vec![TerminalTarget {
+            column: 1,
+            columns: "src/app.rs".len(),
+            kind: TerminalTargetKind::Path {
+                path: "src/app.rs".into(),
+                line: None,
+            },
+        }]
+    );
+    assert!(terminal_targets("user@example.com").is_empty());
+
+    // 4. Quoted & backslash-escaped space paths + prose fallback.
+    assert_eq!(
+        terminal_targets(r#""docs/my file.md""#),
+        vec![TerminalTarget {
+            column: 1,
+            columns: "docs/my file.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "docs/my file.md".into(),
+                line: None,
+            },
+        }]
+    );
+    assert_eq!(
+        terminal_targets(r"docs/my\ file.md"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: r"docs/my\ file.md".len(),
+            kind: TerminalTargetKind::Path {
+                path: "docs/my file.md".into(),
+                line: None,
+            },
+        }]
+    );
+    let prose_quoted: Vec<_> = terminal_targets(r#""Read src/app.rs and check foo.rs""#)
+        .into_iter()
+        .filter_map(|t| match t.kind {
+            TerminalTargetKind::Path { path, .. } => Some(path),
+            TerminalTargetKind::Url(_) => None,
+        })
+        .collect();
+    assert_eq!(prose_quoted, vec!["src/app.rs", "foo.rs"]);
+
+    for (input, expected_path, expected_line) in [
+        ("`cat src/app.rs`", "src/app.rs", None),
+        ("`git diff src/main.rs`", "src/main.rs", None),
+        ("\"Failed in src/main.rs:42\"", "src/main.rs", Some(42)),
+        ("\"Check README.md\"", "README.md", None),
+        ("'Open src/lib.rs'", "src/lib.rs", None),
+        (
+            "\"/Users/Alice Smith/my doc.md\"",
+            "/Users/Alice Smith/my doc.md",
+            None,
+        ),
+    ] {
+        let got: Vec<_> = terminal_targets(input)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                TerminalTargetKind::Path { path, line } => Some((path, line)),
+                TerminalTargetKind::Url(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![(expected_path.to_owned(), expected_line)],
+            "quoted command/prose/spaced-path mismatch for {input}"
+        );
+    }
+
+    // 5. #L<line>, #L<line>C<col>, #L<line>-L<end> suffixes.
+    for (input, exp_line) in [
+        ("src/app.rs#L42", Some(42)),
+        ("src/app.rs#L10C2", Some(10)),
+        ("src/app.rs#L10-L20", Some(10)),
+    ] {
+        assert_eq!(
+            terminal_targets(input),
+            vec![TerminalTarget {
+                column: 0,
+                columns: input.len(),
+                kind: TerminalTargetKind::Path {
+                    path: "src/app.rs".into(),
+                    line: exp_line,
+                },
+            }],
+            "input: {input}"
+        );
+    }
+
+    // 6. file://localhost/...%20... decoding.
+    assert_eq!(
+        terminal_targets("file://localhost/tmp/my%20dir/file.txt:12"),
+        vec![TerminalTarget {
+            column: 0,
+            columns: "file://localhost/tmp/my%20dir/file.txt:12".len(),
+            kind: TerminalTargetKind::Path {
+                path: "/tmp/my dir/file.txt".into(),
+                line: Some(12),
+            },
+        }]
+    );
+
+    // 7. Rejected tokens must stay rejected.
+    for rejected in ["1.2.3", "src/", "xhttp://nope"] {
+        assert!(
+            terminal_targets(rejected).is_empty(),
+            "expected empty targets for {rejected:?}"
+        );
+    }
+}
+
+#[test]
+fn r2_wrapped_terminal_lines_and_grid_hover() {
+    // 1. Long wrapped path across 2 rows in a 24-col TerminalEngine.
+    let long_rel = "very_long_subdir_name/nested_dir/target_file.rs";
+    let mut engine = TerminalEngine::new(24, 6, 5_000, false);
+    engine.feed(long_rel.as_bytes());
+    let group = engine
+        .wrapped_row_group(1)
+        .expect("row 1 must join wrapped row 0");
+    assert_eq!(group.text, long_rel);
+    let targets = terminal_targets(&group.text);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        group.visible_segments(targets[0].column, targets[0].columns),
+        vec![(0, 0, 24), (1, 0, long_rel.len() - 24)]
+    );
+
+    // 2. LEADING_WIDE_CHAR_SPACER edge case when a 2-col CJK char wraps from col 23 to row 1.
+    let mut wide_engine = TerminalEngine::new(24, 6, 5_000, false);
+    let prefix = "x".repeat(23);
+    let wide_line = format!("{prefix}日/docs/app.rs");
+    wide_engine.feed(wide_line.as_bytes());
+    let wide_group = wide_engine
+        .wrapped_row_group(1)
+        .expect("wide wrap must join row 0 and row 1");
+    assert_eq!(wide_group.text, wide_line);
+    assert_eq!(wide_group.slices[0].logical_col_end, 23);
+    assert_eq!(wide_group.slices[1].logical_col_start, 23);
+
+    // 3. paint_terminal_grid underlines BOTH wrapped rows and detects hovered_target on row 1.
+    let ctx = terminal_grid_context();
+    let palette = AppTheme::Dark.palette();
+    let mut resolved = HashMap::new();
+    resolved.insert(
+        long_rel.to_owned(),
+        Some(PathBuf::from("/tmp/target_file.rs")),
+    );
+    let mut cache = TerminalGridRenderCache::default();
+    let mut grid = egui::Rect::NOTHING;
+    let mut cell = egui::Vec2::ZERO;
+
+    let mut frame =
+        |events: Vec<egui::Event>, grid_out: &mut egui::Rect, cell_out: &mut egui::Vec2| {
+            let mut hovered = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let c = terminal_cell_size(ui);
+                        let paint = paint_terminal_grid(
+                            ui,
+                            &engine,
+                            egui::vec2(400.0, 6.0 * c.y),
+                            0.0,
+                            c,
+                            true,
+                            true,
+                            "",
+                            TerminalSearchOverlay {
+                                matches: &[],
+                                current: None,
+                                scroll_to: None,
+                                palette,
+                            },
+                            &mut TerminalLinkOverlay {
+                                resolved: &resolved,
+                                unresolved: &mut Vec::new(),
+                                palette,
+                                raw_output: None,
+                            },
+                            AppTheme::default(),
+                            &mut cache,
+                            palette,
+                        );
+                        *grid_out = paint.grid_rect;
+                        *cell_out = c;
+                        hovered = paint.hovered_target;
+                    });
+                },
+            );
+            (output, hovered)
+        };
+
+    let _ = frame(Vec::new(), &mut grid, &mut cell);
+    let hover_row1 = grid.min + egui::vec2(3.5 * cell.x, 1.5 * cell.y);
+    let (hover_out, hovered) = frame(
+        vec![egui::Event::PointerMoved(hover_row1)],
+        &mut grid,
+        &mut cell,
+    );
+    assert_eq!(
+        hovered,
+        Some(TerminalTargetKind::Path {
+            path: long_rel.to_owned(),
+            line: None,
+        })
+    );
+    let underlines: Vec<_> = hover_out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::LineSegment { points, stroke }
+                if stroke.color == palette.accent_text =>
+            {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        underlines.len(),
+        2,
+        "hovering wrapped path must draw underline segments on both rows"
+    );
+}
+
+#[test]
+fn r2_resolve_terminal_session_path_with_cwd_and_split_panes() {
+    let root = temporary_directory("r2-cwd-split");
+    let proj1 = root.join("proj1");
+    let subdir = proj1.join("packages/web");
+    let shared = proj1.join("packages/shared");
+    let proj2 = root.join("proj2");
+    let external = root.join("outside.txt");
+    fs::create_dir_all(subdir.join("src")).unwrap();
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&proj2).unwrap();
+    fs::write(subdir.join("src/index.ts"), "export {};\n").unwrap();
+    fs::write(shared.join("file.rs"), "pub fn shared() {}\n").unwrap();
+    fs::write(&external, "outside\n").unwrap();
+    fs::write(proj2.join("only_p2.rs"), "fn p2() {}\n").unwrap();
+    fs::write(proj1.join("same_name.rs"), "fn p1() {}\n").unwrap();
+
+    let proj1_c = proj1.canonicalize().unwrap();
+    let subdir_c = subdir.canonicalize().unwrap();
+    let proj2_c = proj2.canonicalize().unwrap();
+
+    // 1. Subdir relative + ../shared/file.rs inside project vs ../outside.txt outside project.
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "src/index.ts"
+        ),
+        Some(subdir_c.join("src/index.ts"))
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "../shared/file.rs"
+        ),
+        Some(shared.canonicalize().unwrap().join("file.rs"))
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&subdir_c),
+            Some(&proj1_c),
+            "../../outside.txt"
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_terminal_session_path_with_cwd(
+            None,
+            Some(&proj1_c),
+            Some(&proj1_c),
+            "../outside.txt"
+        ),
+        None
+    );
+
+    // 2. Live PaneFacts::cwd update invalidates negative misses and resolves subdir path.
+    let mut app = test_app(root.join("store.json"));
+    let p1 = Project {
+        id: Uuid::new_v4(),
+        name: "p1".into(),
+        path: proj1_c.clone(),
+        added_at: 0,
+    };
+    let p2 = Project {
+        id: Uuid::new_v4(),
+        name: "p2".into(),
+        path: proj2_c.clone(),
+        added_at: 0,
+    };
+    let pathless = Project {
+        id: UNSORTED_PROJECT_ID,
+        name: "未分類".into(),
+        path: PathBuf::new(),
+        added_at: 0,
+    };
+    app.store
+        .projects
+        .extend([p1.clone(), p2.clone(), pathless]);
+
+    let mut s1 = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s1.project_id = p1.id;
+    let mut s2 = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s2.project_id = p2.id;
+    let mut s_unsorted = test_session(Uuid::new_v4(), SessionStatus::Active);
+    s_unsorted.project_id = UNSORTED_PROJECT_ID;
+    let (s1_id, s2_id, s_unsorted_id) = (s1.id, s2.id, s_unsorted.id);
+    app.store.sessions.extend([s1, s2, s_unsorted]);
+    app.selected_session = Some(s1_id);
+
+    app.unresolved_paths.push("src/index.ts".into());
+    app.resolve_terminal_paths();
+    assert_eq!(app.resolved_paths.get("src/index.ts"), Some(&None));
+
+    app.update_pane_cwd(s1_id, subdir_c.clone());
+    app.unresolved_paths.push("src/index.ts".into());
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.resolved_paths.get("src/index.ts"),
+        Some(&Some(subdir_c.join("src/index.ts")))
+    );
+
+    // 3. Unfocused split pane resolution & pane_negative_path_probed_at isolation.
+    // s2 probes "only_p2.rs" and "same_name.rs" (which exists in s1 but NOT in s2).
+    app.unresolved_pane_paths.push((s2_id, "only_p2.rs".into()));
+    app.unresolved_pane_paths
+        .push((s2_id, "same_name.rs".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s2_id].get("only_p2.rs"),
+        Some(&Some(proj2_c.join("only_p2.rs")))
+    );
+    assert_eq!(
+        app.terminal_path_caches[&s2_id].get("same_name.rs"),
+        Some(&None)
+    );
+    assert!(app
+        .pane_negative_path_probed_at
+        .contains_key(&(s2_id, "same_name.rs".into())));
+    // Negative miss in s2 must not prevent s1 from resolving "same_name.rs".
+    app.unresolved_pane_paths
+        .push((s1_id, "same_name.rs".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s1_id].get("same_name.rs"),
+        Some(&Some(proj1_c.join("same_name.rs")))
+    );
+
+    // 4. Pathless / 「未分類」 session resolves absolute and cwd-relative paths.
+    app.update_pane_cwd(s_unsorted_id, subdir_c.clone());
+    let ext_abs = external.canonicalize().unwrap();
+    app.unresolved_pane_paths
+        .push((s_unsorted_id, ext_abs.display().to_string()));
+    app.unresolved_pane_paths
+        .push((s_unsorted_id, "src/index.ts".into()));
+    app.resolve_terminal_paths();
+    assert_eq!(
+        app.terminal_path_caches[&s_unsorted_id].get(&ext_abs.display().to_string()),
+        Some(&Some(ext_abs))
+    );
+    assert_eq!(
+        app.terminal_path_caches[&s_unsorted_id].get("src/index.ts"),
+        Some(&Some(subdir_c.join("src/index.ts")))
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn r2_open_clicked_terminal_target_for_dispatch_and_context_menu() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, project_path, mut app, _project, session_id) =
+            terminal_293_fixture("r2-dispatch-menu");
+        app.suppress_system_actions_for_test = true;
+
+        fs::write(project_path.join("report.html"), "<h1>Hi</h1>\n").unwrap();
+        fs::write(project_path.join("clip.mp4"), b"mp4").unwrap();
+        fs::write(project_path.join("song.mp3"), b"mp3").unwrap();
+        fs::write(project_path.join("spec.pdf"), b"%PDF").unwrap();
+        fs::write(project_path.join("bundle.zip"), b"PK").unwrap();
+        fs::write(project_path.join("README.md"), "# Doc\n").unwrap();
+        fs::write(
+            project_path.join("logo.png"),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+        )
+        .unwrap();
+        fs::write(project_path.join("photo.heic"), b"heic").unwrap();
+        let ext_dir = root.join("external");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let ext_rs = ext_dir.join("outside.rs");
+        fs::write(&ext_rs, "fn outside() {}\n").unwrap();
+        let ext_rs_c = ext_rs.canonicalize().unwrap();
+
+        let cmd = egui::Modifiers::COMMAND;
+
+        // 1. System-dispatched file kinds.
+        for (rel, expected_action) in [
+            ("report.html", "ブラウザで開く"),
+            ("clip.mp4", "動画ソフトで再生"),
+            ("song.mp3", "オーディオプレーヤーで再生"),
+            ("spec.pdf", "既定のアプリで開く"),
+            ("bundle.zip", "既定のアプリで開く"),
+            ("photo.heic", "既定のアプリで開く"),
+        ] {
+            app.recorded_system_actions.clear();
+            app.open_clicked_terminal_target_for(
+                session_id,
+                &cmd,
+                TerminalTargetKind::Path {
+                    path: rel.into(),
+                    line: None,
+                },
+            );
+            assert_eq!(
+                app.recorded_system_actions,
+                vec![(
+                    expected_action.to_owned(),
+                    Some(project_path.join(rel).canonicalize().unwrap()),
+                )],
+                "dispatch mismatch for {rel}"
+            );
+        }
+
+        // External CodeOrText falls back to open_path_or_reveal rather than failing.
+        app.recorded_system_actions.clear();
+        app.open_clicked_terminal_target_for(
+            session_id,
+            &cmd,
+            TerminalTargetKind::Path {
+                path: ext_rs_c.display().to_string(),
+                line: None,
+            },
+        );
+        assert_eq!(
+            app.recorded_system_actions,
+            vec![("既定のアプリで開く".to_owned(), Some(ext_rs_c))]
+        );
+
+        // In-project CodeOrText, Markdown, Image open inside Operon without system action.
+        app.recorded_system_actions.clear();
+        for (rel, expected_view) in [
+            ("src/lib.rs", EditorView::Edit),
+            ("README.md", EditorView::Preview),
+            ("logo.png", EditorView::Preview),
+        ] {
+            app.open_clicked_terminal_target_for(
+                session_id,
+                &cmd,
+                TerminalTargetKind::Path {
+                    path: rel.into(),
+                    line: None,
+                },
+            );
+            assert_eq!(
+                app.active_document.as_ref().map(|d| d.path.clone()),
+                Some(PathBuf::from(rel))
+            );
+            assert_eq!(app.editor_view, expected_view);
+        }
+        assert!(app.recorded_system_actions.is_empty());
+
+        // 2. extract_selected_terminal_path.
+        assert_eq!(
+            extract_selected_terminal_path(r#""docs/my file.md""#),
+            Some(("docs/my file.md".into(), None))
+        );
+        assert_eq!(
+            extract_selected_terminal_path(r"docs/my\ file.md"),
+            Some(("docs/my file.md".into(), None))
+        );
+        assert_eq!(
+            extract_selected_terminal_path("file://localhost/tmp/a%20b.rs#L12"),
+            Some(("/tmp/a b.rs".into(), Some(12)))
+        );
+        assert_eq!(
+            extract_selected_terminal_path("src/a.rs and src/b.rs"),
+            None
+        );
+
+        // 3. ui_terminal_context_menu with cached vs uncached selected file path + screen-bound clamping.
+        use alacritty_terminal::{index::Side, selection::SelectionType};
+        app.pty_terminals
+            .ensure_static(session_id, 1, "src/lib.rs\n", (40, 4));
+        app.pty_terminals.with_engine(session_id, |engine| {
+            let start = engine.viewport_to_point(0, 0);
+            let end = engine.viewport_to_point(0, "src/lib.rs".len() - 1);
+            engine.start_selection(start, Side::Left, SelectionType::Simple);
+            engine.update_selection(end, Side::Right);
+        });
+        assert_eq!(
+            app.pty_terminals.selected_text(session_id).as_deref(),
+            Some("src/lib.rs")
+        );
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+        // Uncached selection queues into unresolved_pane_paths.
+        app.resolved_paths_session = Some(session_id);
+        app.resolved_paths.clear();
+        app.unresolved_pane_paths.clear();
+        app.terminal_context_menu = Some((session_id, egui::pos2(790.0, 590.0)));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_terminal_context_menu(ui, session_id, true);
+                });
+            },
+        );
+        assert!(
+            app.unresolved_pane_paths
+                .contains(&(session_id, "src/lib.rs".into())),
+            "uncached selected text must queue into unresolved_pane_paths"
+        );
+
+        // Cached selection shows file actions and clamps inside screen bounds.
+        app.resolved_paths.insert(
+            "src/lib.rs".into(),
+            Some(project_path.join("src/lib.rs").canonicalize().unwrap()),
+        );
+        app.terminal_context_menu = Some((session_id, egui::pos2(790.0, 590.0)));
+        let out_menu = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.ui_terminal_context_menu(ui, session_id, true);
+                });
+            },
+        );
+        for expected in [
+            "Operon で開く",
+            "既定のアプリで開く",
+            "Finder で表示",
+            "パスをコピー",
+            "コピー",
+            "表示中のログをすべてコピー",
+        ] {
+            let rects = drawn_text_rects(&out_menu, |t| t == expected);
+            assert!(!rects.is_empty(), "missing menu item {expected:?}");
+            for r in rects {
+                assert!(
+                    screen.contains_rect(r),
+                    "menu item {expected:?} at {r:?} clipped outside {screen:?}"
+                );
+            }
+        }
+
+        fs::remove_dir_all(&root).ok();
+    });
+}

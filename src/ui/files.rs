@@ -9,6 +9,235 @@ use std::hash::{Hash, Hasher};
 pub(crate) enum FileTreeAction {
     Open(PathBuf),
     Toggle(PathBuf),
+    Context {
+        path: PathBuf,
+        is_dir: bool,
+        action: RightPaneFileAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RightPaneFileAction {
+    Open,
+    OpenInNewWindow,
+    OpenInSplit,
+    Preview,
+    OpenDiff,
+    ToggleExpand,
+    RevealInFinder,
+    OpenWithDefaultApp,
+    OpenInExternalIde(ExternalIde),
+    CopyAbsolutePath,
+    CopyRelativePath,
+    CopyFileName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RightPaneFileContext {
+    pub(crate) is_dir: bool,
+    pub(crate) is_expanded: bool,
+    pub(crate) is_deleted: bool,
+    pub(crate) has_diff: bool,
+    pub(crate) can_preview: bool,
+}
+
+pub(crate) fn is_deleted_git_status(status: &str) -> bool {
+    matches!(status, "D" | "AD" | " D")
+}
+
+pub(crate) fn right_pane_file_actions(ctx: RightPaneFileContext) -> Vec<RightPaneFileAction> {
+    let mut actions = Vec::new();
+    if ctx.is_dir {
+        actions.push(RightPaneFileAction::ToggleExpand);
+        actions.push(RightPaneFileAction::RevealInFinder);
+        for ide in ExternalIde::ALL {
+            if ide != ExternalIde::Finder {
+                actions.push(RightPaneFileAction::OpenInExternalIde(ide));
+            }
+        }
+        actions.push(RightPaneFileAction::CopyAbsolutePath);
+        actions.push(RightPaneFileAction::CopyRelativePath);
+        actions.push(RightPaneFileAction::CopyFileName);
+        return actions;
+    }
+    if ctx.is_deleted {
+        if ctx.has_diff {
+            actions.push(RightPaneFileAction::OpenDiff);
+        }
+        actions.push(RightPaneFileAction::CopyAbsolutePath);
+        actions.push(RightPaneFileAction::CopyRelativePath);
+        actions.push(RightPaneFileAction::CopyFileName);
+        return actions;
+    }
+    actions.push(RightPaneFileAction::Open);
+    actions.push(RightPaneFileAction::OpenInNewWindow);
+    actions.push(RightPaneFileAction::OpenInSplit);
+    if ctx.can_preview {
+        actions.push(RightPaneFileAction::Preview);
+    }
+    if ctx.has_diff {
+        actions.push(RightPaneFileAction::OpenDiff);
+    }
+    actions.push(RightPaneFileAction::RevealInFinder);
+    actions.push(RightPaneFileAction::OpenWithDefaultApp);
+    for ide in ExternalIde::ALL {
+        if ide != ExternalIde::Finder {
+            actions.push(RightPaneFileAction::OpenInExternalIde(ide));
+        }
+    }
+    actions.push(RightPaneFileAction::CopyAbsolutePath);
+    actions.push(RightPaneFileAction::CopyRelativePath);
+    actions.push(RightPaneFileAction::CopyFileName);
+    actions
+}
+
+pub(crate) fn ui_right_pane_file_context_menu(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    ctx: RightPaneFileContext,
+) -> Option<RightPaneFileAction> {
+    let actions = right_pane_file_actions(ctx);
+    let mut chosen = None;
+    let mut last_group = None;
+    let mut ide_submenu_drawn = false;
+
+    let group_of = |action: RightPaneFileAction| -> u8 {
+        match action {
+            RightPaneFileAction::Open
+            | RightPaneFileAction::OpenInNewWindow
+            | RightPaneFileAction::OpenInSplit
+            | RightPaneFileAction::Preview
+            | RightPaneFileAction::OpenDiff
+            | RightPaneFileAction::ToggleExpand => 1,
+            RightPaneFileAction::RevealInFinder
+            | RightPaneFileAction::OpenWithDefaultApp
+            | RightPaneFileAction::OpenInExternalIde(_) => 2,
+            RightPaneFileAction::CopyAbsolutePath
+            | RightPaneFileAction::CopyRelativePath
+            | RightPaneFileAction::CopyFileName => 3,
+        }
+    };
+
+    for &action in &actions {
+        let group = group_of(action);
+        if let Some(prev) = last_group {
+            if prev != group {
+                ui.separator();
+            }
+        }
+        last_group = Some(group);
+
+        match action {
+            RightPaneFileAction::Open => {
+                if menu_item(ui, palette, ICON_EDIT, tr("Operon で開く"), false).clicked() {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::OpenInNewWindow => {
+                if menu_item(
+                    ui,
+                    palette,
+                    ICON_OPEN_EXTERNAL,
+                    tr("新しいウィンドウで開く"),
+                    false,
+                )
+                .clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::OpenInSplit => {
+                if menu_item(ui, palette, ICON_PANEL_SHOW, tr("右に分割して開く"), false).clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::Preview => {
+                if menu_item(ui, palette, ICON_PREVIEW, tr("プレビューを開く"), false).clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::OpenDiff => {
+                if menu_item(ui, palette, ICON_DIFF, tr("差分を見る"), false).clicked() {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::ToggleExpand => {
+                let (icon, label) = if ctx.is_expanded {
+                    (ICON_DISCLOSURE_OPEN, tr("折りたたむ"))
+                } else {
+                    (ICON_DISCLOSURE_CLOSED, tr("展開"))
+                };
+                if menu_item(ui, palette, icon, label, false).clicked() {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::RevealInFinder => {
+                if menu_item(ui, palette, ICON_FOLDER_OPEN, tr("Finder で表示"), false).clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::OpenWithDefaultApp => {
+                if menu_item(
+                    ui,
+                    palette,
+                    ICON_OPEN_EXTERNAL,
+                    tr("既定のアプリで開く"),
+                    false,
+                )
+                .clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::OpenInExternalIde(_) => {
+                if !ide_submenu_drawn {
+                    ide_submenu_drawn = true;
+                    ui.menu_button(
+                        menu_item_text(ICON_OPEN_EXTERNAL, tr("外部エディタで開く"), palette.link),
+                        |ui| {
+                            for candidate in &actions {
+                                if let RightPaneFileAction::OpenInExternalIde(ide) = *candidate {
+                                    if ui.button(ide.label()).clicked() {
+                                        chosen = Some(RightPaneFileAction::OpenInExternalIde(ide));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+            RightPaneFileAction::CopyAbsolutePath => {
+                if menu_item(ui, palette, ICON_COPY, tr("パスをコピー"), false).clicked() {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::CopyRelativePath => {
+                if menu_item(ui, palette, ICON_COPY, tr("相対パスをコピー"), false).clicked()
+                {
+                    chosen = Some(action);
+                }
+            }
+            RightPaneFileAction::CopyFileName => {
+                let label = if ctx.is_dir {
+                    tr("フォルダ名をコピー")
+                } else {
+                    tr("ファイル名をコピー")
+                };
+                if menu_item(ui, palette, ICON_COPY, label, false).clicked() {
+                    chosen = Some(action);
+                }
+            }
+        }
+    }
+
+    if chosen.is_some() {
+        ui.close();
+    }
+    chosen
 }
 
 struct CachedTreeEntry {
@@ -151,6 +380,25 @@ pub(crate) fn file_tree_rows(
     palette: &Palette,
     actions: &mut Vec<FileTreeAction>,
 ) {
+    file_tree_rows_for_root(
+        ui, nodes, project, expanded, badges, active, force_open, depth, true, palette, actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn file_tree_rows_for_root(
+    ui: &mut egui::Ui,
+    nodes: &[FileTreeNode],
+    project: Uuid,
+    expanded: &HashSet<(Uuid, PathBuf)>,
+    badges: &HashMap<String, String>,
+    active: Option<&DocumentId>,
+    force_open: bool,
+    depth: usize,
+    project_rooted: bool,
+    palette: &Palette,
+    actions: &mut Vec<FileTreeAction>,
+) {
     let expanded_paths: HashSet<&Path> = expanded
         .iter()
         .filter_map(|(pid, path)| (*pid == project).then_some(path.as_path()))
@@ -164,6 +412,7 @@ pub(crate) fn file_tree_rows(
         active,
         force_open,
         depth,
+        project_rooted,
         palette,
         actions,
     );
@@ -253,6 +502,7 @@ pub(crate) fn file_tree_rows_cached_with_fp(
                 entry.badge.as_deref(),
                 project,
                 active,
+                true,
                 palette,
                 actions,
             );
@@ -278,6 +528,7 @@ fn file_tree_rows_borrowed(
     active: Option<&DocumentId>,
     force_open: bool,
     depth: usize,
+    project_rooted: bool,
     palette: &Palette,
     actions: &mut Vec<FileTreeAction>,
 ) {
@@ -303,8 +554,19 @@ fn file_tree_rows_borrowed(
                 .get(node.path.to_string_lossy().as_ref())
                 .map(String::as_str);
             paint_file_tree_entry(
-                ui, is_dir, open, depth, &node.name, &node.path, icon, badge, project, active,
-                palette, actions,
+                ui,
+                is_dir,
+                open,
+                depth,
+                &node.name,
+                &node.path,
+                icon,
+                badge,
+                project,
+                active,
+                project_rooted,
+                palette,
+                actions,
             );
         } else {
             ui.allocate_exact_size(
@@ -323,11 +585,30 @@ fn file_tree_rows_borrowed(
                 active,
                 force_open,
                 depth + 1,
+                project_rooted,
                 palette,
                 actions,
             );
         }
     }
+}
+
+fn attach_tree_context_menu(
+    response: egui::Response,
+    path: &Path,
+    ctx: RightPaneFileContext,
+    palette: &Palette,
+    actions: &mut Vec<FileTreeAction>,
+) {
+    response.context_menu(|ui| {
+        if let Some(action) = ui_right_pane_file_context_menu(ui, palette, ctx) {
+            actions.push(FileTreeAction::Context {
+                path: path.to_path_buf(),
+                is_dir: ctx.is_dir,
+                action,
+            });
+        }
+    });
 }
 
 /// A folder's caret, whose glyph is as wide as it is tall.
@@ -345,9 +626,17 @@ fn paint_file_tree_entry(
     badge: Option<&str>,
     project: Uuid,
     active: Option<&DocumentId>,
+    project_rooted: bool,
     palette: &Palette,
     actions: &mut Vec<FileTreeAction>,
 ) {
+    let ctx = RightPaneFileContext {
+        is_dir,
+        is_expanded: open,
+        is_deleted: !is_dir && badge.is_some_and(is_deleted_git_status),
+        has_diff: !is_dir && badge.is_some() && project_rooted,
+        can_preview: !is_dir && (is_markdown(path) || is_image(path)),
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add_space(4.0 + depth as f32 * 13.0);
@@ -376,6 +665,8 @@ fn paint_file_tree_entry(
             if chevron_res.clicked() || folder_res.clicked() {
                 icon_clicked = true;
             }
+            attach_tree_context_menu(chevron_res, path, ctx, palette, actions);
+            attach_tree_context_menu(folder_res, path, ctx, palette, actions);
         } else {
             // A file's row lines up with the name of a directory beside it
             // rather than with its caret, so the column of names stays a
@@ -388,6 +679,7 @@ fn paint_file_tree_entry(
             if file_res.clicked() {
                 icon_clicked = true;
             }
+            attach_tree_context_menu(file_res, path, ctx, palette, actions);
         }
         let selected = !is_dir
             && active.is_some_and(|active| active.project == project && active.path == path);
@@ -421,12 +713,18 @@ fn paint_file_tree_entry(
                 FileTreeAction::Open(path.to_path_buf())
             });
         }
+        attach_tree_context_menu(response, path, ctx, palette, actions);
         // The badge is the whole reason the editor knows about git: it is
         // how a person spots, without opening anything, which files the
         // agent that just finished actually touched.
         if let Some((status, (mark, colour))) = badge {
-            ui.label(RichText::new(mark).size(11.5).color(colour))
+            let badge_res = ui
+                .add(
+                    egui::Label::new(RichText::new(mark).size(11.5).color(colour))
+                        .sense(egui::Sense::click()),
+                )
                 .on_hover_text(git_status_wording(status));
+            attach_tree_context_menu(badge_res, path, ctx, palette, actions);
         }
     });
 }

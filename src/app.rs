@@ -710,6 +710,7 @@ pub(crate) struct OperonApp {
     /// Each session's last reading, so the poll can tell what has changed.
     pub(crate) session_observer: Arc<SessionObserver>,
     pub(crate) negative_path_probed_at: HashMap<String, Instant>,
+    pub(crate) pane_negative_path_probed_at: HashMap<(Uuid, String), Instant>,
     /// The fingerprint of each terminal's text whose rows a capture thread
     /// laid out, which lets the next capture skip an unchanged one.
     pub(crate) terminal_output_fingerprints: HashMap<Uuid, u64>,
@@ -1050,6 +1051,7 @@ pub(crate) struct OperonApp {
     /// Filled inside the draw and drained outside it, because a `fs::metadata`
     /// call in a draw path is what the Rust rule forbids.
     pub(crate) unresolved_paths: Vec<String>,
+    pub(crate) unresolved_pane_paths: Vec<(Uuid, String)>,
     /// Which session the current resolved_paths cache belongs to.
     pub(crate) resolved_paths_session: Option<Uuid>,
     /// Path resolution cache partitioned per session.
@@ -1226,6 +1228,13 @@ pub(crate) struct OperonApp {
     pub(crate) file_tree_row_cache: FileTreeRowCache,
     pub(crate) editor_cursor_line_cache: Option<(u64, usize, usize)>,
     pub(crate) palette_cache: CachedPaletteView,
+    pub(crate) detached_documents: Vec<DetachedDocumentWindow>,
+    pub(crate) detached_editor_caches:
+        HashMap<egui::ViewportId, (EditorTextLayoutCache, MarkdownPreviewCache)>,
+    #[cfg(test)]
+    pub(crate) suppress_system_actions_for_test: bool,
+    #[cfg(test)]
+    pub(crate) recorded_system_actions: Vec<(String, Option<PathBuf>)>,
 }
 
 #[derive(Default)]
@@ -1547,6 +1556,7 @@ impl OperonApp {
             terminal_streams: TerminalStreamManager::default(),
             session_observer: Arc::default(),
             negative_path_probed_at: HashMap::new(),
+            pane_negative_path_probed_at: HashMap::new(),
             terminal_output_fingerprints: HashMap::new(),
             terminal_pane_render_cache: TerminalPaneRenderCache::default(),
             terminal_output_generations: HashMap::new(),
@@ -1704,6 +1714,7 @@ impl OperonApp {
             resolved_paths_generation: 0,
             touched_files_cache: None,
             unresolved_paths: Vec::new(),
+            unresolved_pane_paths: Vec::new(),
             resolved_paths_session: None,
             terminal_path_caches: HashMap::new(),
             editor_jump_line: None,
@@ -1789,6 +1800,12 @@ impl OperonApp {
             file_tree_row_cache: FileTreeRowCache::default(),
             editor_cursor_line_cache: None,
             palette_cache: CachedPaletteView::default(),
+            detached_documents: Vec::new(),
+            detached_editor_caches: HashMap::new(),
+            #[cfg(test)]
+            suppress_system_actions_for_test: false,
+            #[cfg(test)]
+            recorded_system_actions: Vec::new(),
         };
         app.relaunch_candidates = app
             .store
@@ -1905,8 +1922,10 @@ impl OperonApp {
     /// shown rather than dropped (change 208).
     pub(crate) fn open_in_editor(&mut self, path: &Path, editor: ExternalEditor) {
         let path = path.to_path_buf();
-        self.request_system_action(
+        let recorded = path.clone();
+        self.request_system_action_for_path(
             tf!("{editor} で開く", editor = editor.label()),
+            Some(recorded),
             move || open_in_external_editor(&path, editor),
         );
     }
@@ -1970,9 +1989,18 @@ impl OperonApp {
         action: impl Into<String>,
         job: impl FnOnce() -> Result<()> + Send + 'static,
     ) {
+        self.request_system_action_for_path(action, None, job);
+    }
+
+    pub(crate) fn request_system_action_for_path(
+        &mut self,
+        action: impl Into<String>,
+        path: Option<PathBuf>,
+        job: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
         let action = action.into();
         let done = tf!("「{action}」を実行しました。", action = action);
-        self.request_system_action_saying(action, done, job);
+        self.request_system_action_saying_for_path(action, done, path, job);
     }
 
     /// The same, for an action whose own words say more than that it was done.
@@ -1984,9 +2012,26 @@ impl OperonApp {
         done: impl Into<String>,
         job: impl FnOnce() -> Result<()> + Send + 'static,
     ) {
-        let id = Uuid::new_v4();
+        self.request_system_action_saying_for_path(action, done, None, job);
+    }
+
+    pub(crate) fn request_system_action_saying_for_path(
+        &mut self,
+        action: impl Into<String>,
+        done: impl Into<String>,
+        path: Option<PathBuf>,
+        job: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
         let action = action.into();
         let done = done.into();
+        #[cfg(test)]
+        if self.suppress_system_actions_for_test {
+            self.recorded_system_actions.push((action.clone(), path));
+            self.notice = Some(format!("{action}…"));
+            return;
+        }
+        let _ = path;
+        let id = Uuid::new_v4();
         let result_action = action.clone();
         self.spawn_background(BackgroundKey::SystemAction(id), move || {
             BackgroundResult::SystemAction {
@@ -2400,6 +2445,9 @@ impl OperonApp {
                         self.adopt_terminal_cli_observed(session_id, obs);
                     }
                     self.apply_pane_readings(readings.panes);
+                    for (session_id, cwd) in &readings.live_cwds {
+                        self.update_pane_cwd(*session_id, cwd.clone());
+                    }
                     self.terminal_prelaid.extend(laid_out);
                     self.apply_session_poll(
                         readings.states,
@@ -3912,12 +3960,14 @@ impl OperonApp {
         self.open_document_at(project, project.path.clone(), file);
     }
 
-    /// The same, for a file that is not under the project folder — one followed
-    /// from a link in a session running in a worktree. The root travels with
-    /// the document because a worktree sits beside the project, not inside it.
-    pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
+    pub(crate) fn ensure_open_document(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        file: PathBuf,
+    ) -> Option<(DocumentId, bool)> {
         if !project.has_folder() && root.as_os_str().is_empty() {
-            return;
+            return None;
         }
         // One spelling of a root, or the same file is two documents: two tabs,
         // two background keys, and a buffer that can reach the wrong copy. On
@@ -3946,14 +3996,8 @@ impl OperonApp {
             root: root.clone(),
             path: file.clone(),
         };
-        self.project_tab = ProjectTab::Files;
-        if self.page == Page::Sessions {
-            self.switch_workspace_project(project.id);
-            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
-        }
-        self.active_document = Some(id.clone());
         if self.document_index(&id).is_some() {
-            return;
+            return Some((id, false));
         }
         let project_rooted = root == project_root;
         let branch = (!project_rooted)
@@ -3962,7 +4006,7 @@ impl OperonApp {
         self.open_documents.push(OpenDocument {
             project: project.id,
             root,
-            path: file.clone(),
+            path: file,
             branch,
             project_rooted,
             disk: String::new(),
@@ -3975,14 +4019,186 @@ impl OperonApp {
             image_data: None,
             viewer: None,
         });
-        // Markdown and images open rendered in Preview mode.
-        // Everything else opens as text, which is the only way it can be read.
-        self.editor_view = if is_markdown(&file) || is_image(&file) {
+        self.request_file_open(&id);
+        Some((id, true))
+    }
+
+    /// The same, for a file that is not under the project folder — one followed
+    /// from a link in a session running in a worktree. The root travels with
+    /// the document because a worktree sits beside the project, not inside it.
+    pub(crate) fn open_document_at(&mut self, project: &Project, root: PathBuf, file: PathBuf) {
+        let Some((id, newly_opened)) = self.ensure_open_document(project, root, file) else {
+            return;
+        };
+        self.project_tab = ProjectTab::Files;
+        if self.page == Page::Sessions {
+            self.switch_workspace_project(project.id);
+            self.workspace.open_over(WorkspaceTab::Document(id.clone()));
+        }
+        self.active_document = Some(id.clone());
+        if newly_opened {
+            // Markdown and images open rendered in Preview mode.
+            // Everything else opens as text, which is the only way it can be read.
+            self.editor_view = if is_markdown(&id.path) || is_image(&id.path) {
+                EditorView::Preview
+            } else {
+                EditorView::Edit
+            };
+        }
+    }
+
+    pub(crate) fn open_document_in_new_window(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        path: PathBuf,
+        line: Option<usize>,
+    ) {
+        let Some((id, _)) = self.ensure_open_document(project, root, path) else {
+            return;
+        };
+        if let Some(existing) = self
+            .detached_documents
+            .iter_mut()
+            .find(|window| window.id == id)
+        {
+            existing.focus_requested = true;
+            if line.is_some() {
+                existing.jump_line = line;
+                existing.focus_line = line;
+                existing.view = EditorView::Edit;
+            }
+            return;
+        }
+        let viewport_id = egui::ViewportId::from_hash_of(("detached-document", &id));
+        let default_view = if (is_markdown(&id.path) || is_image(&id.path)) && line.is_none() {
             EditorView::Preview
         } else {
             EditorView::Edit
         };
-        self.request_file_open(&id);
+        self.detached_documents.push(DetachedDocumentWindow {
+            id,
+            viewport_id,
+            view: default_view,
+            jump_line: line,
+            focus_line: line,
+            cursor_line_cache: None,
+            focus_requested: true,
+        });
+    }
+
+    pub(crate) fn open_document_in_split(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        path: PathBuf,
+    ) {
+        let Some((id, newly_opened)) = self.ensure_open_document(project, root, path) else {
+            return;
+        };
+        self.page = Page::Sessions;
+        self.selected_project = Some(project.id);
+        self.project_tab = ProjectTab::Files;
+        self.switch_workspace_project(project.id);
+        self.workspace
+            .open_in_right_split(WorkspaceTab::Document(id.clone()), self.dock_area);
+        self.active_document = Some(id.clone());
+        self.terminal_focus_request = None;
+        if newly_opened {
+            let view = if is_markdown(&id.path) || is_image(&id.path) {
+                EditorView::Preview
+            } else {
+                EditorView::Edit
+            };
+            self.editor_view = view;
+            self.workspace_editor_views.insert(id, view);
+        } else if let Some(&view) = self.workspace_editor_views.get(&id) {
+            self.editor_view = view;
+        }
+    }
+
+    pub(crate) fn apply_right_pane_file_action(
+        &mut self,
+        project: &Project,
+        root: PathBuf,
+        rel_path: PathBuf,
+        is_dir: bool,
+        action: RightPaneFileAction,
+        ctx: &egui::Context,
+    ) {
+        let abs_path = root.join(&rel_path);
+        match action {
+            RightPaneFileAction::Open => {
+                self.navigate_to_file(project, root, rel_path, None);
+            }
+            RightPaneFileAction::OpenInNewWindow => {
+                self.open_document_in_new_window(project, root, rel_path, None);
+            }
+            RightPaneFileAction::OpenInSplit => {
+                self.open_document_in_split(project, root, rel_path);
+            }
+            RightPaneFileAction::Preview => {
+                self.navigate_to_file(project, root, rel_path, None);
+                self.editor_view = EditorView::Preview;
+                if let Some(id) = &self.active_document {
+                    self.workspace_editor_views
+                        .insert(id.clone(), EditorView::Preview);
+                }
+            }
+            RightPaneFileAction::OpenDiff => {
+                self.navigate_to_file(project, root, rel_path.clone(), None);
+                self.editor_view = EditorView::Diff;
+                if let Some(id) = &self.active_document {
+                    self.workspace_editor_views
+                        .insert(id.clone(), EditorView::Diff);
+                }
+                self.invalidate_open_editor_diff(project.id);
+                self.forget_compare_data(project.id, &rel_path.to_string_lossy());
+            }
+            RightPaneFileAction::ToggleExpand => {
+                let key = (project.id, rel_path);
+                if !self.expanded_directories.remove(&key) {
+                    self.expanded_directories.insert(key);
+                }
+            }
+            RightPaneFileAction::RevealInFinder => {
+                self.request_system_action_for_path(
+                    tr("Finder で表示"),
+                    Some(abs_path.clone()),
+                    move || reveal_path(&abs_path),
+                );
+            }
+            RightPaneFileAction::OpenWithDefaultApp => {
+                self.request_system_action_for_path(
+                    tr("既定のアプリで開く"),
+                    Some(abs_path.clone()),
+                    move || terminal_paths::open_path_or_reveal(&abs_path),
+                );
+            }
+            RightPaneFileAction::OpenInExternalIde(ide) => {
+                self.open_in_external_ide_action(&abs_path, ide, None);
+            }
+            RightPaneFileAction::CopyAbsolutePath => {
+                ctx.copy_text(abs_path.display().to_string());
+                self.notice_briefly(tr("パスをコピーしました。"));
+            }
+            RightPaneFileAction::CopyRelativePath => {
+                ctx.copy_text(rel_path.display().to_string());
+                self.notice_briefly(tr("相対パスをコピーしました。"));
+            }
+            RightPaneFileAction::CopyFileName => {
+                let name = abs_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rel_path.display().to_string());
+                ctx.copy_text(name);
+                self.notice_briefly(if is_dir {
+                    tr("フォルダ名をコピーしました。")
+                } else {
+                    tr("ファイル名をコピーしました。")
+                });
+            }
+        }
     }
 
     pub(crate) fn request_file_open(&mut self, document: &DocumentId) {
@@ -4065,7 +4281,11 @@ impl OperonApp {
         let Some(document) = self.active_document.clone() else {
             return;
         };
-        let Some(index) = self.document_index(&document) else {
+        self.save_document_by_id(&document);
+    }
+
+    pub(crate) fn save_document_by_id(&mut self, document: &DocumentId) {
+        let Some(index) = self.document_index(document) else {
             return;
         };
         if !self.open_documents[index].modified() {
@@ -4084,9 +4304,10 @@ impl OperonApp {
         // of a worktree file is the one failure this change could introduce.
         let root = document.root.clone();
         let path = document.path.clone();
-        self.spawn_background(BackgroundKey::FileSave(document.clone()), move || {
+        let doc = document.clone();
+        self.spawn_background(BackgroundKey::FileSave(doc.clone()), move || {
             BackgroundResult::FileSaved {
-                document,
+                document: doc,
                 result: save_project_file(&root, &path, &expected, &contents)
                     .map(|()| contents)
                     .map_err(|error| format!("{error:#}")),
@@ -4174,15 +4395,29 @@ impl OperonApp {
         let Some(index) = self.document_index(document) else {
             return;
         };
-        self.open_documents.remove(index);
+        let detached = self
+            .detached_documents
+            .iter()
+            .any(|window| &window.id == document);
+        if !detached {
+            self.open_documents.remove(index);
+        }
         if self.active_document.as_ref() != Some(document) {
             return;
         }
-        let neighbour = self.open_documents.get(index).or_else(|| {
-            index
-                .checked_sub(1)
-                .and_then(|left| self.open_documents.get(left))
-        });
+        let neighbour = if !detached {
+            self.open_documents.get(index).or_else(|| {
+                index
+                    .checked_sub(1)
+                    .and_then(|left| self.open_documents.get(left))
+            })
+        } else {
+            self.open_documents
+                .iter()
+                .skip(index + 1)
+                .chain(self.open_documents[..index].iter().rev())
+                .find(|candidate| candidate.id() != *document)
+        };
         self.active_document = neighbour.map(OpenDocument::id);
     }
 
@@ -7359,6 +7594,7 @@ impl eframe::App for OperonApp {
         self.ui_brief_notice_toast(ctx, palette);
         self.ui_account_usage_popover(ctx, palette);
         self.ui_dialogs(ctx, palette);
+        self.ui_detached_document_windows(ctx, palette);
         self.sync_visible_sessions_and_streams(focused);
     }
 
@@ -7689,6 +7925,17 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
 /// agent's work without saying so. It is also what the unsaved-changes mark and
 /// the editor's own diff are computed from.
 /// Image preview data held by an open image document.
+#[derive(Debug, Clone)]
+pub(crate) struct DetachedDocumentWindow {
+    pub(crate) id: DocumentId,
+    pub(crate) viewport_id: egui::ViewportId,
+    pub(crate) view: EditorView,
+    pub(crate) jump_line: Option<usize>,
+    pub(crate) focus_line: Option<usize>,
+    pub(crate) cursor_line_cache: Option<(u64, usize, usize)>,
+    pub(crate) focus_requested: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImageDocumentData {
     pub(crate) bytes: Vec<u8>,

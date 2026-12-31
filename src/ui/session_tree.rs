@@ -1,7 +1,10 @@
 use crate::app::OperonApp;
 use crate::files::{build_file_tree, file_scan_warning};
 use crate::prelude::*;
-use crate::ui::files::{file_tree_rows, git_status_badge, FileTreeAction};
+use crate::ui::files::{
+    file_tree_rows_for_root, git_status_badge, is_deleted_git_status,
+    ui_right_pane_file_context_menu, FileTreeAction, RightPaneFileContext,
+};
 use crate::ui::widgets::{hairline, icon_button};
 use crate::*;
 use std::collections::BTreeSet;
@@ -1242,6 +1245,60 @@ impl WorkspaceTabs {
         self.open(tab)
     }
 
+    /// Opens `tab` in a new pane split to the right of the currently focused
+    /// group when room and `PANE_MAX` allow; otherwise focuses it if already
+    /// open, falls back to another existing group, or opens in the active group.
+    pub(crate) fn open_in_right_split(
+        &mut self,
+        tab: WorkspaceTab,
+        area: Option<egui::Rect>,
+    ) -> bool {
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&tab))
+        {
+            group.active = group
+                .tabs
+                .iter()
+                .position(|candidate| candidate == &tab)
+                .unwrap_or(0);
+            self.focused = Some(group.id);
+            return false;
+        }
+        let Some(target) = self
+            .focused
+            .filter(|id| self.groups.iter().any(|group| group.id == *id))
+            .or_else(|| self.groups.first().map(|group| group.id))
+        else {
+            self.open_over(tab);
+            return false;
+        };
+        if self.layout.sessions().len() < PANE_MAX {
+            let new_id = Uuid::new_v4();
+            if let Some(after_layout) = self.layout.placed(new_id, target, PaneDrop::Right) {
+                if area.is_none_or(|a| after_layout.fits(a)) {
+                    self.layout = after_layout;
+                    self.groups.push(WorkspaceGroup {
+                        id: new_id,
+                        tabs: vec![tab],
+                        active: 0,
+                    });
+                    self.focused = Some(new_id);
+                    return true;
+                }
+            }
+        }
+        if let Some(other) = self.groups.iter_mut().find(|group| group.id != target) {
+            other.tabs.push(tab);
+            other.active = other.tabs.len() - 1;
+            self.focused = Some(other.id);
+            return false;
+        }
+        self.open_over(tab);
+        false
+    }
+
     pub(crate) fn select(&mut self, id: Uuid, tab: &WorkspaceTab) -> bool {
         let Some(group) = self.groups.iter_mut().find(|group| group.id == id) else {
             return false;
@@ -2205,9 +2262,17 @@ impl OperonApp {
                         );
                     }
                     for path in results {
-                        if path_row(ui, path, palette).clicked() {
-                            actions.push(FileTreeAction::Open(path.clone()));
-                        }
+                        let badge = badges
+                            .get(path.to_string_lossy().as_ref())
+                            .map(String::as_str);
+                        let ctx = RightPaneFileContext {
+                            is_dir: false,
+                            is_expanded: false,
+                            is_deleted: badge.is_some_and(is_deleted_git_status),
+                            has_diff: badge.is_some() && !is_worktree,
+                            can_preview: is_markdown(path) || is_image(path),
+                        };
+                        path_row_with_context(ui, path, palette, ctx, &mut actions);
                     }
                     return;
                 }
@@ -2219,9 +2284,17 @@ impl OperonApp {
                                 .color(palette.text_faint),
                         );
                         for path in touched {
-                            if path_row(ui, path, palette).clicked() {
-                                actions.push(FileTreeAction::Open(path.clone()));
-                            }
+                            let badge = badges
+                                .get(path.to_string_lossy().as_ref())
+                                .map(String::as_str);
+                            let ctx = RightPaneFileContext {
+                                is_dir: false,
+                                is_expanded: false,
+                                is_deleted: badge.is_some_and(is_deleted_git_status),
+                                has_diff: badge.is_some() && !is_worktree,
+                                can_preview: is_markdown(path) || is_image(path),
+                            };
+                            path_row_with_context(ui, path, palette, ctx, &mut actions);
                         }
                         ui.add_space(SPACE_XS);
                         hairline(ui, palette);
@@ -2242,7 +2315,7 @@ impl OperonApp {
                     );
                     return;
                 }
-                file_tree_rows(
+                file_tree_rows_for_root(
                     ui,
                     visible,
                     project_id,
@@ -2251,6 +2324,7 @@ impl OperonApp {
                     active_doc,
                     false,
                     0,
+                    !is_worktree,
                     palette,
                     &mut actions,
                 );
@@ -2276,7 +2350,7 @@ impl OperonApp {
                         toggle_hidden = true;
                     }
                     if self.session_hidden_expanded {
-                        file_tree_rows(
+                        file_tree_rows_for_root(
                             ui,
                             hidden,
                             project_id,
@@ -2285,6 +2359,7 @@ impl OperonApp {
                             active_doc,
                             false,
                             0,
+                            !is_worktree,
                             palette,
                             &mut actions,
                         );
@@ -2323,6 +2398,28 @@ impl OperonApp {
                     let key = (project_id, path);
                     if !self.expanded_directories.remove(&key) {
                         self.expanded_directories.insert(key);
+                    }
+                }
+                FileTreeAction::Context {
+                    path,
+                    is_dir,
+                    action,
+                } => {
+                    if let Some(project) = self
+                        .store
+                        .projects
+                        .iter()
+                        .find(|project| project.id == project_id)
+                        .cloned()
+                    {
+                        self.apply_right_pane_file_action(
+                            &project,
+                            root.clone(),
+                            path,
+                            is_dir,
+                            action,
+                            ui.ctx(),
+                        );
                     }
                 }
             }
@@ -2420,6 +2517,7 @@ impl OperonApp {
         };
         let worktree = session.worktree_path.clone().filter(|_| is_worktree);
         let mut open = None;
+        let mut context_action = None;
         match self.session_changes(session, project_id, is_worktree) {
             None => {
                 ui.label(
@@ -2450,51 +2548,111 @@ impl OperonApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         for file in &snapshot.files {
+                            let rel_path = PathBuf::from(&file.path);
+                            let ctx = RightPaneFileContext {
+                                is_dir: false,
+                                is_expanded: false,
+                                is_deleted: is_deleted_git_status(&file.status),
+                                has_diff: !is_worktree,
+                                can_preview: is_markdown(&rel_path) || is_image(&rel_path),
+                            };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = SPACE_XS;
                                 let (mark, colour) = git_status_badge(&file.status, palette);
-                                ui.label(RichText::new(mark).size(11.5).color(colour));
+                                let badge_res = ui.add(
+                                    egui::Label::new(RichText::new(mark).size(11.5).color(colour))
+                                        .sense(egui::Sense::click()),
+                                );
                                 let name = path_label(ui, palette, &file.path, false);
                                 let row = ui.add(
                                     egui::Label::new(name)
                                         .truncate()
                                         .sense(egui::Sense::click()),
                                 );
-                                if row.clicked() {
-                                    open = Some(PathBuf::from(&file.path));
+                                if row.clicked() || badge_res.clicked() {
+                                    open = Some(rel_path.clone());
                                 }
+                                badge_res.context_menu(|ui| {
+                                    if let Some(action) =
+                                        ui_right_pane_file_context_menu(ui, palette, ctx)
+                                    {
+                                        context_action = Some((rel_path.clone(), action));
+                                    }
+                                });
+                                row.context_menu(|ui| {
+                                    if let Some(action) =
+                                        ui_right_pane_file_context_menu(ui, palette, ctx)
+                                    {
+                                        context_action = Some((rel_path.clone(), action));
+                                    }
+                                });
                             });
                         }
                     });
             }
         }
-        if let Some(path) = open {
+        if let Some((path, action)) = context_action {
+            let root = worktree.unwrap_or_else(|| project.path.clone());
+            self.apply_right_pane_file_action(&project, root, path, false, action, ui.ctx());
+        } else if let Some(path) = open {
             let root = worktree.unwrap_or_else(|| project.path.clone());
             self.navigate_to_file(&project, root, path, None);
         }
     }
 }
 
-/// One path as a clickable row: its file icon and the path relative to the
-/// root it was listed from.
-fn path_row(ui: &mut egui::Ui, path: &Path, palette: &Palette) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = SPACE_XS;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        ui.label(
-            RichText::new(file_tree_icon(&name))
-                .size(13.5)
-                .color(palette.text_muted),
-        );
-        let label = path_label(ui, palette, &path.to_string_lossy(), false);
-        ui.add(
-            egui::Label::new(label)
-                .truncate()
+/// One path as a clickable row with a context menu: its file icon and the
+/// path relative to the root it was listed from.
+fn path_row_with_context(
+    ui: &mut egui::Ui,
+    path: &Path,
+    palette: &Palette,
+    ctx: RightPaneFileContext,
+    actions: &mut Vec<FileTreeAction>,
+) {
+    let (icon_res, label_res) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_XS;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default();
+            let icon_res = ui.add(
+                egui::Label::new(
+                    RichText::new(file_tree_icon(&name))
+                        .size(13.5)
+                        .color(palette.text_muted),
+                )
                 .sense(egui::Sense::click()),
-        )
-    })
-    .inner
+            );
+            let label = path_label(ui, palette, &path.to_string_lossy(), false);
+            let label_res = ui.add(
+                egui::Label::new(label)
+                    .truncate()
+                    .sense(egui::Sense::click()),
+            );
+            (icon_res, label_res)
+        })
+        .inner;
+    if icon_res.clicked() || label_res.clicked() {
+        actions.push(FileTreeAction::Open(path.to_path_buf()));
+    }
+    icon_res.context_menu(|ui| {
+        if let Some(action) = ui_right_pane_file_context_menu(ui, palette, ctx) {
+            actions.push(FileTreeAction::Context {
+                path: path.to_path_buf(),
+                is_dir: ctx.is_dir,
+                action,
+            });
+        }
+    });
+    label_res.context_menu(|ui| {
+        if let Some(action) = ui_right_pane_file_context_menu(ui, palette, ctx) {
+            actions.push(FileTreeAction::Context {
+                path: path.to_path_buf(),
+                is_dir: ctx.is_dir,
+                action,
+            });
+        }
+    });
 }

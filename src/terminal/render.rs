@@ -896,6 +896,58 @@ pub(crate) fn paint_terminal_grid(
                     return Some(link.kind.clone());
                 }
             }
+            if let Some(group) = engine
+                .wrapped_row_group(row_idx)
+                .filter(|group| group.slices.len() > 1)
+            {
+                if group.text.is_empty() {
+                    return None;
+                }
+                let mut under_pointer = None;
+                for target in terminal_targets(&group.text) {
+                    let openable = match &target.kind {
+                        TerminalTargetKind::Url(_) => true,
+                        TerminalTargetKind::Path { path, .. } => match links.resolved.get(path) {
+                            Some(resolved) => resolved.is_some(),
+                            None => {
+                                if links.unresolved.len() < TERMINAL_PATH_PROBE_LIMIT
+                                    && !links.unresolved.iter().any(|seen| seen == path)
+                                {
+                                    links.unresolved.push(path.clone());
+                                    ui.ctx().request_repaint();
+                                }
+                                false
+                            }
+                        },
+                    };
+                    if !openable {
+                        continue;
+                    }
+                    let segments = group.visible_segments(target.column, target.columns);
+                    let hit = segments.iter().any(|&(vr, col_start, col_len)| {
+                        let span = egui::Rect::from_min_size(
+                            egui::pos2(column_left(col_start), row_top(vr)),
+                            egui::vec2(col_len as f32 * cell.x, cell.y),
+                        );
+                        span.contains(pos)
+                    });
+                    if hit && under_pointer.is_none() {
+                        for &(vr, col_start, col_len) in &segments {
+                            let span = egui::Rect::from_min_size(
+                                egui::pos2(column_left(col_start), row_top(vr)),
+                                egui::vec2(col_len as f32 * cell.x, cell.y),
+                            );
+                            painter.hline(
+                                span.x_range(),
+                                span.bottom() - 1.0,
+                                egui::Stroke::new(1.0_f32, links.palette.accent_text),
+                            );
+                        }
+                        under_pointer = Some(target.kind);
+                    }
+                }
+                return under_pointer;
+            }
             let row_text = row.text.get_or_init(|| engine.visible_row_text(row_idx));
             if row_text.is_empty() {
                 return None;
