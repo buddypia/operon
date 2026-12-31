@@ -276,6 +276,12 @@ CREATE TABLE IF NOT EXISTS layout (
     y REAL NOT NULL,
     vector_hash INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS promotions (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    target TEXT,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 /// Where the map put an entry, and the fingerprint of the vector it was placed
@@ -1231,7 +1237,71 @@ impl KnowledgeDatabase {
     /// Delete everything this project collected. 「ナレッジを削除…」.
     pub(crate) fn clear(&self) -> Result<()> {
         self.connection
-            .execute_batch("DELETE FROM sources; DELETE FROM entries; DELETE FROM sessions;")
+            .execute_batch(
+                "DELETE FROM promotions; DELETE FROM sources; DELETE FROM entries; DELETE FROM sessions;",
+            )
+            .map_err(sql_error)
+    }
+
+    pub(crate) fn promotions(&self) -> Result<HashMap<i64, PromotionRecord>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT entry_id, state, target, updated_at FROM promotions")
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_error)?;
+        let mut map = HashMap::new();
+        for (entry_id, state, target, updated_at) in rows {
+            let Some(state) = PromotionState::from_key(&state) else {
+                continue;
+            };
+            let target = target.as_deref().and_then(PromotionTarget::from_key);
+            map.insert(
+                entry_id,
+                PromotionRecord {
+                    entry_id,
+                    state,
+                    target,
+                    updated_at: updated_at.max(0) as u64,
+                },
+            );
+        }
+        Ok(map)
+    }
+
+    pub(crate) fn set_promotion(
+        &self,
+        entry_id: i64,
+        state: PromotionState,
+        target: Option<PromotionTarget>,
+        now: u64,
+    ) -> Result<()> {
+        self.connection
+            .execute(
+                "INSERT INTO promotions (entry_id, state, target, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(entry_id) DO UPDATE
+                 SET state = excluded.state,
+                     target = excluded.target,
+                     updated_at = excluded.updated_at",
+                params![
+                    entry_id,
+                    state.key(),
+                    target.map(PromotionTarget::key),
+                    now as i64
+                ],
+            )
+            .map(|_| ())
             .map_err(sql_error)
     }
 
@@ -2638,12 +2708,290 @@ pub(crate) fn search_indexed_sessions(
 }
 
 // ---------------------------------------------------------------------------
+// Promoting recurring knowledge into AGENTS.md or .operon/prompts/.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromotionTarget {
+    AgentsMd,
+    PromptTemplate,
+}
+
+impl PromotionTarget {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::AgentsMd => "agents_md",
+            Self::PromptTemplate => "prompt_template",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "agents_md" => Some(Self::AgentsMd),
+            "prompt_template" => Some(Self::PromptTemplate),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::AgentsMd => tr("AGENTS.md（ルール）"),
+            Self::PromptTemplate => tr(".operon/prompts/（テンプレート）"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromotionState {
+    Promoted,
+    Dismissed,
+}
+
+impl PromotionState {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Promoted => "promoted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "promoted" => Some(Self::Promoted),
+            "dismissed" => Some(Self::Dismissed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PromotionRecord {
+    #[allow(dead_code)]
+    pub(crate) entry_id: i64,
+    pub(crate) state: PromotionState,
+    pub(crate) target: Option<PromotionTarget>,
+    pub(crate) updated_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromotionReason {
+    CrossCli(usize),
+    VerifiedRepeated,
+    Repeated(u32),
+}
+
+impl PromotionReason {
+    fn priority(self) -> u8 {
+        match self {
+            Self::CrossCli(_) => 3,
+            Self::VerifiedRepeated => 2,
+            Self::Repeated(_) => 1,
+        }
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::CrossCli(count) => tf!("{count} つの CLI で繰り返し出現", count = count),
+            Self::VerifiedRepeated => tr("検証済み · 繰り返し参照").to_owned(),
+            Self::Repeated(count) => {
+                tf!("複数セッションで繰り返し出現（{count} 回）", count = count)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PromotionProposal {
+    pub(crate) entry_id: i64,
+    pub(crate) reason: PromotionReason,
+    pub(crate) recommended_target: PromotionTarget,
+}
+
+pub(crate) fn recommended_promotion_target(kind: KnowledgeKind) -> PromotionTarget {
+    match kind {
+        KnowledgeKind::Procedure => PromotionTarget::PromptTemplate,
+        KnowledgeKind::Decision
+        | KnowledgeKind::Pitfall
+        | KnowledgeKind::Cause
+        | KnowledgeKind::Fact => PromotionTarget::AgentsMd,
+    }
+}
+
+/// Detect high-signal recurring, verified, or cross-CLI knowledge entries that
+/// are good candidates to promote into `AGENTS.md` or `.operon/prompts/`.
+pub(crate) fn promotion_proposals(
+    entries: &[KnowledgeEntry],
+    promotions: &HashMap<i64, PromotionRecord>,
+) -> Vec<PromotionProposal> {
+    let mut ranked: Vec<(u8, u32, i64, PromotionProposal)> = entries
+        .iter()
+        .filter_map(|entry| {
+            if !matches!(
+                entry.kind,
+                KnowledgeKind::Pitfall | KnowledgeKind::Procedure | KnowledgeKind::Decision
+            ) || promotions.contains_key(&entry.id)
+            {
+                return None;
+            }
+            let distinct_clis: HashSet<CliProvider> =
+                entry.sources.iter().map(|source| source.provider).collect();
+            let reason = if distinct_clis.len() >= 2 {
+                PromotionReason::CrossCli(distinct_clis.len())
+            } else if entry.verified && (entry.recurrences >= 1 || entry.reference_count >= 2) {
+                PromotionReason::VerifiedRepeated
+            } else if entry.recurrences >= 2 {
+                PromotionReason::Repeated(entry.recurrences)
+            } else {
+                return None;
+            };
+            let weight = entry.recurrences.saturating_add(entry.reference_count);
+            Some((
+                reason.priority(),
+                weight,
+                entry.id,
+                PromotionProposal {
+                    entry_id: entry.id,
+                    reason,
+                    recommended_target: recommended_promotion_target(entry.kind),
+                },
+            ))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+    ranked
+        .into_iter()
+        .take(KNOWLEDGE_MAX_PROMOTION_PROPOSALS)
+        .map(|(_, _, _, proposal)| proposal)
+        .collect()
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn default_promotion_draft(entry: &KnowledgeEntry, target: PromotionTarget) -> String {
+    let title = single_line(&entry.title);
+    match target {
+        PromotionTarget::AgentsMd => format!("- **{title}**: {}", single_line(&entry.body)),
+        PromotionTarget::PromptTemplate => format!("# {title}\n\n{}\n", entry.body.trim()),
+    }
+}
+
+pub(crate) fn promotion_prompt_slug(entry: &KnowledgeEntry) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in entry.title.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            slug.push(lower);
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        format!("note-{}", entry.id)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) fn is_safe_prompt_slug(slug: &str) -> bool {
+    let mut chars = slug.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    slug.len() <= 64
+        && (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
+}
+
+pub(crate) fn agents_md_line_count(project_path: &Path) -> Option<usize> {
+    let path = project_path.join(AGENTS_MD_FILENAME);
+    if !path.is_file() {
+        return None;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| text.lines().count())
+}
+
+pub(crate) fn apply_promotion_to_project(
+    project_path: &Path,
+    target: PromotionTarget,
+    draft: &str,
+    slug: &str,
+) -> Result<PathBuf> {
+    let trimmed = draft.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!(tr("反映する内容を入力してください。")));
+    }
+    match target {
+        PromotionTarget::AgentsMd => {
+            let path = project_path.join(AGENTS_MD_FILENAME);
+            let existing = if path.is_file() {
+                fs::read_to_string(&path)?.replace("\r\n", "\n")
+            } else {
+                String::new()
+            };
+            let normalized_draft = trimmed.replace("\r\n", "\n");
+            let duplicate = existing
+                .lines()
+                .any(|line| line.trim() == normalized_draft.trim())
+                || (!normalized_draft.contains('\n') && existing.trim() == normalized_draft.trim())
+                || (normalized_draft.contains('\n') && existing.contains(&normalized_draft));
+            if duplicate {
+                return Err(anyhow!(tr("同じ内容がすでに AGENTS.md にあります。")));
+            }
+            let updated = if existing.trim().is_empty() {
+                format!("{AGENTS_MD_LEARNED_HEADING}\n\n{normalized_draft}\n")
+            } else if existing
+                .lines()
+                .any(|line| line.trim() == AGENTS_MD_LEARNED_HEADING)
+            {
+                let base = existing.trim_end_matches('\n');
+                format!("{base}\n{normalized_draft}\n")
+            } else {
+                let base = existing.trim_end_matches('\n');
+                format!("{base}\n\n{AGENTS_MD_LEARNED_HEADING}\n\n{normalized_draft}\n")
+            };
+            write_file_atomically(&path, updated.as_bytes())?.accept_best_effort_dir_sync();
+            Ok(path)
+        }
+        PromotionTarget::PromptTemplate => {
+            if !is_safe_prompt_slug(slug) {
+                return Err(anyhow!(tr(
+                    "テンプレート名には半角英小文字・数字・ハイフン・アンダースコアのみ使えます。"
+                )));
+            }
+            let dir = project_path.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+            let path = dir.join(format!("{slug}.md"));
+            if path.exists() {
+                return Err(anyhow!(tf!(
+                    ".operon/prompts/{slug}.md はすでに存在します。別の名前にしてください。",
+                    slug = slug
+                )));
+            }
+            fs::create_dir_all(&dir)?;
+            let contents = format!("{}\n", trimmed.replace("\r\n", "\n").trim_end());
+            write_file_atomically(&path, contents.as_bytes())?.accept_best_effort_dir_sync();
+            Ok(path)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // What the tab shows.
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct KnowledgeSnapshot {
     pub(crate) enabled: bool,
     pub(crate) entries: Vec<KnowledgeEntry>,
+    pub(crate) promotions: HashMap<i64, PromotionRecord>,
     pub(crate) judge_calls_today: u32,
     pub(crate) failed: usize,
     pub(crate) last_report: Option<RunReport>,
@@ -2663,6 +3011,7 @@ pub(crate) fn knowledge_snapshot(
     Ok(KnowledgeSnapshot {
         enabled: database.enabled()?,
         entries: database.entries()?,
+        promotions: database.promotions()?,
         judge_calls_today: database.judge_calls_on(utc_day(now))?,
         failed: database.failed_count()?,
         last_report: None,

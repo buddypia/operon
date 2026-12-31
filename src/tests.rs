@@ -161221,3 +161221,539 @@ fn status_440_the_opencode_plugin_leaves_the_others_alone() {
     assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
     fs::remove_dir_all(&root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Change 442: built-in workflow playbooks and Knowledge promotion proposals.
+
+#[test]
+pub(crate) fn playbooks_builtin_templates_include_workflows_and_sort_custom() {
+    let expected_ids = [
+        "review-diff",
+        "fix-ci",
+        "resolve-conflicts",
+        "write-tests",
+        "design-interview",
+        "root-cause-debug",
+        "minimal-change",
+        "independent-verify",
+        "capture-learnings",
+    ];
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            let defaults = list_prompt_templates(None);
+            let ids: Vec<&str> = defaults.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, expected_ids, "{language:?}");
+            for template in &defaults {
+                assert!(!template.is_custom);
+                assert!(!template.title.trim().is_empty());
+                assert!(!template.content.trim().is_empty());
+            }
+            let title_of = |id: &str| defaults.iter().find(|t| t.id == id).unwrap().title.as_str();
+            match language {
+                Language::Ja => assert_eq!(title_of("design-interview"), "設計を先に詰める"),
+                Language::En => assert_eq!(title_of("design-interview"), "Clarify design first"),
+                Language::Ko => assert_eq!(title_of("design-interview"), "설계부터 다듬기"),
+            }
+        });
+    }
+
+    let root = temporary_directory("playbooks-442-custom");
+    let prompt_dir = root.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+    fs::create_dir_all(&prompt_dir).unwrap();
+    for stem in ["zeta-check", "alpha-step", "middle-note"] {
+        fs::write(
+            prompt_dir.join(format!("{stem}.md")),
+            format!("body {stem}\n"),
+        )
+        .unwrap();
+    }
+    let templates = list_prompt_templates(Some(&root));
+    let custom_ids: Vec<&str> = templates
+        .iter()
+        .filter(|t| t.is_custom)
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(
+        custom_ids,
+        vec![
+            "custom-alpha-step",
+            "custom-middle-note",
+            "custom-zeta-check"
+        ]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+fn promotion_test_entry(
+    id: i64,
+    kind: KnowledgeKind,
+    title: &str,
+    verified: bool,
+    recurrences: u32,
+    reference_count: u32,
+    providers: &[CliProvider],
+) -> KnowledgeEntry {
+    KnowledgeEntry {
+        id,
+        kind,
+        title: title.to_owned(),
+        body: format!("Body for {title}"),
+        created_at: 100,
+        reinforced_at: 100,
+        referenced_at: 100,
+        reference_count,
+        recurrences,
+        pinned: false,
+        verified,
+        sources: providers
+            .iter()
+            .enumerate()
+            .map(|(idx, provider)| KnowledgeSource {
+                provider: *provider,
+                session_id: format!("s-{id}-{idx}"),
+                transcript_path: PathBuf::from("/tmp/t.jsonl"),
+                exchange_index: idx,
+                recorded_at: 100,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+pub(crate) fn knowledge_promotion_proposals_select_verified_cross_cli_and_repeated() {
+    let entries = vec![
+        // Excluded kinds even with strong signals.
+        promotion_test_entry(
+            1,
+            KnowledgeKind::Fact,
+            "Fact",
+            true,
+            5,
+            5,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        promotion_test_entry(
+            2,
+            KnowledgeKind::Cause,
+            "Cause",
+            true,
+            5,
+            5,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        // Excluded weak signal.
+        promotion_test_entry(
+            3,
+            KnowledgeKind::Pitfall,
+            "Weak",
+            false,
+            1,
+            1,
+            &[CliProvider::Claude],
+        ),
+        // Eligible: Repeated (unverified, recurrences >= 2).
+        promotion_test_entry(
+            4,
+            KnowledgeKind::Pitfall,
+            "Repeated",
+            false,
+            2,
+            0,
+            &[CliProvider::Claude],
+        ),
+        // Eligible: VerifiedRepeated (verified + ref >= 2).
+        promotion_test_entry(
+            5,
+            KnowledgeKind::Procedure,
+            "Verified proc",
+            true,
+            0,
+            2,
+            &[CliProvider::Codex],
+        ),
+        // Eligible: CrossCli (2 distinct CLIs).
+        promotion_test_entry(
+            6,
+            KnowledgeKind::Decision,
+            "Cross CLI",
+            false,
+            0,
+            0,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        // Excluded by promotions table (promoted / dismissed).
+        promotion_test_entry(
+            7,
+            KnowledgeKind::Pitfall,
+            "Promoted",
+            true,
+            4,
+            4,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+        promotion_test_entry(
+            8,
+            KnowledgeKind::Pitfall,
+            "Dismissed",
+            true,
+            4,
+            4,
+            &[CliProvider::Claude, CliProvider::Codex],
+        ),
+    ];
+    let mut promotions = HashMap::new();
+    promotions.insert(
+        7,
+        PromotionRecord {
+            entry_id: 7,
+            state: PromotionState::Promoted,
+            target: Some(PromotionTarget::AgentsMd),
+            updated_at: 200,
+        },
+    );
+    promotions.insert(
+        8,
+        PromotionRecord {
+            entry_id: 8,
+            state: PromotionState::Dismissed,
+            target: None,
+            updated_at: 200,
+        },
+    );
+
+    let proposals = promotion_proposals(&entries, &promotions);
+    assert_eq!(proposals.len(), 3);
+    assert_eq!(proposals[0].entry_id, 6);
+    assert_eq!(proposals[0].reason, PromotionReason::CrossCli(2));
+    assert_eq!(proposals[0].recommended_target, PromotionTarget::AgentsMd);
+
+    assert_eq!(proposals[1].entry_id, 5);
+    assert_eq!(proposals[1].reason, PromotionReason::VerifiedRepeated);
+    assert_eq!(
+        proposals[1].recommended_target,
+        PromotionTarget::PromptTemplate
+    );
+
+    assert_eq!(proposals[2].entry_id, 4);
+    assert_eq!(proposals[2].reason, PromotionReason::Repeated(2));
+    assert_eq!(proposals[2].recommended_target, PromotionTarget::AgentsMd);
+
+    // Cap at KNOWLEDGE_MAX_PROMOTION_PROPOSALS.
+    let many: Vec<KnowledgeEntry> = (10..20)
+        .map(|id| {
+            promotion_test_entry(
+                id,
+                KnowledgeKind::Pitfall,
+                &format!("Item {id}"),
+                false,
+                2,
+                0,
+                &[CliProvider::Claude],
+            )
+        })
+        .collect();
+    let capped = promotion_proposals(&many, &HashMap::new());
+    assert_eq!(capped.len(), KNOWLEDGE_MAX_PROMOTION_PROPOSALS);
+}
+
+#[test]
+pub(crate) fn knowledge_promotions_table_migrates_and_cascades_on_delete() {
+    let root = temporary_directory("kn-442-migrate");
+    let db_path = root.join("old.sqlite3");
+    // Create an older DB without the `promotions` table.
+    {
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE entries (
+                     id INTEGER PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     body TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     reinforced_at INTEGER NOT NULL,
+                     referenced_at INTEGER NOT NULL,
+                     reference_count INTEGER NOT NULL DEFAULT 0,
+                     recurrences INTEGER NOT NULL DEFAULT 0,
+                     pinned INTEGER NOT NULL DEFAULT 0,
+                     verified INTEGER NOT NULL DEFAULT 0,
+                     vector BLOB NOT NULL
+                 );
+                 CREATE TABLE sources (
+                     id INTEGER PRIMARY KEY,
+                     entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                     provider TEXT NOT NULL,
+                     session_id TEXT NOT NULL,
+                     transcript_path TEXT NOT NULL,
+                     exchange_index INTEGER NOT NULL,
+                     recorded_at INTEGER NOT NULL,
+                     text TEXT NOT NULL,
+                     vector BLOB NOT NULL
+                 );
+                 CREATE TABLE sessions (
+                     provider TEXT NOT NULL,
+                     session_id TEXT NOT NULL,
+                     transcript_path TEXT NOT NULL,
+                     mtime INTEGER NOT NULL,
+                     size INTEGER NOT NULL,
+                     cursor INTEGER NOT NULL DEFAULT 0,
+                     state TEXT NOT NULL DEFAULT 'pending',
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     processed_at INTEGER NOT NULL DEFAULT 0,
+                     paused_at INTEGER,
+                     title TEXT,
+                     text TEXT,
+                     vector BLOB,
+                     PRIMARY KEY (provider, session_id)
+                 );
+                 CREATE TABLE judge_calls (day INTEGER PRIMARY KEY, count INTEGER NOT NULL);
+                 CREATE TABLE layout (
+                     entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                     x REAL NOT NULL,
+                     y REAL NOT NULL,
+                     vector_hash INTEGER NOT NULL
+                 );
+                 INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+    }
+
+    let mut database = KnowledgeDatabase::open(&db_path).unwrap();
+    let id1 = insert_entry_row(&database, ("Rule 1", "Body 1"), &[1.0, 0.0], false);
+    let id2 = insert_entry_row(&database, ("Rule 2", "Body 2"), &[0.0, 1.0], false);
+    database
+        .set_promotion(
+            id1,
+            PromotionState::Promoted,
+            Some(PromotionTarget::AgentsMd),
+            123,
+        )
+        .unwrap();
+    database
+        .set_promotion(id2, PromotionState::Dismissed, None, 456)
+        .unwrap();
+    assert_eq!(database.promotions().unwrap().len(), 2);
+
+    // Deleting an entry cascades into promotions.
+    database.delete_entry(id1).unwrap();
+    let after_delete = database.promotions().unwrap();
+    assert!(!after_delete.contains_key(&id1));
+    assert!(after_delete.contains_key(&id2));
+
+    // clear_and_disable empties promotions too.
+    database.clear_and_disable().unwrap();
+    assert!(database.promotions().unwrap().is_empty());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_apply_promotion_writes_agents_md_and_blocks_duplicates() {
+    let root = temporary_directory("kn-442-agents-md");
+    assert_eq!(agents_md_line_count(&root), None);
+
+    let first = apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule A**: Keep changes small.",
+        "",
+    )
+    .unwrap();
+    assert_eq!(first, root.join(AGENTS_MD_FILENAME));
+    let content = fs::read_to_string(&first).unwrap();
+    assert!(content.contains(AGENTS_MD_LEARNED_HEADING), "{content}");
+    assert!(
+        content.contains("- **Rule A**: Keep changes small."),
+        "{content}"
+    );
+    assert_eq!(agents_md_line_count(&root), Some(3));
+
+    // Duplicate content is refused.
+    assert!(apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule A**: Keep changes small.",
+        "",
+    )
+    .is_err());
+
+    // Empty content is refused.
+    assert!(apply_promotion_to_project(&root, PromotionTarget::AgentsMd, "   ", "").is_err());
+
+    // Appending a second rule reuses the existing heading instead of duplicating it.
+    apply_promotion_to_project(
+        &root,
+        PromotionTarget::AgentsMd,
+        "- **Rule B**: Run tests first.",
+        "",
+    )
+    .unwrap();
+    let updated = fs::read_to_string(&first).unwrap();
+    assert_eq!(updated.matches(AGENTS_MD_LEARNED_HEADING).count(), 1);
+    assert!(updated.contains("- **Rule B**: Run tests first."));
+
+    // Existing AGENTS.md without the heading gets one appended.
+    let existing_root = root.join("existing");
+    fs::create_dir_all(&existing_root).unwrap();
+    let lines: String = (0..AGENTS_MD_BLOAT_WARN_LINES + 5)
+        .map(|i| format!("Line {i}\n"))
+        .collect();
+    fs::write(existing_root.join(AGENTS_MD_FILENAME), &lines).unwrap();
+    assert_eq!(
+        agents_md_line_count(&existing_root),
+        Some(AGENTS_MD_BLOAT_WARN_LINES + 5)
+    );
+    apply_promotion_to_project(
+        &existing_root,
+        PromotionTarget::AgentsMd,
+        "- **Rule C**: Check bounds.",
+        "",
+    )
+    .unwrap();
+    let existing_after = fs::read_to_string(existing_root.join(AGENTS_MD_FILENAME)).unwrap();
+    assert!(existing_after.contains("Line 0"));
+    assert!(existing_after.contains(AGENTS_MD_LEARNED_HEADING));
+    assert!(existing_after.contains("- **Rule C**: Check bounds."));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_apply_promotion_writes_prompt_template_and_guards_slug() {
+    let root = temporary_directory("kn-442-template");
+    let ascii_entry =
+        promotion_test_entry(7, KnowledgeKind::Procedure, "Run Check!", true, 1, 0, &[]);
+    assert_eq!(promotion_prompt_slug(&ascii_entry), "run-check");
+    let jp_entry =
+        promotion_test_entry(9, KnowledgeKind::Procedure, "日本語の手順", true, 1, 0, &[]);
+    assert_eq!(promotion_prompt_slug(&jp_entry), "note-9");
+
+    for bad in ["", "../escape", "/etc/passwd", ".hidden", "Upper", "a b"] {
+        assert!(!is_safe_prompt_slug(bad), "expected unsafe: {bad:?}");
+        assert!(apply_promotion_to_project(
+            &root,
+            PromotionTarget::PromptTemplate,
+            "# Safe\n\nBody",
+            bad,
+        )
+        .is_err());
+    }
+
+    let written = apply_promotion_to_project(
+        &root,
+        PromotionTarget::PromptTemplate,
+        "# Check flow\n\nRun fmt, clippy, and tests.",
+        "check-flow",
+    )
+    .unwrap();
+    assert_eq!(
+        written,
+        root.join(PROMPT_TEMPLATES_RELATIVE_DIR)
+            .join("check-flow.md")
+    );
+    assert!(list_prompt_templates(Some(&root))
+        .iter()
+        .any(|t| t.id == "custom-check-flow" && t.is_custom));
+
+    // Overwriting an existing template is refused.
+    assert!(apply_promotion_to_project(
+        &root,
+        PromotionTarget::PromptTemplate,
+        "# Other\n\nBody",
+        "check-flow",
+    )
+    .is_err());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_edit_promote_does_not_mark_db_on_write_failure() {
+    let root = temporary_directory("kn-442-edit");
+    let project = Uuid::new_v4();
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let db_path = knowledge_database_path(&root, project);
+    let database = KnowledgeDatabase::open(&db_path).unwrap();
+    database.set_enabled(true).unwrap();
+    let id = insert_entry_row(&database, ("Test rule", "Always test."), &[1.0, 0.0], false);
+    let id2 = insert_entry_row(&database, ("Skip rule", "Skip me."), &[0.0, 1.0], false);
+    drop(database);
+
+    // Invalid slug fails write; DB must stay unpromoted.
+    let fail = apply_knowledge_edit(
+        &root,
+        project,
+        KnowledgeEdit::Promote {
+            entry_id: id,
+            project_path: repo.clone(),
+            target: PromotionTarget::PromptTemplate,
+            content: "# Test\n\nBody".to_owned(),
+            slug: "../bad".to_owned(),
+        },
+        100,
+    );
+    assert!(fail.is_err());
+    assert!(knowledge_snapshot(&root, project, 100)
+        .unwrap()
+        .promotions
+        .is_empty());
+
+    // Valid promote writes file and records Promoted.
+    let ok = apply_knowledge_edit(
+        &root,
+        project,
+        KnowledgeEdit::Promote {
+            entry_id: id,
+            project_path: repo.clone(),
+            target: PromotionTarget::AgentsMd,
+            content: "- **Test rule**: Always test.".to_owned(),
+            slug: String::new(),
+        },
+        200,
+    )
+    .unwrap();
+    let record = ok.promotions.get(&id).copied().unwrap();
+    assert_eq!(record.state, PromotionState::Promoted);
+    assert_eq!(record.target, Some(PromotionTarget::AgentsMd));
+    assert!(repo.join(AGENTS_MD_FILENAME).is_file());
+
+    // Dismiss persists Dismissed.
+    let dismissed =
+        apply_knowledge_edit(&root, project, KnowledgeEdit::DismissPromotion(id2), 300).unwrap();
+    assert_eq!(
+        dismissed.promotions.get(&id2).unwrap().state,
+        PromotionState::Dismissed
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn knowledge_tab_renders_promotion_proposals_without_writing_repo() {
+    let (mut app, project, snapshot, root) = map_test_app("kn-442-ui", &[3]);
+    let mut entries = snapshot.entries.clone();
+    entries[0].kind = KnowledgeKind::Pitfall;
+    entries[0].verified = true;
+    entries[0].recurrences = 1;
+    let updated = Arc::new(KnowledgeSnapshot {
+        entries,
+        ..(*snapshot).clone()
+    });
+    let view = app.knowledge.views.get_mut(&project.id).unwrap();
+    view.snapshot = Some(updated.clone());
+    view.map_for = Some(updated);
+
+    app.knowledge.layout_mode = KnowledgeLayoutMode::List;
+    let texts = knowledge_tab_texts(&mut app, &project);
+    let heading = tf!("ルール反映の提案 ({count})", count = 1);
+    assert!(
+        texts.iter().any(|text| text == &heading),
+        "missing proposal heading {heading:?}: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == tr("確認して反映…")),
+        "missing review button: {texts:?}"
+    );
+    assert!(!project.path.join(AGENTS_MD_FILENAME).exists());
+    assert!(!project.path.join(PROMPT_TEMPLATES_RELATIVE_DIR).exists());
+    fs::remove_dir_all(&root).ok();
+}

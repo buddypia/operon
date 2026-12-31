@@ -115,7 +115,7 @@ pub(crate) fn knowledge_order(
 }
 
 /// What a person did to a project's knowledge from the tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KnowledgeEdit {
     Enable,
     Disable,
@@ -124,6 +124,14 @@ pub(crate) enum KnowledgeEdit {
     Delete(i64),
     Reference(i64),
     RetryFailed,
+    Promote {
+        entry_id: i64,
+        project_path: PathBuf,
+        target: PromotionTarget,
+        content: String,
+        slug: String,
+    },
+    DismissPromotion(i64),
 }
 
 /// Apply one edit and read the project back. Only `Enable` creates a
@@ -135,7 +143,7 @@ pub(crate) fn apply_knowledge_edit(
     now: u64,
 ) -> Result<KnowledgeSnapshot> {
     let path = knowledge_database_path(root, project_id);
-    let database = match edit {
+    let database = match &edit {
         KnowledgeEdit::Enable => Some(KnowledgeDatabase::open(&path)?),
         _ => KnowledgeDatabase::open_existing(&path)?,
     };
@@ -149,6 +157,21 @@ pub(crate) fn apply_knowledge_edit(
             KnowledgeEdit::Reference(entry) => database.record_references(&[entry], now)?,
             KnowledgeEdit::RetryFailed => {
                 database.retry_failed()?;
+            }
+            KnowledgeEdit::Promote {
+                entry_id,
+                project_path,
+                target,
+                content,
+                slug,
+            } => {
+                // Write to the repository strictly before marking promoted so a
+                // failed write leaves the database unchanged.
+                apply_promotion_to_project(&project_path, target, &content, &slug)?;
+                database.set_promotion(entry_id, PromotionState::Promoted, Some(target), now)?;
+            }
+            KnowledgeEdit::DismissPromotion(entry_id) => {
+                database.set_promotion(entry_id, PromotionState::Dismissed, None, now)?;
             }
         }
     }
@@ -178,6 +201,15 @@ pub(crate) fn next_knowledge_run(after: Instant, first: bool) -> Instant {
         })
 }
 
+pub(crate) struct PromotionDraft {
+    pub(crate) project_id: Uuid,
+    pub(crate) entry_id: i64,
+    pub(crate) target: PromotionTarget,
+    pub(crate) slug: String,
+    pub(crate) text: String,
+    pub(crate) agents_md_lines: Option<usize>,
+}
+
 pub(crate) struct KnowledgeState {
     pub(crate) root: PathBuf,
     pub(crate) model_files: ModelFiles,
@@ -195,6 +227,7 @@ pub(crate) struct KnowledgeState {
     pub(crate) hits: Option<(Uuid, String, Vec<KnowledgeHit>)>,
     pub(crate) open_entry: Option<(Uuid, i64)>,
     pub(crate) confirm_clear: Option<Uuid>,
+    pub(crate) promotion_draft: Option<PromotionDraft>,
     pub(crate) sort: KnowledgeSort,
     pub(crate) kind_filter: Option<KnowledgeKind>,
     pub(crate) layout_mode: KnowledgeLayoutMode,
@@ -226,6 +259,7 @@ impl KnowledgeState {
             hits: None,
             open_entry: None,
             confirm_clear: None,
+            promotion_draft: None,
             sort: KnowledgeSort::default(),
             kind_filter: None,
             layout_mode: KnowledgeLayoutMode::default(),
@@ -428,6 +462,10 @@ impl OperonApp {
 
     pub(crate) fn edit_knowledge(&mut self, project_id: Uuid, edit: KnowledgeEdit) {
         let root = self.knowledge.root.clone();
+        let is_enable = edit == KnowledgeEdit::Enable;
+        if matches!(edit, KnowledgeEdit::Promote { .. }) {
+            self.cached_prompt_templates = None;
+        }
         let key = BackgroundKey::KnowledgeEdit(project_id);
         self.spawn_background(key.clone(), move || BackgroundResult::KnowledgeLoaded {
             key,
@@ -435,7 +473,7 @@ impl OperonApp {
             result: apply_knowledge_edit(&root, project_id, edit, now())
                 .map_err(|error| format!("{error:#}")),
         });
-        if edit == KnowledgeEdit::Enable {
+        if is_enable {
             // Collect now rather than at the next tick.
             self.knowledge.next_run = Instant::now();
         }
@@ -785,6 +823,7 @@ impl OperonApp {
             return;
         }
         self.ui_knowledge_header(ui, project, &snapshot);
+        self.ui_knowledge_promotions(ui, project, &snapshot);
         ui.add_space(SPACE_SM);
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.knowledge.query)
@@ -1111,7 +1150,12 @@ impl OperonApp {
                         }
                     }
                     if open {
-                        self.ui_knowledge_detail(ui, project, entry);
+                        self.ui_knowledge_detail(
+                            ui,
+                            project,
+                            entry,
+                            snapshot.promotions.get(&entry.id).copied(),
+                        );
                     }
                 }
             });
@@ -1361,7 +1405,12 @@ impl OperonApp {
                         .color(palette.text_muted),
                 );
             });
-            self.ui_knowledge_detail(ui, project, entry);
+            self.ui_knowledge_detail(
+                ui,
+                project,
+                entry,
+                snapshot.promotions.get(&entry.id).copied(),
+            );
             return;
         }
         let choice = self
@@ -1488,11 +1537,186 @@ impl OperonApp {
         }
     }
 
+    fn ui_knowledge_promotions(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        snapshot: &KnowledgeSnapshot,
+    ) {
+        let Some(project_path) = project.folder_path() else {
+            return;
+        };
+        let palette = self.store.theme.palette();
+        let proposals = promotion_proposals(&snapshot.entries, &snapshot.promotions);
+        let mut open_draft: Option<(i64, PromotionTarget)> = None;
+        let mut dismiss: Option<i64> = None;
+        if !proposals.is_empty() {
+            ui.add_space(SPACE_XS);
+            fold(tf!("ルール反映の提案 ({count})", count = proposals.len()))
+                .id_salt(("knowledge-promotions", project.id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            "繰り返し現れた学びを AGENTS.md や .operon/prompts/ に残せます。反映を押すまでリポジトリは変更されません。",
+                        ))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                    );
+                    ui.add_space(SPACE_XS);
+                    for proposal in &proposals {
+                        let Some(entry) = snapshot
+                            .entries
+                            .iter()
+                            .find(|entry| entry.id == proposal.entry_id)
+                        else {
+                            continue;
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(entry.kind.label())
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.accent_text),
+                            );
+                            ui.label(RichText::new(&entry.title).color(palette.text_strong));
+                            ui.label(
+                                RichText::new(proposal.reason.label())
+                                    .size(12.0)
+                                    .color(palette.text_muted),
+                            );
+                            if secondary_button(ui, tr("確認して反映…")).clicked() {
+                                open_draft = Some((entry.id, proposal.recommended_target));
+                            }
+                            if quiet_button(ui, palette, tr("無視")).clicked() {
+                                dismiss = Some(entry.id);
+                            }
+                        });
+                    }
+                });
+        }
+        if let Some((entry_id, target)) = open_draft {
+            if let Some(entry) = snapshot.entries.iter().find(|entry| entry.id == entry_id) {
+                self.knowledge.promotion_draft = Some(PromotionDraft {
+                    project_id: project.id,
+                    entry_id,
+                    target,
+                    slug: promotion_prompt_slug(entry),
+                    text: default_promotion_draft(entry, target),
+                    agents_md_lines: agents_md_line_count(project_path),
+                });
+            }
+        }
+        if let Some(entry_id) = dismiss {
+            self.edit_knowledge(project.id, KnowledgeEdit::DismissPromotion(entry_id));
+        }
+
+        let mut apply_edit: Option<KnowledgeEdit> = None;
+        let mut clear_draft = false;
+        if let Some(draft) = self
+            .knowledge
+            .promotion_draft
+            .as_mut()
+            .filter(|draft| draft.project_id == project.id)
+        {
+            ui.add_space(SPACE_XS);
+            card_frame(palette).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(tr("リポジトリへ反映する内容を確認"))
+                        .strong()
+                        .color(palette.text_strong),
+                );
+                let previous_target = draft.target;
+                ui.horizontal_wrapped(|ui| {
+                    choice_mark(ui, palette, |ui| {
+                        ui.radio_value(
+                            &mut draft.target,
+                            PromotionTarget::AgentsMd,
+                            PromotionTarget::AgentsMd.label(),
+                        )
+                    });
+                    choice_mark(ui, palette, |ui| {
+                        ui.radio_value(
+                            &mut draft.target,
+                            PromotionTarget::PromptTemplate,
+                            PromotionTarget::PromptTemplate.label(),
+                        )
+                    });
+                });
+                if draft.target != previous_target {
+                    if let Some(entry) = snapshot
+                        .entries
+                        .iter()
+                        .find(|entry| entry.id == draft.entry_id)
+                    {
+                        draft.text = default_promotion_draft(entry, draft.target);
+                    }
+                }
+                if draft.target == PromotionTarget::PromptTemplate {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("ファイル名:"));
+                        ui.add(egui::TextEdit::singleline(&mut draft.slug).desired_width(220.0));
+                        ui.label(".md");
+                    });
+                } else if let Some(lines) = draft
+                    .agents_md_lines
+                    .filter(|lines| *lines > AGENTS_MD_BLOAT_WARN_LINES)
+                {
+                    ui.label(
+                        RichText::new(tf!(
+                            "AGENTS.md は現在 {lines} 行あります。肥大化を防ぐため .operon/prompts/ への分離も検討してください。",
+                            lines = lines
+                        ))
+                        .size(12.0)
+                        .color(palette.warning),
+                    );
+                }
+                ui.label(
+                    RichText::new(tr(
+                        "リポジトリ内のファイルに書き込まれます。秘密情報や個人パスを含めないでください。",
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
+                );
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(SPACE_XS);
+                ui.horizontal_wrapped(|ui| {
+                    if primary_button(ui, palette, ICON_SAVE, tr("リポジトリに反映")).clicked()
+                    {
+                        apply_edit = Some(KnowledgeEdit::Promote {
+                            entry_id: draft.entry_id,
+                            project_path: project_path.to_path_buf(),
+                            target: draft.target,
+                            content: draft.text.clone(),
+                            slug: draft.slug.trim().to_owned(),
+                        });
+                        clear_draft = true;
+                    }
+                    if secondary_button(ui, tr("キャンセル")).clicked() {
+                        clear_draft = true;
+                    }
+                });
+            });
+        }
+        if clear_draft {
+            self.knowledge.promotion_draft = None;
+        }
+        if let Some(edit) = apply_edit {
+            self.edit_knowledge(project.id, edit);
+        }
+    }
+
     fn ui_knowledge_detail(
         &mut self,
         ui: &mut egui::Ui,
         project: &Project,
         entry: &KnowledgeEntry,
+        promotion: Option<PromotionRecord>,
     ) {
         let palette = self.store.theme.palette();
         egui::Frame::NONE
@@ -1526,7 +1750,7 @@ impl OperonApp {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let pin_label = if entry.pinned {
                         tr("固定を外す")
                     } else {
@@ -1537,6 +1761,26 @@ impl OperonApp {
                             project.id,
                             KnowledgeEdit::Pin(entry.id, !entry.pinned),
                         );
+                    }
+                    if let Some(project_path) = project.folder_path() {
+                        if promotion.is_some_and(|record| record.state == PromotionState::Promoted)
+                        {
+                            ui.label(
+                                RichText::new(tr("ルール反映済み"))
+                                    .size(12.0)
+                                    .color(palette.text_muted),
+                            );
+                        } else if secondary_button(ui, tr("ルールに反映…")).clicked() {
+                            let target = recommended_promotion_target(entry.kind);
+                            self.knowledge.promotion_draft = Some(PromotionDraft {
+                                project_id: project.id,
+                                entry_id: entry.id,
+                                target,
+                                slug: promotion_prompt_slug(entry),
+                                text: default_promotion_draft(entry, target),
+                                agents_md_lines: agents_md_line_count(project_path),
+                            });
+                        }
                     }
                     if danger_button(ui, palette, tr("削除")).clicked() {
                         self.knowledge.open_entry = None;

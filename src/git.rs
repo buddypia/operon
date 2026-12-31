@@ -3033,11 +3033,42 @@ pub(crate) fn list_prompt_templates(project_path: Option<&Path>) -> Vec<PromptTe
             content: tr("最近追加・変更された機能の境界条件や異常系をカバーする単体テストを作成してください。").into(),
             is_custom: false,
         },
+        PromptTemplate {
+            id: "design-interview".into(),
+            title: tr("設計を先に詰める").into(),
+            content: tr("コードを書く前に、曖昧な仕様・設計上の判断・境界条件を 1〜2 問ずつ質問して合意してください。すべて揃ったら短い設計メモにまとめてから実装に進んでください。").into(),
+            is_custom: false,
+        },
+        PromptTemplate {
+            id: "root-cause-debug".into(),
+            title: tr("原因から追跡する").into(),
+            content: tr("推測でパッチを当てず、再現手順・仮説・ログやテストの証拠を順に確認して根本原因を特定してください。原因を裏づけてから最小限の修正と回帰テストを加えてください。").into(),
+            is_custom: false,
+        },
+        PromptTemplate {
+            id: "minimal-change".into(),
+            title: tr("最小限の変更で実装する").into(),
+            content: tr("前提や仮定を最初に明示し、依頼の範囲外のリファクタリングや過剰な抽象化は避けてください。検証可能な最小限の差分に留め、テストで動作を確認してください。").into(),
+            is_custom: false,
+        },
+        PromptTemplate {
+            id: "independent-verify".into(),
+            title: tr("独立した視点で検証する").into(),
+            content: tr("実装した本人とは別の視点で差分を確認し、要件の漏れ・回帰リスク・不要な変更・足りない境界テストを指摘してください。根拠となるファイルと行番号を添えて報告してください。").into(),
+            is_custom: false,
+        },
+        PromptTemplate {
+            id: "capture-learnings".into(),
+            title: tr("学びをルール案にまとめる").into(),
+            content: tr("この作業で分かった注意点・判断基準・繰り返し使える手順を整理し、AGENTS.md や .operon/prompts/ に加える変更案（diff）を提案してください。承認を得るまでファイルは書き換えないでください。").into(),
+            is_custom: false,
+        },
     ];
 
     if let Some(project) = project_path {
         let custom_dir = project.join(PROMPT_TEMPLATES_RELATIVE_DIR);
         if let Ok(entries) = std::fs::read_dir(custom_dir) {
+            let mut custom = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().is_some_and(|ext| ext == "md") {
@@ -3046,15 +3077,20 @@ pub(crate) fn list_prompt_templates(project_path: Option<&Path>) -> Vec<PromptTe
                             .file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or("custom");
-                        templates.push(PromptTemplate {
-                            id: format!("custom-{file_stem}"),
-                            title: file_stem.replace('-', " "),
-                            content: content.trim().to_owned(),
-                            is_custom: true,
-                        });
+                        custom.push((
+                            file_stem.to_owned(),
+                            PromptTemplate {
+                                id: format!("custom-{file_stem}"),
+                                title: file_stem.replace('-', " "),
+                                content: content.trim().to_owned(),
+                                is_custom: true,
+                            },
+                        ));
                     }
                 }
             }
+            custom.sort_by(|(a, _), (b, _)| a.cmp(b));
+            templates.extend(custom.into_iter().map(|(_, template)| template));
         }
     }
 

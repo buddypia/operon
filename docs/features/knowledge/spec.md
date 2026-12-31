@@ -20,6 +20,7 @@
 17. `"$OPERON_EXECUTABLE" knowledge search "<query>" [--limit N] [--json]` (default limit 5; a managed session has `OPERON_EXECUTABLE` set whether or not the status hooks are on, pinned by `hooks_430_a_session_knows_itself_with_the_hooks_off`) resolves the project from the working directory, including a worktree, and prints ranked hits, each of which counts as a reference. While the base is being rebuilt for a new model it exits 3. With `--json` stdout is only the JSON array, and rows carry `verified`. The tab ends with 「エージェントから参照:」, the command and a copy button. Pinned by `knowledge_cli_json_is_the_only_stdout`.
 18. Entries and conversation vectors live in `knowledge/<project id>.sqlite3` in Operon's data folder; the directory is mode 0700 and files 0600. Pinned by `knowledge_files_are_private`.
 19. The session column's 「未分類」 project at the home folder (change 330) is never a knowledge project: `project_for_directory` and `project_containing` skip it, so a search from a folder under home resolves no project rather than the home folder, and `start_knowledge_run` never runs it. Pathless projects (change 410, empty `path`) are skipped in the same way until a folder is linked. Pinned by `unsorted_330_is_left_out_of_every_project_list`.
+20. Automatic promotion proposals (zero extra LLM calls) surface up to `KNOWLEDGE_MAX_PROMOTION_PROPOSALS` (5) unpromoted, undismissed `Pitfall`, `Procedure`, or `Decision` entries when a project has a folder and any of these signals hold: distinct source CLIs ≥ 2 (`CrossCli`), `verified` with `recurrences ≥ 1` or `reference_count ≥ 2` (`VerifiedRepeated`), or `recurrences ≥ 2` (`Repeated`). The tab shows 「ルール反映の提案 ({count})」 with 「確認して反映…」 and 「無視」, and an entry's detail offers 「ルールに反映…」 (or 「ルール反映済み」 once promoted). Clicking 「確認して反映…」 or 「ルールに反映…」 opens an inline preview card where the user chooses `AGENTS.md（ルール）` or `.operon/prompts/（テンプレート）`, edits the text (and slug for templates), sees a warning when `AGENTS.md` exceeds `AGENTS_MD_BLOAT_WARN_LINES` (200), and clicks 「リポジトリに反映」 to write atomically. `AGENTS.md` refuses duplicate content; `.operon/prompts/<slug>.md` requires a safe ASCII slug and refuses to overwrite existing files. Repository writes happen strictly before marking `promotions` as `promoted`. Pinned by `knowledge_promotion_proposals_select_verified_cross_cli_and_repeated`, `knowledge_promotions_table_migrates_and_cascades_on_delete`, `knowledge_apply_promotion_writes_agents_md_and_blocks_duplicates`, `knowledge_apply_promotion_writes_prompt_template_and_guards_slug`, `knowledge_edit_promote_does_not_mark_db_on_write_failure`.
 
 ## States
 - Model missing: collection is stopped, the tab says 「モデルがないため停止中」, and `"$OPERON_EXECUTABLE" knowledge search` exits 3.
@@ -35,7 +36,7 @@
 - Conversation content is embedded locally and never sent to a model service; only ranked candidates go to the user's own agent CLI.
 - The judge runs outside the project folder, so its runs do not appear among the project's conversations.
 - The map layout, neighbour computation and brief never run in the draw path; the brief gives up after 3 s and prints nothing.
-- Knowledge is never written into the repository.
+- Automatic knowledge collection never writes into the repository; only an explicit click on 「リポジトリに反映」 writes the approved rule or template.
 - A pinned entry is never replaced, pruned, or counted as free space.
 - A recorded `verified` is never lowered by reinforcement.
 - The brief needs no model; search does.
@@ -48,11 +49,12 @@
   - `src/knowledge.rs::judge_prompt`, `parse_judge_answer`, `CliJudge`: the second step.
   - `src/knowledge.rs::freshness`: decay formula.
   - `src/knowledge.rs::search_entries`, `knowledge_cli`, `knowledge_brief`, `knowledge_brief_cli`: search and the agent-facing commands.
+  - `src/knowledge.rs::promotion_proposals`, `default_promotion_draft`, `promotion_prompt_slug`, `is_safe_prompt_slug`, `agents_md_line_count`, `apply_promotion_to_project`: zero-LLM promotion proposal ranking and guarded repository writes.
   - `src/knowledge/embed.rs::download_model`, `delete_model`, `SharedEmbedder`: model lifecycle and runtime.
   - `src/knowledge/map.rs::compute_map`, `map_groups`, `convex_hull`: map computation.
-  - `src/app/knowledge.rs::ui_knowledge`, `knowledge_status_line`, `ui_model_block`: the tab, status line, settings block.
+  - `src/app/knowledge.rs::ui_knowledge`, `ui_knowledge_promotions`, `knowledge_status_line`, `ui_model_block`: the tab, promotion proposal card, status line, settings block.
   - `src/ui/knowledge_map.rs::MapView`: map view and coordinates.
-  - `src/config.rs::KNOWLEDGE_DAILY_JUDGE_CALLS`, `KNOWLEDGE_MAX_ENTRIES`, `KNOWLEDGE_BRIEF_ENTRIES`: the limits.
+  - `src/config.rs::KNOWLEDGE_DAILY_JUDGE_CALLS`, `KNOWLEDGE_MAX_ENTRIES`, `KNOWLEDGE_BRIEF_ENTRIES`, `KNOWLEDGE_MAX_PROMOTION_PROPOSALS`, `AGENTS_MD_BLOAT_WARN_LINES`: the limits.
 - Tests:
   - `knowledge_search_ranks_by_meaning_not_words`: search by meaning.
   - `judge_command_is_read_only_ephemeral_and_runs_outside_the_project`: judge isolation.
@@ -77,6 +79,12 @@
   - `knowledge_258_brief_lists_pinned_then_verified_then_freshest`: brief order.
   - `knowledge_258_a_slow_brief_gives_up_and_says_nothing`: brief timeout.
   - `knowledge_258_opt_in_says_what_agents_are_given`: what the tab says is handed over, with the hooks on and off.
+  - `knowledge_promotion_proposals_select_verified_cross_cli_and_repeated`: proposal eligibility, priority, cap, and exclusions.
+  - `knowledge_promotions_table_migrates_and_cascades_on_delete`: additive table open, cascade delete, and clear.
+  - `knowledge_apply_promotion_writes_agents_md_and_blocks_duplicates`: `AGENTS.md` heading creation, append, bloat line count, and duplicate refusal.
+  - `knowledge_apply_promotion_writes_prompt_template_and_guards_slug`: template write, overwrite refusal, slug guard, and prompt template pickup.
+  - `knowledge_edit_promote_does_not_mark_db_on_write_failure`: write-before-DB ordering and dismiss persistence.
+  - `knowledge_tab_renders_promotion_proposals_without_writing_repo`: Knowledge tab renders proposal card without touching repo files.
 
 ## Decisions inherited
 - Change 157: knowledge is opt-in per project, uses a pinned local model, ranks locally first and lets the conversation's own CLI judge second, outside the project, capped at 30 calls per day.
