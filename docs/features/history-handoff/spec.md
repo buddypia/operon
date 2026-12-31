@@ -50,6 +50,7 @@
   - `src/cli.rs::snapshot_native_transcript`, `shared_session_archive_directory`, `create_private_directory`: the archive on disk.
   - `src/cli.rs::check_transcript_resume_readiness`, `recover_managed_claude_session_in`, `recover_managed_claude_session_in_workspaces`, `recover_managed_codex_session_in_workspaces`, `recover_managed_antigravity_session_in_workspaces`, `recover_managed_opencode_session_in`, `opencode_session_directory_in`, `claude_transcript_path_in_workspaces`, `registered_claude_conversation_in_workspaces`, `corrected_managed_claude_conversation_in`, `corrected_managed_claude_conversation_in_workspaces`, `read_claude_session_registry_in`: resume safety and identity.
   - `src/app.rs::handoff_cli_session`: the app entry for both menus.
+  - `src/app/history_cli.rs::ui_history_cli_section`, `ui_cli_sessions`: the CLI session discovery section and per-session resume/handoff cards.
   - `src/agents/settings.rs::handoff_menu_label`: the menu label.
 - Tests:
   - `compact_handoff_bundle_bounds_turns_and_bytes_and_strips_tool_spam`: turn, byte and plumbing limits.
@@ -98,3 +99,4 @@
 - Change 427: `prompt_transcript_file_stamp` lets background prompt-turn hydration check transcript growth without reading the full file on every poll.
 - Change 438: `SpokenTranscript` in `src/history.rs` reads what the two sides said for the 会話 panel of the terminal pane. A restore and a handoff read as before: `TRANSCRIPT_VOCABULARY` still carries tool results and summaries across.
 - Change 445: OpenCode joins discovery and handoff-from via its read-only local SQLite database (`OPENCODE_DB` or `~/.local/share/opencode/opencode.db`), supporting both `session_v2`/`session_message` and legacy `session`/`message`/`part` schemas with directory-filtered SQL queries (`WHERE directory = ?1 ORDER BY time_updated DESC LIMIT ?2`) and cached `canonicalize()`. Grok Build remains resume/destination-only and reports clearly why local replies cannot be read for handoff or knowledge collection.
+- Change 446: `handoff_cli_session_with_options`, `handoff_managed_session_with_options`, and `finish_full_history_import_with_options` honor locked project/group account bindings (`validate_launch_account` and `account_ready_to_launch` before spawning), remember the destination session's account, restrict Claude registry correction to Claude sessions, and preserve the source session's allowed linked git worktree path (`is_allowed_session_path`).

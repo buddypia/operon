@@ -13,6 +13,7 @@ pub(crate) mod dialogs;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
+pub(crate) mod history_cli;
 pub(crate) mod idle_stop;
 mod keymap;
 pub(crate) mod knowledge;
@@ -40,6 +41,8 @@ pub(crate) mod terminal_output;
 pub(crate) mod terminal_paths;
 pub(crate) mod toast;
 pub(crate) mod topbar;
+pub(crate) mod usage_limit;
+pub(crate) use usage_limit::*;
 pub(crate) mod waiting_reply;
 pub(crate) mod working_time;
 
@@ -571,6 +574,7 @@ pub(crate) struct FullHistoryImportResult {
     pub(crate) source: CliSession,
     pub(crate) target: String,
     pub(crate) note: String,
+    pub(crate) target_account: Option<Uuid>,
     pub(crate) result: UiResult<ImportedNativeSession>,
 }
 
@@ -1036,6 +1040,8 @@ pub(crate) struct OperonApp {
     pub(crate) usage_popover_open: bool,
     pub(crate) usage_popover_focus: Option<UsageOwner>,
     pub(crate) usage_strip_rect: Option<egui::Rect>,
+    pub(crate) dismissed_usage_limits: HashMap<Uuid, u64>,
+    pub(crate) usage_limit_target_choices: HashMap<Uuid, String>,
     /// Where a path seen in output actually is, once. `None` means it was
     /// looked for and is not a file, which is as worth remembering as a hit:
     /// output repeats itself, and the answer does not change while a session
@@ -1716,6 +1722,8 @@ impl OperonApp {
             usage_popover_open: false,
             usage_popover_focus: None,
             usage_strip_rect: None,
+            dismissed_usage_limits: HashMap::new(),
+            usage_limit_target_choices: HashMap::new(),
             resolved_paths: HashMap::new(),
             resolved_paths_generation: 0,
             touched_files_cache: None,
@@ -2831,6 +2839,7 @@ impl OperonApp {
                         source,
                         target,
                         note,
+                        target_account,
                         result,
                     } = *imported_result;
                     self.background_tasks
@@ -2846,8 +2855,15 @@ impl OperonApp {
                         self.restore_progress = None;
                     }
                     match result {
-                        Ok(imported) => self.finish_full_history_import(
-                            &project, &source, &target, &note, imported,
+                        Ok(imported) => self.finish_full_history_import_with_options(
+                            &project,
+                            &source,
+                            &target,
+                            &note,
+                            imported,
+                            HandoffExecutionOptions {
+                                target_account: Some(target_account),
+                            },
                         ),
                         Err(error) => {
                             self.notice_failed(tf!("会話全履歴を復元できませんでした。元の CLI セッションは変更されていません: {error}", error = error));
@@ -5185,6 +5201,10 @@ impl OperonApp {
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.terminal_resize_changed_at
             .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
+        self.dismissed_usage_limits
+            .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
+        self.usage_limit_target_choices
+            .retain(|session_id, _| self.store.sessions.iter().any(|s| s.id == *session_id));
         self.pending_project_removal = None;
         self.notice_briefly(tr(
             "プロジェクトの記録を削除しました。ファイルは残っています。",
@@ -6127,6 +6147,21 @@ impl OperonApp {
         source: &CliSession,
         target: &str,
     ) {
+        self.handoff_cli_session_with_options(
+            project,
+            source,
+            target,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn handoff_cli_session_with_options(
+        &mut self,
+        project: &Project,
+        source: &CliSession,
+        target: &str,
+        options: HandoffExecutionOptions,
+    ) {
         let transcript = match full_history_restore_transcript(source) {
             Ok(transcript) => transcript,
             Err(error) => {
@@ -6144,6 +6179,23 @@ impl OperonApp {
             );
             return;
         };
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        let effective_account = options.target_account.unwrap_or_else(|| {
+            self.accounts
+                .resolve_binding(project.id, group_id, target)
+                .and_then(|binding| binding.account)
+        });
+        if let Err(reason) =
+            self.accounts
+                .validate_launch_account(project.id, group_id, target, effective_account)
+        {
+            self.notice_failed(reason);
+            return;
+        }
+        if let Err(reason) = account_ready_to_launch(&self.accounts, effective_account) {
+            self.notice_failed(reason);
+            return;
+        }
         // The same options whichever entry point the handoff came from: the
         // session menu ends here too. Refused before anything is copied.
         let launch = self
@@ -6199,6 +6251,7 @@ impl OperonApp {
                 source: source.clone(),
                 target: target.clone(),
                 note: note.clone(),
+                target_account: effective_account,
                 result: import_full_cli_history_with_note(
                     &project,
                     &source,
@@ -6224,6 +6277,7 @@ impl OperonApp {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_full_history_import(
         &mut self,
         project: &Project,
@@ -6232,6 +6286,48 @@ impl OperonApp {
         note: &str,
         imported: ImportedNativeSession,
     ) {
+        self.finish_full_history_import_with_options(
+            project,
+            source,
+            target,
+            note,
+            imported,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn finish_full_history_import_with_options(
+        &mut self,
+        project: &Project,
+        source: &CliSession,
+        target: &str,
+        note: &str,
+        imported: ImportedNativeSession,
+        options: HandoffExecutionOptions,
+    ) {
+        let group_id = self.project_group(project.id).map(|g| g.id);
+        let effective_account = options.target_account.unwrap_or_else(|| {
+            self.accounts
+                .resolve_binding(project.id, group_id, target)
+                .and_then(|binding| binding.account)
+        });
+        if let Err(reason) =
+            self.accounts
+                .validate_launch_account(project.id, group_id, target, effective_account)
+        {
+            self.notice_failed(reason);
+            return;
+        }
+        if let Err(reason) = account_ready_to_launch(&self.accounts, effective_account) {
+            self.notice_failed(reason);
+            return;
+        }
+        let worktree_path = source
+            .cwd
+            .as_deref()
+            .filter(|cwd| is_allowed_session_path(&project.path, cwd))
+            .map(Path::to_path_buf)
+            .or_else(|| project.launch_directory());
         let id = imported.managed_session_id;
         let tmux_name = managed_tmux_name(id);
         let uses_handoff_bundle = !imported.handoff_bundle.is_empty();
@@ -6274,13 +6370,12 @@ impl OperonApp {
             created_at: now(),
             launched_at: None,
             status: SessionStatus::Starting,
-            worktree_path: project.launch_directory(),
+            worktree_path: worktree_path.clone(),
             branch: source.branch.clone(),
             agent_command: imported.agent_command.clone(),
             native_session_id: imported.native_session_id.clone(),
             native_session_path,
-            native_session_cwd: cli_provider_for_agent(target)
-                .and_then(|_| project.launch_directory()),
+            native_session_cwd: cli_provider_for_agent(target).and(worktree_path),
             origin: Some(SessionOrigin::Restored {
                 from: source.provider,
             }),
@@ -6295,6 +6390,7 @@ impl OperonApp {
             });
             return;
         }
+        self.remember_session_account(id, effective_account);
         self.handoff_note_input.clear();
         let handoff_notice = match imported.reused_bundle_created_at {
             Some(created_at) => tf!(
@@ -6329,6 +6425,19 @@ impl OperonApp {
     /// Restores a managed Codex or Claude session into another CLI without
     /// forging or reusing provider-specific conversation IDs.
     pub(crate) fn handoff_managed_session(&mut self, source_id: Uuid, target: &str) {
+        self.handoff_managed_session_with_options(
+            source_id,
+            target,
+            HandoffExecutionOptions::default(),
+        );
+    }
+
+    pub(crate) fn handoff_managed_session_with_options(
+        &mut self,
+        source_id: Uuid,
+        target: &str,
+        options: HandoffExecutionOptions,
+    ) {
         let Some(source) = self
             .store
             .sessions
@@ -6527,7 +6636,7 @@ impl OperonApp {
                 return;
             }
         }
-        self.handoff_cli_session(
+        self.handoff_cli_session_with_options(
             &project,
             &CliSession {
                 provider: source_provider,
@@ -6541,9 +6650,13 @@ impl OperonApp {
                 branch: source.branch.clone(),
                 updated_at: source.created_at,
                 path: native_session_path,
-                cwd: source.native_session_cwd.clone(),
+                cwd: source
+                    .worktree_path
+                    .clone()
+                    .or_else(|| source.native_session_cwd.clone()),
             },
             target,
+            options,
         );
     }
 
@@ -7454,6 +7567,8 @@ impl OperonApp {
         self.forget_cli_state(session_id);
         self.hook_launch_tokens.remove(&session_id);
         self.pane_facts.remove(&session_id);
+        self.dismissed_usage_limits.remove(&session_id);
+        self.usage_limit_target_choices.remove(&session_id);
         self.clear_session_ended_timestamp(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;

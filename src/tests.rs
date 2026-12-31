@@ -165097,3 +165097,464 @@ pub(crate) fn notification_450_click_syncs_left_sidebar() {
     assert_eq!(app.column_reveal, None);
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+pub(crate) fn usage_limit_446_detects_plan_exhaustion_and_respects_extra_usage_and_unlimited() {
+    let ts = 1_760_000_000_u64;
+    let claude_owner = UsageOwner {
+        agent: "claude".into(),
+        account: None,
+    };
+    let codex_owner = UsageOwner {
+        agent: "codex".into(),
+        account: None,
+    };
+
+    let mut account_limits = HashMap::new();
+    let mut plan_facts = HashMap::new();
+
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts + 1800),
+                }),
+                seven_day: Some(UsageWindow {
+                    used_percent: 45.0,
+                    resets_at: Some(ts + 86_400),
+                }),
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts - 60,
+        ),
+    );
+    let signal =
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .expect("exhausted 5h window must trigger signal");
+    assert_eq!(signal.window, UsageLimitWindow::FiveHour);
+    assert_eq!(signal.resets_at, Some(ts + 1800));
+
+    // Stale reading (> 30m) must not trigger.
+    assert!(detect_plan_usage_limit(
+        &account_limits,
+        &plan_facts,
+        CliProvider::Claude,
+        None,
+        ts + USAGE_LIMIT_STALE_SECONDS + 10,
+    )
+    .is_none());
+
+    // Expired resets_at must not trigger.
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts - 1),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .is_none()
+    );
+
+    // Claude extra_usage == Some(true) suppresses hard limit banner.
+    account_limits.insert(
+        claude_owner.clone(),
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 100.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    plan_facts.insert(
+        claude_owner,
+        PlanFacts {
+            extra_usage: Some(true),
+            ..PlanFacts::default()
+        },
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Claude, None, ts)
+            .is_none()
+    );
+
+    // Codex unlimited credits suppress hard limit banner even when limit_reached is true.
+    plan_facts.insert(
+        codex_owner.clone(),
+        PlanFacts {
+            credits: Some(CodexCredits::Unlimited),
+            limit_reached: true,
+            read_at: Some(ts),
+            ..PlanFacts::default()
+        },
+    );
+    assert!(
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Codex, None, ts)
+            .is_none()
+    );
+
+    // Without Unlimited credits, limit_reached triggers ReportedByProvider.
+    plan_facts.insert(
+        codex_owner,
+        PlanFacts {
+            credits: Some(CodexCredits::Balance(0.0)),
+            limit_reached: true,
+            read_at: Some(ts),
+            ..PlanFacts::default()
+        },
+    );
+    let codex_sig =
+        detect_plan_usage_limit(&account_limits, &plan_facts, CliProvider::Codex, None, ts)
+            .expect("limit_reached without unlimited credits must trigger");
+    assert_eq!(codex_sig.window, UsageLimitWindow::ReportedByProvider);
+}
+
+#[test]
+pub(crate) fn usage_limit_446_recommends_targets_respecting_locked_account_binding() {
+    let root = temporary_root().join(format!("operon-ul-rec-{}", Uuid::new_v4()));
+    let work_dir = root.join("work-codex");
+    let personal_dir = root.join("personal-codex");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&personal_dir).unwrap();
+
+    let project_id = Uuid::new_v4();
+    let work_id = Uuid::new_v4();
+    let personal_id = Uuid::new_v4();
+    let mut accounts = AgentAccounts::default();
+    accounts.accounts.push(AgentAccount {
+        id: work_id,
+        agent: "codex".into(),
+        name: "Work".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: work_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    accounts.accounts.push(AgentAccount {
+        id: personal_id,
+        agent: "codex".into(),
+        name: "Personal".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: personal_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    accounts.set_binding(
+        AccountBindingScope::Project(project_id),
+        "codex",
+        Some(work_id),
+        true,
+    );
+
+    let mut tools = ToolStatus::default();
+    tools.tmux = true;
+    tools.claude = true;
+    tools.codex = true;
+    tools.antigravity = true;
+
+    let ts = 1_760_000_000_u64;
+    let mut account_limits = HashMap::new();
+    account_limits.insert(
+        UsageOwner {
+            agent: "codex".into(),
+            account: Some(work_id),
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 20.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+    account_limits.insert(
+        UsageOwner {
+            agent: "codex".into(),
+            account: Some(personal_id),
+        },
+        (
+            RateLimits {
+                five_hour: Some(UsageWindow {
+                    used_percent: 5.0,
+                    resets_at: Some(ts + 3600),
+                }),
+                seven_day: None,
+                buckets: Vec::new(),
+                plan_tier: None,
+            },
+            ts,
+        ),
+    );
+
+    let recs = recommend_switch_targets(
+        &tools,
+        &account_limits,
+        &HashMap::new(),
+        &accounts,
+        project_id,
+        None,
+        CliProvider::Claude,
+        None,
+        ts,
+    );
+    let codex_recs: Vec<_> = recs
+        .iter()
+        .filter(|r| r.provider == CliProvider::Codex)
+        .collect();
+    assert_eq!(codex_recs.len(), 1);
+    assert_eq!(codex_recs[0].account_id, Some(work_id));
+    assert_eq!(recs[0].account_id, Some(work_id));
+    assert_eq!(recs[0].remaining_percent, Some(80.0));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn usage_limit_446_handoff_preserves_worktree_and_honors_locked_binding_and_no_orphan_on_unready_account(
+) {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git_command(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let root = temporary_root().join(format!("operon-ul-handoff-{}", Uuid::new_v4()));
+    let project_dir = root.join("repo");
+    let wt_dir = root.join("wt-feature");
+    let valid_acc_dir = root.join("codex-valid");
+    let missing_acc_dir = root.join("codex-missing");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&valid_acc_dir).unwrap();
+
+    run_git(&project_dir, &["init", "-b", "main"]);
+    run_git(
+        &project_dir,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    run_git(&project_dir, &["config", "user.name", "Operon test"]);
+    fs::write(project_dir.join("README.md"), "handoff\n").unwrap();
+    run_git(&project_dir, &["add", "README.md"]);
+    run_git(&project_dir, &["commit", "-m", "initial"]);
+    run_git(
+        &project_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/ul",
+            &wt_dir.to_string_lossy(),
+            "main",
+        ],
+    );
+
+    let transcript = root.join("claude.jsonl");
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Preserve worktree\"}}\n",
+    )
+    .unwrap();
+
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: project_dir.clone(),
+        name: "repo".into(),
+        added_at: now(),
+    };
+    let valid_acc = Uuid::new_v4();
+    let missing_acc = Uuid::new_v4();
+    let mut app = test_app(root.join("store.json"));
+    app.store.projects.push(project.clone());
+    app.tools.tmux = true;
+    app.tools.claude = true;
+    app.tools.codex = true;
+    app.accounts.accounts.push(AgentAccount {
+        id: valid_acc,
+        agent: "codex".into(),
+        name: "Valid".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: valid_acc_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+    app.accounts.accounts.push(AgentAccount {
+        id: missing_acc,
+        agent: "codex".into(),
+        name: "Missing".into(),
+        auth_mode: AccountAuthMode::Plan,
+        path: missing_acc_dir,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::default(),
+        color: AccountColor::default(),
+    });
+
+    let cli_source = CliSession {
+        provider: CliProvider::Claude,
+        native_id: "claude-ul-1".into(),
+        id: "claude-ul-1".into(),
+        title: Some("UL Handoff".into()),
+        last_user_message: Some("Preserve worktree".into()),
+        branch: Some("feature/ul".into()),
+        updated_at: now(),
+        path: transcript,
+        cwd: Some(wt_dir.clone()),
+    };
+
+    // Unready target account must fail before spawning any background import or orphan session.
+    app.handoff_cli_session_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        HandoffExecutionOptions {
+            target_account: Some(Some(missing_acc)),
+        },
+    );
+    assert!(app.restore_progress.is_none());
+    assert!(app.store.sessions.is_empty());
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("Missing")));
+
+    // Locked binding rejects mismatched target account before spawning.
+    app.accounts.set_binding(
+        AccountBindingScope::Project(project.id),
+        "codex",
+        Some(valid_acc),
+        true,
+    );
+    app.handoff_cli_session_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        HandoffExecutionOptions {
+            target_account: Some(Some(missing_acc)),
+        },
+    );
+    assert!(app.restore_progress.is_none());
+    assert!(app.store.sessions.is_empty());
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("Valid")));
+
+    // Finishing import preserves allowed linked worktree and records effective locked account.
+    app.tools.tmux = false;
+    let imported = ImportedNativeSession {
+        managed_session_id: Uuid::new_v4(),
+        provider: CliProvider::Codex,
+        native_session_id: None,
+        native_session_path: root.join("snap.jsonl"),
+        archive_path: root.join("snap.jsonl"),
+        agent_command: "codex".into(),
+        handoff_bundle: "bundle".into(),
+        imported_records: 1,
+        classification: RestoreClassification::default(),
+        reused_bundle_created_at: None,
+    };
+    let created_id = imported.managed_session_id;
+    app.finish_full_history_import_with_options(
+        &project,
+        &cli_source,
+        "codex",
+        "",
+        imported,
+        HandoffExecutionOptions::default(),
+    );
+    let created = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == created_id)
+        .expect("session should be created");
+    assert_eq!(created.worktree_path.as_deref(), Some(wt_dir.as_path()));
+    assert_eq!(
+        created.native_session_cwd.as_deref(),
+        Some(wt_dir.as_path())
+    );
+    assert_eq!(app.accounts.account_of_session(created_id), Some(valid_acc));
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+pub(crate) fn usage_limit_446_cleans_up_state_on_session_and_project_removal() {
+    let root = temporary_root().join(format!("operon-ul-clean-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let mut app = test_app(root.join("store.json"));
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: root.clone(),
+        name: "cleanup".into(),
+        added_at: now(),
+    };
+    let s1 = Uuid::new_v4();
+    let s2 = Uuid::new_v4();
+    app.store.projects.push(project.clone());
+    for id in [s1, s2] {
+        app.store.sessions.push(Session {
+            id,
+            project_id: project.id,
+            name: "s".into(),
+            goal: String::new(),
+            agent: "claude".into(),
+            tmux_name: format!("operon-{}", id.simple()),
+            created_at: now(),
+            launched_at: None,
+            status: SessionStatus::Exited,
+            worktree_path: Some(root.clone()),
+            branch: Some("main".into()),
+            agent_command: "claude".into(),
+            native_session_id: None,
+            native_session_path: None,
+            native_session_cwd: None,
+            origin: None,
+            depends_on: Vec::new(),
+            auto_named: false,
+        });
+        app.dismissed_usage_limits.insert(id, 12345);
+        app.usage_limit_target_choices.insert(id, "codex".into());
+    }
+
+    app.cleanup_removed_session_state(s1);
+    assert!(!app.dismissed_usage_limits.contains_key(&s1));
+    assert!(!app.usage_limit_target_choices.contains_key(&s1));
+    assert!(app.dismissed_usage_limits.contains_key(&s2));
+
+    app.remove_project(project.id);
+    assert!(app.dismissed_usage_limits.is_empty());
+    assert!(app.usage_limit_target_choices.is_empty());
+
+    fs::remove_dir_all(&root).ok();
+}

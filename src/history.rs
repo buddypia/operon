@@ -720,6 +720,13 @@ pub(crate) fn full_history_restore_destination(target: &str) -> UiResult<CliProv
 /// of submitted turns, so its per-conversation transcript has to be resolved.
 /// OpenCode keeps its conversations in SQLite (`opencode.db`), while Grok
 /// Build stores assistant replies remotely rather than locally.
+/// Whether `provider` can be the source of a local zero-cost handoff.
+pub(crate) fn can_handoff_from_provider(provider: CliProvider) -> bool {
+    matches!(
+        provider,
+        CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini | CliProvider::OpenCode
+    )
+}
 pub(crate) fn full_history_restore_transcript(source: &CliSession) -> UiResult<PathBuf> {
     let transcript = match source.provider {
         CliProvider::Claude | CliProvider::Codex => source.path.clone(),
