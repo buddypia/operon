@@ -233,14 +233,21 @@ fn is_older_rate_limits_snapshot(
 /// cannot roll back active readings.
 pub(crate) fn merge_rate_limits(
     existing: Option<&RateLimits>,
-    incoming: RateLimits,
+    mut incoming: RateLimits,
     current: u64,
 ) -> RateLimits {
-    if let Some(prev) = existing {
+    sanitize_rate_limits(&mut incoming);
+    let clean_prev = existing.map(|prev| {
+        let mut clean = prev.clone();
+        sanitize_rate_limits(&mut clean);
+        clean
+    });
+    if let Some(prev) = clean_prev.as_ref() {
         if is_older_rate_limits_snapshot(prev, &incoming, current) {
             return prev.clone();
         }
     }
+    let existing = clean_prev.as_ref();
     let unexpired = |window: UsageWindow| window.resets_at.is_none_or(|at| at > current);
     let merge_window = |prev: Option<UsageWindow>,
                         next: Option<UsageWindow>|
@@ -301,12 +308,14 @@ pub(crate) fn merge_rate_limits(
     let plan_tier = incoming
         .plan_tier
         .or_else(|| existing.and_then(|e| e.plan_tier.clone()));
-    RateLimits {
+    let mut merged = RateLimits {
         five_hour,
         seven_day,
         buckets,
         plan_tier,
-    }
+    };
+    sanitize_rate_limits(&mut merged);
+    merged
 }
 
 impl OperonApp {
@@ -327,18 +336,18 @@ impl OperonApp {
             account,
         };
         let current = now();
-        if self
-            .account_limits
-            .get(&owner)
-            .is_some_and(|(prev, _)| is_older_rate_limits_snapshot(prev, &limits, current))
+        let clean_prev = self.account_limits.get(&owner).map(|(prev, _)| {
+            let mut clean = prev.clone();
+            sanitize_rate_limits(&mut clean);
+            clean
+        });
+        if clean_prev
+            .as_ref()
+            .is_some_and(|prev| is_older_rate_limits_snapshot(prev, &limits, current))
         {
             return;
         }
-        let merged = merge_rate_limits(
-            self.account_limits.get(&owner).map(|(prev, _)| prev),
-            limits,
-            current,
-        );
+        let merged = merge_rate_limits(clean_prev.as_ref(), limits, current);
         self.account_limits.insert(owner, (merged, current));
         self.schedule_plan_usage_cache_save();
     }
@@ -1975,6 +1984,7 @@ impl UsageChip {
         let height = CONTROL_HEIGHT_SMALL;
         let (icon_size, pad, gap) = match detail {
             ChipDetail::Full => (14.0, 5.0, 3.0),
+            ChipDetail::Compact => (12.0, 3.0, 1.5),
             _ => (13.0, 4.0, 2.0),
         };
         let mut parts = Vec::with_capacity(12);
@@ -2028,10 +2038,13 @@ impl UsageChip {
                 let reset_label = if weekly {
                     format_weekly_reset_chip(resets_at, current)
                 } else {
-                    time_until_compact_from(resets_at, current)
+                    format_five_hour_reset_chip(resets_at, current)
                 };
-                parts.push(layout(ICON_REFRESH.to_owned(), palette.text_faint));
-                parts.push(layout(reset_label, palette.text_faint));
+                let reset_text = match detail {
+                    ChipDetail::Full => format!("{ICON_REFRESH} {reset_label}"),
+                    _ => format!("{ICON_REFRESH}{reset_label}"),
+                };
+                parts.push(layout(reset_text, palette.text_faint));
             }
         };
 

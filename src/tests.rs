@@ -136344,6 +136344,156 @@ fn plan_usage_antigravity_prefers_reset_time_and_ignores_stale_session_snapshots
 }
 
 #[test]
+fn plan_usage_antigravity_heals_duplicate_5h_cache_and_unblocks_updates() {
+    let root = temporary_directory("agy-heal-dup-cache");
+    let data_file = root.join("store-v2.json");
+    let current = now();
+    let active_5h = current + 16_000;
+    let active_7d = current + 2 * 86_400 + 36_000;
+    let active_3p_7d = current + 3 * 86_400;
+    let owner = UsageOwner {
+        agent: "gemini".to_owned(),
+        account: None,
+    };
+
+    // Exact shape found in plan-usage-cache.json: orphaned legacy "5h" (25%, no reset)
+    // alongside canonical "gemini-5h" (1.49%, active_5h), with top-level five_hour
+    // poisoned to 25% + active_5h.
+    let corrupted_limits = RateLimits {
+        five_hour: Some(UsageWindow {
+            used_percent: 25.0,
+            resets_at: Some(active_5h),
+        }),
+        seven_day: Some(UsageWindow {
+            used_percent: 43.1,
+            resets_at: Some(active_7d),
+        }),
+        buckets: vec![
+            QuotaBucket {
+                key: "5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 25.0,
+                    resets_at: None,
+                },
+            },
+            QuotaBucket {
+                key: "gemini-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 1.49,
+                    resets_at: Some(active_5h),
+                },
+            },
+            QuotaBucket {
+                key: "gemini-weekly".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Gemini".to_owned()),
+                window: UsageWindow {
+                    used_percent: 43.1,
+                    resets_at: Some(active_7d),
+                },
+            },
+            QuotaBucket {
+                key: "3p-5h".to_owned(),
+                label: "5h".to_owned(),
+                pool: Some("Claude/GPT".to_owned()),
+                window: UsageWindow {
+                    used_percent: 0.0,
+                    resets_at: None,
+                },
+            },
+            QuotaBucket {
+                key: "3p-weekly".to_owned(),
+                label: "7d".to_owned(),
+                pool: Some("Claude/GPT".to_owned()),
+                window: UsageWindow {
+                    used_percent: 50.0,
+                    resets_at: Some(active_3p_7d),
+                },
+            },
+        ],
+        plan_tier: Some("Google AI Ultra".to_owned()),
+    };
+
+    let mut raw_cache = HashMap::new();
+    raw_cache.insert(owner.clone(), (corrupted_limits.clone(), current - 600));
+    save_plan_usage_cache(&data_file, &raw_cache);
+
+    let loaded = load_plan_usage_cache(&data_file);
+    let (healed, _) = loaded.get(&owner).expect("healed gemini cache entry");
+    let gemini_5h_buckets: Vec<&QuotaBucket> = healed
+        .buckets
+        .iter()
+        .filter(|b| b.pool.as_deref() == Some("Gemini") && b.label == "5h")
+        .collect();
+    assert_eq!(gemini_5h_buckets.len(), 1, "got {:?}", healed.buckets);
+    assert_eq!(gemini_5h_buckets[0].key, "gemini-5h");
+    assert!((healed.five_hour.unwrap().used_percent - 1.49).abs() < 0.01);
+    assert_eq!(healed.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!(healed.buckets.iter().any(|b| b.key == "3p-5h"));
+    assert!(healed.buckets.iter().any(|b| b.key == "3p-weekly"));
+
+    // Even if a corrupted snapshot is already in memory, record_statusline_limits
+    // sanitizes it first so a live update (5.28% < poisoned 25%) is not self-locked.
+    let mut app = test_app(data_file);
+    app.account_limits
+        .insert(owner.clone(), (corrupted_limits, current - 600));
+    app.apply_hook_event(HookEvent {
+        source: CliProvider::Gemini,
+        session: "s-agy-heal".to_owned(),
+        launch_token: String::new(),
+        event: STATUSLINE_EVENT.to_owned(),
+        cwd: None,
+        ancestors: Vec::new(),
+        payload: serde_json::json!({
+            "plan_tier": "Google AI Ultra",
+            "quota": {
+                "gemini-5h": { "used_percentage": 5.28, "reset_time": active_5h },
+                "gemini-weekly": { "used_percentage": 43.97, "reset_time": active_7d },
+                "3p-5h": { "remaining_fraction": 1.0 },
+                "3p-weekly": { "remaining_fraction": 0.5, "reset_time": active_3p_7d }
+            }
+        }),
+    });
+    let (updated, _) = app
+        .account_limits
+        .get(&owner)
+        .expect("updated gemini entry");
+    let keys: Vec<&str> = updated.buckets.iter().map(|b| b.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
+        "legacy 5h bucket must be evicted while keeping 3p pool"
+    );
+    assert!((updated.five_hour.unwrap().used_percent - 5.28).abs() < 0.01);
+    assert_eq!(updated.five_hour.unwrap().resets_at, Some(active_5h));
+    assert!((updated.seven_day.unwrap().used_percent - 43.97).abs() < 0.01);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn plan_usage_antigravity_dedups_colliding_payload_keys() {
+    let reset_ts = parse_iso8601_epoch("2028-05-01T12:00:00Z").expect("iso ts");
+    let parsed = parse_antigravity_quota(&serde_json::json!({
+        "plan_tier": "Google AI Ultra",
+        "quota": {
+            "5h": { "used_percentage": 25.0, "reset_time": reset_ts },
+            "gemini-5h": { "used_percentage": 1.5, "reset_time": reset_ts },
+            "3p-5h": { "remaining_fraction": 1.0 }
+        }
+    }))
+    .expect("deduped quota");
+    let keys: Vec<&str> = parsed.buckets.iter().map(|b| b.key.as_str()).collect();
+    assert_eq!(keys, ["gemini-5h", "3p-5h"]);
+    assert!((parsed.five_hour.unwrap().used_percent - 1.5).abs() < 0.01);
+    assert_eq!(parsed.five_hour.unwrap().resets_at, Some(reset_ts));
+}
+
+#[test]
 fn plan_usage_antigravity_statusline_ignores_ticking_reset_in_seconds() {
     let root = temporary_directory("agy-statusline-tick");
     let script = antigravity_statusline_script_for(StatusLineMode::TelemetrySilent, None);
@@ -136966,6 +137116,93 @@ fn usage_weekly_reset_tzif_parser_and_clock_formatting() {
     crate::i18n::with_test_language(Language::Ko, || {
         assert_eq!(format_reset_clock_compact(fri, sun, jst), "금 14:00");
         assert_eq!(format_reset_clock_detailed(fri, sun, jst), "1/1(금) 14:00");
+    });
+}
+
+#[test]
+fn usage_topbar_shows_exact_5h_and_7d_reset_clocks_without_clicking() {
+    let jst = 32_400;
+    let evening_jst = parse_iso8601_epoch("2026-12-31T13:02:00Z").unwrap(); // 22:02 JST
+    let after_midnight_jst = parse_iso8601_epoch("2026-12-31T17:33:00Z").unwrap(); // 02:33 JST (+1d)
+    let same_day_morning = parse_iso8601_epoch("2026-12-31T05:00:00Z").unwrap(); // 14:00 JST
+    let same_day_evening = parse_iso8601_epoch("2026-12-31T09:45:00Z").unwrap(); // 18:45 JST
+    assert_eq!(
+        format_five_hour_reset_clock(after_midnight_jst, evening_jst, jst),
+        "02:33"
+    );
+    assert_eq!(
+        format_five_hour_reset_clock(same_day_evening, same_day_morning, jst),
+        "18:45"
+    );
+
+    crate::i18n::with_test_language(Language::Ja, || {
+        warm_local_timezone();
+        let root = temporary_directory("usage-topbar-exact-clocks");
+        let mut app = test_app(root.join("store-v2.json"));
+        let current = now();
+        let five_reset = current + 4 * 3600 + 33 * 60;
+        let seven_reset = current + 2 * 86_400 + 10 * 3600;
+        let expected_5h = format_five_hour_reset_chip(five_reset, current);
+        let expected_7d = format_weekly_reset_chip(seven_reset, current);
+        assert!(
+            expected_5h.contains(':'),
+            "5h chip label must be exact HH:MM clock, got {expected_5h}"
+        );
+        assert!(
+            expected_7d.contains(':'),
+            "7d chip label must be exact clock, got {expected_7d}"
+        );
+        app.account_limits.insert(
+            UsageOwner {
+                agent: "gemini".to_owned(),
+                account: None,
+            },
+            (
+                RateLimits {
+                    five_hour: Some(UsageWindow {
+                        used_percent: 5.0,
+                        resets_at: Some(five_reset),
+                    }),
+                    seven_day: Some(UsageWindow {
+                        used_percent: 43.0,
+                        resets_at: Some(seven_reset),
+                    }),
+                    buckets: Vec::new(),
+                    plan_tier: Some("Google AI Ultra".to_owned()),
+                },
+                current,
+            ),
+        );
+        assert!(!app.usage_popover_open);
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        apply_interface_metrics(&ctx);
+        for width in [1440.0_f32, 1280.0_f32] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 820.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input.clone(), |ui| app.ui_topbar(ui));
+            let output = ctx.run_ui(input, |ui| app.ui_topbar(ui));
+            let texts = painted_texts(&output);
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.starts_with(ICON_REFRESH) && t.ends_with(&expected_5h)),
+                "width {width}: missing exact 5h clock {expected_5h} in {texts:?}"
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.starts_with(ICON_REFRESH) && t.ends_with(&expected_7d)),
+                "width {width}: missing exact 7d clock {expected_7d} in {texts:?}"
+            );
+        }
+        fs::remove_dir_all(&root).ok();
     });
 }
 

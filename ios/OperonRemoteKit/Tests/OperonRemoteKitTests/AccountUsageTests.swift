@@ -150,7 +150,10 @@ final class AccountUsageTests: XCTestCase {
 
         let ja = Locale(identifier: "ja")
         let tokyo = TimeZone(secondsFromGMT: 9 * 3600)!
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "15 分")
+        // 2023-11-14 22:13:20 UTC = 2023-11-15 07:13:20 JST; +900s = 07:28:20 JST.
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "07:28")
+        // Crossing midnight: +17h -> 2023-11-16 00:13:20 JST.
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 17 * 3600, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "00:13")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "まもなく")
         XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now - 1, now: now, timeZone: tokyo, locale: ja), "リセット済み（次回応答で更新）")
         XCTAssertTrue(AccountUsageFormat.detailedReset(resetsAt: now + 7_260, now: now, timeZone: tokyo, locale: ja).contains("あと 2 時間 1 分"))
@@ -178,8 +181,11 @@ final class AccountUsageTests: XCTestCase {
 
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: utc, locale: en), "in a moment")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: utc, locale: ko), "곧")
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: en), "15 min")
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: ko), "15분")
+        // 2023-11-14 22:13:20 UTC + 900s = 22:28:20 UTC; +7200s crosses midnight to 00:13:20 UTC.
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: en), "22:28")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: ko), "22:28")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 7_200, now: now, isWeekly: false, timeZone: utc, locale: ja), "00:13")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: false, timeZone: utc, locale: ja), "木 23:13")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: ja), "木 23:13")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: en), "Thu 23:13")
         XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: ko), "목 23:13")

@@ -63,7 +63,10 @@ pub(crate) fn load_plan_usage_cache(data_file: &Path) -> HashMap<UsageOwner, (Ra
     };
     entries
         .into_iter()
-        .map(|entry| (entry.owner, (entry.limits, entry.recorded_at)))
+        .map(|mut entry| {
+            sanitize_rate_limits(&mut entry.limits);
+            (entry.owner, (entry.limits, entry.recorded_at))
+        })
         .collect()
 }
 

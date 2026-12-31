@@ -212,15 +212,19 @@ public enum AccountUsageFormat {
     ) -> String {
         guard resetsAt > now else { return KitL10n.string("まもなく", locale: locale) }
         let seconds = resetsAt - now
-        guard isWeekly else {
-            return compactDuration(seconds: seconds, locale: locale)
-        }
         let calendar = gregorianCalendar(timeZone: timeZone)
         let currentDate = Date(timeIntervalSince1970: TimeInterval(now))
         let resetDate = Date(timeIntervalSince1970: TimeInterval(resetsAt))
         let c = calendar.dateComponents([.year, .month, .day], from: currentDate)
         let r = calendar.dateComponents([.year, .month, .day, .weekday, .hour, .minute], from: resetDate)
         let clock = String(format: "%02d:%02d", r.hour ?? 0, r.minute ?? 0)
+        if !isWeekly {
+            if seconds < 86_400 {
+                return clock
+            }
+            let weekday = weekdayLabel(r.weekday, locale: locale)
+            return "\(weekday) \(clock)"
+        }
         if c.year == r.year && c.month == r.month && c.day == r.day && seconds < 86_400 {
             return clock
         }
@@ -271,19 +275,6 @@ public enum AccountUsageFormat {
         } else {
             let days = Int64(seconds / 86_400)
             return KitL10n.format("%lld 日前", locale: locale, days)
-        }
-    }
-
-    private static func compactDuration(seconds: UInt64, locale: Locale) -> String {
-        if seconds < 3_600 {
-            let mins = Int64((seconds + 59) / 60)
-            return KitL10n.format("%lld 分", locale: locale, mins)
-        } else if seconds < 86_400 {
-            let hours = Int64(seconds / 3_600)
-            return KitL10n.format("%lld 時間", locale: locale, hours)
-        } else {
-            let days = Int64(seconds / 86_400)
-            return KitL10n.format("%lld 日", locale: locale, days)
         }
     }
 
