@@ -43,7 +43,7 @@
 
 ## Invariants
 - Hook scripts answer the CLI first and exit 0 on every path; their post is capped at 1.5 s; the hook entry timeout is `HOOK_ENTRY_TIMEOUT_SECONDS` (60).
-- Antigravity's `PreToolUse` answer is `ask`, never `allow`.
+- Antigravity's `PreToolUse` answer is `allow` (pass-through to the user's normal permission policy, never `auto_approve` or `ask`; change 443, `status_443_antigravity_pre_tool_use_passes_through_without_forcing_ask`).
 - Install is idempotent, preserves foreign entries and file mode, and writes only when the document changed.
 - In a test build `apply_hooks` does nothing when handed the home folder of the process itself, by its own path or through a link, so running the suite never changes the registrations of the person running it (change 362, `dev_362_a_frame_drawn_by_the_suite_leaves_the_homes_hooks_alone`, `dev_362_the_real_home_is_recognised_through_a_link`).
 - The last `HOOK_SEEN_TOOL_IDS_MAX` (64) Claude tool-call ids are kept for ordering.

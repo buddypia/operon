@@ -40487,6 +40487,84 @@ pub(crate) fn every_managed_hook_script_is_valid_shell_that_cannot_fail() {
 }
 
 #[test]
+/// Change 443. Antigravity treats `PreToolUse` `{"decision":"allow"}` as a
+/// pass-through to the user's normal permission policy (`auto_approve` is what
+/// auto-approves), whereas `"ask"` forces a prompt even under
+/// `--dangerously-skip-permissions`.
+pub(crate) fn status_443_antigravity_pre_tool_use_passes_through_without_forcing_ask() {
+    assert_eq!(
+        hook_stdout_answer(CliProvider::Gemini, "PreToolUse"),
+        Some("{\"decision\":\"allow\"}")
+    );
+    assert_eq!(
+        hook_stdout_answer(CliProvider::Gemini, "Stop"),
+        Some("{\"decision\":\"\"}")
+    );
+    assert_eq!(
+        hook_stdout_answer(CliProvider::Gemini, "PostToolUse"),
+        Some("{}")
+    );
+
+    let root = temporary_directory("agy-pretooluse-443");
+    let script_path = root.join(hook_script_name(CliProvider::Gemini));
+    fs::write(&script_path, hook_script(CliProvider::Gemini)).unwrap();
+
+    let mut script_cmd = Command::new("/bin/bash");
+    script_cmd
+        .args(["--posix"])
+        .arg(&script_path)
+        .env(HOOK_EVENT_ENV, "PreToolUse")
+        .env_remove(HOOK_ENDPOINT_ENV)
+        .env_remove(HOOK_SOCKET_ENV)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut script_child = script_cmd.spawn().unwrap();
+    script_child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let script_out = script_child.wait_with_output().unwrap();
+    assert!(
+        script_out.status.success(),
+        "gemini hook script failed: {}",
+        String::from_utf8_lossy(&script_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&script_out.stdout),
+        "{\"decision\":\"allow\"}\n"
+    );
+
+    let fallback = hook_managed_command(
+        &root.join("missing-gemini-hook.sh"),
+        CliProvider::Gemini,
+        "PreToolUse",
+    );
+    let mut fallback_cmd = Command::new("/bin/sh");
+    fallback_cmd
+        .args(["-c", &fallback])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut fallback_child = fallback_cmd.spawn().unwrap();
+    fallback_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{}")
+        .unwrap();
+    let fallback_out = fallback_child.wait_with_output().unwrap();
+    assert!(
+        fallback_out.status.success(),
+        "gemini hook fallback failed: {}",
+        String::from_utf8_lossy(&fallback_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&fallback_out.stdout),
+        "{\"decision\":\"allow\"}\n"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 /// The endpoint file is what lets a pane launched by a previous Operon reach
 /// the one running now, so the variable it sets has to be the variable the
 /// script posts with — checked by sourcing the file in a real shell.
