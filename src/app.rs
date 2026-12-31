@@ -5033,10 +5033,11 @@ impl OperonApp {
 
     pub(crate) fn send_notification(&mut self, session: Uuid, body: String) {
         let id = Uuid::new_v4();
+        let title = self.notification_title(session);
         self.spawn_background(BackgroundKey::Notification(id), move || {
             BackgroundResult::Notification {
                 id,
-                result: send_macos_notification(APP_NAME, &body, session)
+                result: send_macos_notification(&title, &body, session)
                     .map_err(|error| error.root_cause().to_string()),
             }
         });
