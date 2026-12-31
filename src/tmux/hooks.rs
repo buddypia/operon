@@ -189,15 +189,16 @@ pub(crate) fn hook_events(provider: CliProvider) -> &'static [(&'static str, boo
 /// anything else.
 ///
 /// Claude treats an empty stdout from a permission-capable hook as a refusal,
-/// so `{}` goes out first. Antigravity refuses a tool whose `PreToolUse` hook
-/// says nothing, and `allow` there would auto-approve every tool it ever sees —
-/// `ask` leaves its own prompt exactly where it was. Codex and Grok Build want
-/// nothing.
+/// so `{}` goes out first. Antigravity treats `PreToolUse` `"allow"` (or `{}`)
+/// as a pass-through to the user's normal permission policy (`"auto_approve"`
+/// is what auto-approves), whereas `"ask"` explicitly forces a confirmation
+/// prompt and blocks `--dangerously-skip-permissions` auto-approval on generic
+/// tools since Antigravity CLI 1.6.7. Codex and Grok Build want nothing.
 pub(crate) fn hook_stdout_answer(provider: CliProvider, event: &str) -> Option<&'static str> {
     match (provider, event) {
         (CliProvider::Claude, _) => Some("{}"),
         (CliProvider::Gemini, "Stop") => Some("{\"decision\":\"\"}"),
-        (CliProvider::Gemini, "PreToolUse") => Some("{\"decision\":\"ask\"}"),
+        (CliProvider::Gemini, "PreToolUse") => Some("{\"decision\":\"allow\"}"),
         (CliProvider::Gemini, _) => Some("{}"),
         (CliProvider::Codex | CliProvider::Grok | CliProvider::OpenCode, _) => None,
     }
