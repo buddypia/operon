@@ -6,13 +6,17 @@ public enum RemotePermissionMode: String, Codable, CaseIterable, Sendable {
     case fullControl = "full_control"
 
     public var displayLabel: String {
+        displayLabel(locale: .current)
+    }
+
+    public func displayLabel(locale: Locale = .current) -> String {
         switch self {
         case .readOnly:
-            return "読み取り専用"
+            return KitL10n.string("読み取り専用", locale: locale)
         case .chatAndApprove:
-            return "対話と承認"
+            return KitL10n.string("対話と承認", locale: locale)
         case .fullControl:
-            return "フル操作"
+            return KitL10n.string("フル操作", locale: locale)
         }
     }
 

@@ -14,8 +14,8 @@ Operon은 Claude Code, Codex CLI, Antigravity CLI, OpenCode, Grok Build와 임�
 모든 프로젝트에 걸쳐 실행하고 감독하는 Rust 네이티브 macOS 앱입니다. 에이전트마다 전용 `tmux`
 세션에서 동작하므로, 앱을 종료해도 작업은 계속되고 어떤 터미널에서든 attach할 수 있습니다.
 
-Operon에는 텔레메트리도, 계정도, 클라우드 서비스도 없습니다. Mac 앱과 모바일 웹 앱의 화면은
-한국어·영어·일본어를 지원합니다. iPhone·iPad 앱은 일본어만 지원합니다.
+Operon에는 텔레메트리도, 계정도, 클라우드 서비스도 없습니다. Mac 앱, 모바일 웹 앱,
+iPhone·iPad 앱의 화면은 한국어·영어·일본어를 지원합니다.
 
 ![Operon 홈: 모든 프로젝트의 세션을 확인 필요·실행 중·유휴로 한눈에](docs/images/01-home.png)
 

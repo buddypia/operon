@@ -26,8 +26,8 @@ enum SessionViewMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .agent: return "エージェント"
-        case .terminal: return "ターミナル"
+        case .agent: return String(localized: "エージェント")
+        case .terminal: return String(localized: "ターミナル")
         }
     }
 }
@@ -128,9 +128,9 @@ struct SessionView: View {
     }
 
     private let quickPresets: [(title: String, prompt: String)] = [
-        ("続けて", "続けてください。"),
-        ("テスト実行", "テストを実行して結果を教えてください。"),
-        ("変更を要約", "ここまでの変更内容を簡潔に要約してください。"),
+        (String(localized: "続けて"), String(localized: "続けてください。")),
+        (String(localized: "テスト実行"), String(localized: "テストを実行して結果を教えてください。")),
+        (String(localized: "変更を要約"), String(localized: "ここまでの変更内容を簡潔に要約してください。")),
     ]
 
     var body: some View {
@@ -171,7 +171,7 @@ struct SessionView: View {
             }
         }
         .background(OperonPalette.bgWindow)
-        .navigationTitle(session?.name ?? "セッション")
+        .navigationTitle(session?.name ?? String(localized: "セッション"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .overlay(alignment: .bottomTrailing) {
@@ -240,7 +240,7 @@ struct SessionView: View {
     private func applyAlertsAndDialogs<Content: View>(to content: Content) -> some View {
         content
             .confirmationDialog(
-                selectedFileTarget?.displayTitle ?? "ファイル",
+                selectedFileTarget?.displayTitle ?? String(localized: "ファイル"),
                 isPresented: Binding(
                     get: { selectedFileTarget != nil },
                     set: { if !$0 { selectedFileTarget = nil } }
@@ -253,7 +253,7 @@ struct SessionView: View {
                 Text("\(target.fileKind.displayBadge) · \(target.path)")
             }
             .confirmationDialog(
-                selectedWebURL?.host ?? "リンクを開く",
+                selectedWebURL?.host ?? String(localized: "リンクを開く"),
                 isPresented: Binding(
                     get: { selectedWebURL != nil },
                     set: { if !$0 { selectedWebURL = nil } }
@@ -265,7 +265,7 @@ struct SessionView: View {
                     UIApplication.shared.open(url)
                 }
                 Button("URL をコピー") {
-                    copyExpiring(url.absoluteString, label: "URL をコピーしました（60 秒後に自動消去）。")
+                    copyExpiring(url.absoluteString, label: String(localized: "URL をコピーしました（60 秒後に自動消去）。"))
                 }
                 Button("キャンセル", role: .cancel) {}
             } message: { url in
@@ -529,14 +529,14 @@ struct SessionView: View {
             }
         }
         Button("パスをコピー") {
-            copyExpiring(target.path, label: "パスをコピーしました（60 秒後に自動消去）。")
+            copyExpiring(target.path, label: String(localized: "パスをコピーしました（60 秒後に自動消去）。"))
         }
         Button("キャンセル", role: .cancel) {}
     }
 
     /// Copies text to iOS clipboard with a 60-second expiration and local-only
     /// flag so sensitive terminal output is never synced over Handoff.
-    private func copyExpiring(_ text: String, label: String = "コピーしました（60 秒後に自動消去）。") {
+    private func copyExpiring(_ text: String, label: String = String(localized: "コピーしました（60 秒後に自動消去）。")) {
         OperonClipboard.copyExpiring(text)
         copiedToast = label
     }
@@ -769,7 +769,7 @@ struct SessionView: View {
             } else {
                 HStack(spacing: 8) {
                     AgentMark(agent: session?.agent ?? "terminal", size: 20)
-                    Text(lines.isEmpty ? "出力を読み込んでいます…" : "構造化できる会話・承認プロンプトはまだありません")
+                    Text(lines.isEmpty ? String(localized: "出力を読み込んでいます…") : String(localized: "構造化できる会話・承認プロンプトはまだありません"))
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(OperonPalette.text)
@@ -1143,7 +1143,7 @@ struct SessionView: View {
     // MARK: Agent Controls (Single-row dock + Radial FAB)
 
     /// Compact single-row composer dock with inline send button and trailing radial FAB.
-    private func dockComposer(placeholder: String, sendsRaw: Bool) -> some View {
+    private func dockComposer(placeholder: LocalizedStringKey, sendsRaw: Bool) -> some View {
         HStack(spacing: 8) {
             if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
                 Button {
@@ -1198,7 +1198,7 @@ struct SessionView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .accessibilityLabel(sendsRaw ? "送信して Enter" : "指示を送信")
+                .accessibilityLabel(sendsRaw ? String(localized: "送信して Enter") : String(localized: "指示を送信"))
             }
             .padding(.leading, 10)
             .frame(minHeight: 44)
@@ -1245,7 +1245,7 @@ struct SessionView: View {
         SelectableTerminalOutputView(
             sessionId: sessionId,
             lines: lines,
-            placeholder: session == nil ? "セッションを準備しています…" : "（出力待機中…）",
+            placeholder: session == nil ? String(localized: "セッションを準備しています…") : String(localized: "（出力待機中…）"),
             fontSize: fontSize,
             wrapLines: wrapLines,
             allowsFullControl: manager.permissionMode.allowsFullControl,
@@ -1288,8 +1288,8 @@ struct SessionView: View {
         .overlay(alignment: .top) {
             if twoFingerScrollActive {
                 let label = twoFingerScrollDirection > 0
-                    ? "履歴スクロール中 ↑"
-                    : (twoFingerScrollDirection < 0 ? "履歴スクロール中 ↓" : "2 本指スクロール")
+                    ? String(localized: "履歴スクロール中 ↑")
+                    : (twoFingerScrollDirection < 0 ? String(localized: "履歴スクロール中 ↓") : String(localized: "2 本指スクロール"))
                 Text(label)
                     .font(.caption.weight(.semibold))
                     .pillLabel()
@@ -1305,7 +1305,7 @@ struct SessionView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.draw")
-                        Text(canRemoteScroll ? "2 本指で上下スクロール · 1 本指で画面移動" : "1 本指で画面移動 · ピンチで文字サイズ")
+                        Text(canRemoteScroll ? String(localized: "2 本指で上下スクロール · 1 本指で画面移動") : String(localized: "1 本指で画面移動 · ピンチで文字サイズ"))
                     }
                     .font(.caption.weight(.semibold))
                     .pillLabel()
@@ -1643,7 +1643,7 @@ struct SessionView: View {
     }
 
     private func approval(
-        _ title: String,
+        _ title: LocalizedStringKey,
         _ action: ApprovalAction,
         _ tint: Color = OperonPalette.textMuted
     ) -> some View {
@@ -1675,7 +1675,7 @@ struct SessionView: View {
                                 .foregroundStyle(OperonPalette.textMuted)
                         }
                         HStack(spacing: 5) {
-                            Text(session?.name ?? "セッション")
+                            Text(session?.name ?? String(localized: "セッション"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(OperonPalette.textStrong)
                             if let session {
@@ -1699,7 +1699,7 @@ struct SessionView: View {
             .accessibilityValue(
                 [breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name, session?.stateLabel]
                     .compactMap { $0 }
-                    .joined(separator: "、"))
+                    .joined(separator: String(localized: "、")))
         }
         if composerFocused || (keyboardActive && compactKeyboard) {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1947,7 +1947,7 @@ struct SessionDetailSheet: View {
 
     private func copyExpiring(_ text: String) {
         OperonClipboard.copyExpiring(text)
-        copiedToast = "コピーしました（60 秒後に自動消去）。"
+        copiedToast = String(localized: "コピーしました（60 秒後に自動消去）。")
     }
 }
 
@@ -2001,7 +2001,7 @@ private struct SessionFilesSheet: View {
                     ContentUnavailableView(
                         "ファイルが見つかりません",
                         systemImage: "doc.text.magnifyingglass",
-                        description: Text(query.isEmpty ? "作業フォルダに表示可能なファイルがありません。" : "検索条件に一致するファイルがありません。")
+                        description: Text(query.isEmpty ? String(localized: "作業フォルダに表示可能なファイルがありません。") : String(localized: "検索条件に一致するファイルがありません。"))
                     )
                 } else {
                     List {
@@ -2037,7 +2037,7 @@ private struct SessionFilesSheet: View {
                                     }
                                     Spacer(minLength: 8)
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        RowBadge(title: kind.displayBadge)
+                                        RowBadge(verbatim: kind.displayBadge)
                                         if let size = entry.sizeBytes {
                                             Text(TerminalLinks.formatByteCount(size))
                                                 .font(.caption2.monospacedDigit())

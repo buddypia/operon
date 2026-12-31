@@ -213,16 +213,17 @@ struct AccountUsageSheet: View {
                                 HStack(spacing: 6) {
                                     tabPill(
                                         agent: nil,
-                                        title: "すべて \(entries.count)",
+                                        title: String(localized: "すべて \(entries.count)"),
                                         selected: effectiveSelection == nil
                                     ) {
                                         selectedId = nil
                                     }
                                     ForEach(entries) { entry in
                                         let duplicates = entries.filter { $0.canonicalAgent == entry.canonicalAgent }.count > 1
+                                        let label = agentLabel(entry.agent)
                                         let title = duplicates
-                                            ? "\(agentLabel(entry.agent))（\(entry.name)）"
-                                            : agentLabel(entry.agent)
+                                            ? String(localized: "\(label)（\(entry.name)）")
+                                            : label
                                         tabPill(
                                             agent: entry.agent,
                                             title: title,
@@ -284,16 +285,16 @@ struct AccountUsageSheet: View {
 
     private func syncCaption(nowEpoch: UInt64) -> String {
         if manager.isRefreshingUsage {
-            return "ローカル取得 · 更新中…"
+            return String(localized: "ローカル取得 · 更新中…")
         }
         if let updatedAt = manager.lastUsageUpdatedAt {
             let age = AccountUsageFormat.relativeAge(
                 recordedAt: UInt64(max(0, updatedAt.timeIntervalSince1970)),
                 now: nowEpoch
             )
-            return "ローカル取得 · Mac から E2EE 同期 · 最終確認 \(age)"
+            return String(localized: "ローカル取得 · Mac から E2EE 同期 · 最終確認 \(age)")
         }
-        return "ローカル取得 · Mac から E2EE 同期"
+        return String(localized: "ローカル取得 · Mac から E2EE 同期")
     }
 
     private func tabPill(agent: String?, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -414,10 +415,10 @@ private struct AccountUsageDetailCard: View {
                 }
             } else {
                 if let w5 = entry.fiveHour {
-                    windowRow(pool: nil, label: "5 時間枠", isWeekly: false, window: w5, stale: stale)
+                    windowRow(pool: nil, label: AccountUsageFormat.bucketLabel("5h"), isWeekly: false, window: w5, stale: stale)
                 }
                 if let w7 = entry.sevenDay {
-                    windowRow(pool: nil, label: "7 日枠", isWeekly: true, window: w7, stale: stale)
+                    windowRow(pool: nil, label: AccountUsageFormat.bucketLabel("7d"), isWeekly: true, window: w7, stale: stale)
                 }
             }
             if stale {
@@ -522,8 +523,8 @@ private struct AccountUsageDetailCard: View {
             }
             if let extra = entry.extraUsage {
                 Text(extra
-                     ? "追加使用: オン（上限後は従量課金で継続）"
-                     : "追加使用: オフ（上限に達すると次のリセットまで停止）")
+                     ? String(localized: "追加使用: オン（上限後は従量課金で継続）")
+                     : String(localized: "追加使用: オフ（上限に達すると次のリセットまで停止）"))
                     .font(.caption)
                     .foregroundStyle(OperonPalette.textMuted)
             }
@@ -568,7 +569,7 @@ private struct AccountUsageDetailCard: View {
                     Text("期間")
                     Text("入力 / 出力")
                     Text("キャッシュ").gridColumnAlignment(.trailing)
-                    Text(entry.isApi ? "推定コスト" : "API 換算").gridColumnAlignment(.trailing)
+                    Text(entry.isApi ? String(localized: "推定コスト") : String(localized: "API 換算")).gridColumnAlignment(.trailing)
                 }
                 .font(.caption2)
                 .foregroundStyle(OperonPalette.textMuted)
@@ -608,7 +609,7 @@ private struct AccountUsageDetailCard: View {
         }
     }
 
-    private func tokenRow(label: String, symbol: String, window: RemoteTokenWindow) -> some View {
+    private func tokenRow(label: LocalizedStringKey, symbol: String, window: RemoteTokenWindow) -> some View {
         GridRow {
             HStack(spacing: 4) {
                 Image(systemName: symbol).font(.caption2)
@@ -635,7 +636,7 @@ private struct AccountUsageDetailCard: View {
     private func sourceLabel(_ source: String?) -> String {
         switch source {
         case "statusline": return "StatusLine"
-        case "codex_log": return "Codex ログ"
+        case "codex_log": return String(localized: "Codex ログ")
         default: return ""
         }
     }
@@ -681,17 +682,19 @@ struct AgentLaunchUsageSubtitle: View {
         if let w5 = entry.fiveHour {
             let pct = Int(w5.remainingPercent(at: nowEpoch).rounded())
             if let resetsAt = w5.resetsAt, resetsAt > nowEpoch {
-                parts.append("5h 残\(pct)%（↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: false))）")
+                let reset = AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: false)
+                parts.append(String(localized: "5h 残\(pct)%（↻\(reset)）"))
             } else {
-                parts.append("5h 残\(pct)%")
+                parts.append(String(localized: "5h 残\(pct)%"))
             }
         }
         if let w7 = entry.sevenDay {
             let pct = Int(w7.remainingPercent(at: nowEpoch).rounded())
             if let resetsAt = w7.resetsAt, resetsAt > nowEpoch {
-                parts.append("7d 残\(pct)%（↻\(AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: true))）")
+                let reset = AccountUsageFormat.compactReset(resetsAt: resetsAt, now: nowEpoch, isWeekly: true)
+                parts.append(String(localized: "7d 残\(pct)%（↻\(reset)）"))
             } else {
-                parts.append("7d 残\(pct)%")
+                parts.append(String(localized: "7d 残\(pct)%"))
             }
         }
         if entry.fiveHour == nil && entry.sevenDay == nil {

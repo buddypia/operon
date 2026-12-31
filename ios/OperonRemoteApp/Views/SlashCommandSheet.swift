@@ -125,7 +125,7 @@ struct SlashCommandSheet: View {
     private var categoryFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryChip(title: "すべて", category: nil)
+                categoryChip(title: String(localized: "すべて"), category: nil)
                 ForEach(availableCategories) { category in
                     categoryChip(title: category.title, category: category)
                 }
@@ -185,7 +185,7 @@ struct SlashCommandSheet: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(command.label)（\(command.command)）")
-            .accessibilityHint(command.takesArgument ? "入力欄に挿入します" : "すぐに送信します")
+            .accessibilityHint(command.takesArgument ? String(localized: "入力欄に挿入します") : String(localized: "すぐに送信します"))
 
             if !command.takesArgument {
                 Button {

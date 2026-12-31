@@ -97,7 +97,7 @@ struct HomeView: View {
                         WorkspaceHeading(
                             name: group.name, appearance: group.appearance, fallback: "folder",
                             counts: WorkspaceStatus.counts(of: sessions),
-                            caption: "\(members.count) プロジェクト", expanded: expanded,
+                            caption: String(localized: "\(members.count) プロジェクト"), expanded: expanded,
                             canFold: !members.isEmpty && !filter.isActive,
                             // Folded over the current project, the group stands in for it.
                             selected: router.path.last == .group(group.id)
@@ -221,7 +221,7 @@ struct HomeView: View {
         WorkspaceHeading(
             name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
             counts: WorkspaceStatus.counts(of: sessions),
-            caption: "\(sessions.count) セッション", expanded: expanded,
+            caption: String(localized: "\(sessions.count) セッション"), expanded: expanded,
             canFold: !sessions.isEmpty && !filter.isActive,
             selected: isCurrent(project, sessions),
             toggle: { toggle(project.id, in: $router.expandedProjects) },
@@ -499,7 +499,7 @@ struct GroupView: View {
                 Button { router.open(.project(project.id)) } label: {
                     let sessions = manager.sessions(inProject: project.id)
                     FolderStatusRow(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
-                                    counts: WorkspaceStatus.counts(of: sessions), caption: "\(sessions.count) セッション")
+                                    counts: WorkspaceStatus.counts(of: sessions), caption: String(localized: "\(sessions.count) セッション"))
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(OperonPalette.bgCard)
@@ -509,7 +509,7 @@ struct GroupView: View {
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
-        .navigationTitle(manager.group(groupId)?.name ?? "グループ")
+        .navigationTitle(manager.group(groupId)?.name ?? String(localized: "グループ"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let group = manager.group(groupId) {
@@ -555,7 +555,7 @@ struct ProjectView: View {
             let sessions = manager.sessions(inProject: projectId)
             let archived = manager.archivedSessions(inProject: projectId)
             if sessions.isEmpty {
-                Text(archived.isEmpty ? "開いているセッションはありません。" : "セッションはすべてアーカイブ済みです。")
+                Text(archived.isEmpty ? String(localized: "開いているセッションはありません。") : String(localized: "セッションはすべてアーカイブ済みです。"))
                     .foregroundStyle(OperonPalette.textMuted)
             }
             ForEach(sessions) { session in
@@ -659,7 +659,7 @@ struct ProjectView: View {
         .scrollContentBackground(.hidden)
         .background(OperonPalette.bgWindow)
         .refreshable { manager.refreshSnapshot() }
-        .navigationTitle(manager.project(projectId)?.name ?? "プロジェクト")
+        .navigationTitle(manager.project(projectId)?.name ?? String(localized: "プロジェクト"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let project = manager.project(projectId) {
@@ -933,14 +933,14 @@ private struct LaunchModelSheet: View {
 
 func agentLabel(_ agent: String) -> String {
     switch agent {
-    case "terminal": return "ターミナル"
-    case "existing terminal": return "復旧ターミナル"
+    case "terminal": return String(localized: "ターミナル")
+    case "existing terminal": return String(localized: "復旧ターミナル")
     case "claude": return "Claude"
     case "codex": return "Codex"
     case "gemini": return "Antigravity"
     case "opencode": return "OpenCode"
     case "grok": return "Grok"
-    case "custom": return "カスタム CLI"
+    case "custom": return String(localized: "カスタム CLI")
     default: return agent
     }
 }
@@ -1010,8 +1010,8 @@ struct CreateItemSheet: View {
 
     private var title: String {
         switch kind {
-        case .group: return "グループを作成"
-        case .project: return "プロジェクトを追加"
+        case .group: return String(localized: "グループを作成")
+        case .project: return String(localized: "プロジェクトを追加")
         }
     }
 

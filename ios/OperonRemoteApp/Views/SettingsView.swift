@@ -93,28 +93,28 @@ struct SettingsView: View {
         if enabled {
             guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
                 lockErrorMessage = authError?.localizedDescription
-                    ?? "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。"
+                    ?? String(localized: "デバイス認証を利用できません。iOS の「設定」でパスコードまたは Face ID を有効にしてください。")
                 return
             }
             if !manager.setBiometricLockEnabled(true) {
-                lockErrorMessage = "ロック設定を保存できませんでした。"
+                lockErrorMessage = String(localized: "ロック設定を保存できませんでした。")
             }
             return
         }
 
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
             lockErrorMessage = authError?.localizedDescription
-                ?? "デバイス認証を利用できないため、ロックを解除できません。"
+                ?? String(localized: "デバイス認証を利用できないため、ロックを解除できません。")
             return
         }
         context.evaluatePolicy(
             .deviceOwnerAuthentication,
-            localizedReason: "Face ID / パスコードロックを解除するために認証してください。"
+            localizedReason: String(localized: "Face ID / パスコードロックを解除するために認証してください。")
         ) { success, err in
             Task { @MainActor in
                 if success {
                     if !manager.setBiometricLockEnabled(false) {
-                        lockErrorMessage = "ロック設定を保存できませんでした。"
+                        lockErrorMessage = String(localized: "ロック設定を保存できませんでした。")
                     }
                 } else if let err {
                     lockErrorMessage = err.localizedDescription
@@ -123,7 +123,7 @@ struct SettingsView: View {
         }
     }
 
-    private func infoRow(_ label: String, value: String) -> some View {
+    private func infoRow(_ label: LocalizedStringKey, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(.caption)

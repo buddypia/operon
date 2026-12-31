@@ -1,7 +1,7 @@
 # Operon Remote for iOS
 
 Mac 版 Operon と Zero-Knowledge E2EE（P-256 ECDH / ECDSA + HKDF-SHA256 + AES-256-GCM）で接続する iPhone・iPad 用の SwiftUI アプリです。
-iPhone・iPad アプリの表示は日本語だけです。
+日本語・英語・韓国語（`ja` / `en` / `ko`）の表示に対応しています。
 
 ## 主な機能
 - **QR コードの読み取り**: Mac 側の「ペアリング QR を表示」で表示される `#pair=...` の QR コードをカメラで読み取ります。カメラを使わず、リンクを入力して「リンクで接続」することもできます（端末名は省略できます）。

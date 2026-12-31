@@ -4,9 +4,9 @@ import SwiftUI
 extension WorkspaceStatus {
     var label: String {
         switch self {
-        case .needsYou: return "要対応"
-        case .busy: return "実行中"
-        case .idle: return "アイドル"
+        case .needsYou: return String(localized: "要対応")
+        case .busy: return String(localized: "実行中")
+        case .idle: return String(localized: "アイドル")
         }
     }
 
@@ -98,7 +98,7 @@ struct WorkspaceFilters: View {
         HStack(spacing: 2) {
             ForEach(WorkspaceAgent.allCases, id: \.self) { agent in
                 let selected = filter.agents.contains(agent)
-                let label = agent == .other ? "その他" : agentLabel(agent.rawValue)
+                let label = agent == .other ? String(localized: "その他") : agentLabel(agent.rawValue)
                 Button {
                     change { filter.agents.formSymmetricDifference([agent]) }
                 } label: {
