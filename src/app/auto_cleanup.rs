@@ -1,8 +1,9 @@
-//! Automatic session cleanup (change 423): stopping unused live/archived
-//! sessions (idle CLI agents, `NotStarted` sessions, closed-tab sessions, and
-//! idle plain terminals) and pruning old ended session records (`Exited`,
-//! `Cancelled`, `Failed`, `Lost`) while keeping pinned, active, unread,
-//! port-owning, dependent, and selected sessions safe.
+//! Automatic session cleanup (change 423, updated in 452): stopping and
+//! removing unused live/archived sessions (idle or abandoned CLI agents,
+//! `NotStarted` sessions, closed-tab sessions, and idle plain terminals) and
+//! pruning old ended session records (`Exited`, `Cancelled`, `Failed`, `Lost`)
+//! while keeping pinned, working, command-running, own-port-owning, dependent,
+//! and open non-resumable custom sessions safe.
 
 use crate::*;
 
@@ -14,8 +15,9 @@ fn default_prune_ended_days() -> u64 {
     DEFAULT_AUTO_PRUNE_ENDED_DAYS
 }
 
-/// Persisted automatic cleanup policy and per-session end timestamps stored in
-/// `auto-cleanup.json` beside `store-v2.json`.
+/// Persisted automatic cleanup policy, per-session end timestamps, and
+/// per-session activity timestamps stored in `auto-cleanup.json` beside
+/// `store-v2.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AutoCleanupState {
     #[serde(default = "default_idle_stop_hours")]
@@ -23,7 +25,11 @@ pub(crate) struct AutoCleanupState {
     #[serde(default = "default_prune_ended_days")]
     pub(crate) prune_ended_days: u64,
     #[serde(default)]
+    pub(crate) policy_customized: bool,
+    #[serde(default)]
     pub(crate) ended_at: HashMap<Uuid, u64>,
+    #[serde(default)]
+    pub(crate) last_active_at: HashMap<Uuid, u64>,
 }
 
 impl Default for AutoCleanupState {
@@ -31,7 +37,9 @@ impl Default for AutoCleanupState {
         Self {
             idle_stop_hours: DEFAULT_AUTO_STOP_IDLE_HOURS,
             prune_ended_days: DEFAULT_AUTO_PRUNE_ENDED_DAYS,
+            policy_customized: false,
             ended_at: HashMap::new(),
+            last_active_at: HashMap::new(),
         }
     }
 }
@@ -46,7 +54,13 @@ pub(crate) fn auto_cleanup_path(data_file: &Path) -> PathBuf {
 pub(crate) fn load_auto_cleanup_reporting(data_file: &Path) -> (AutoCleanupState, Option<PathBuf>) {
     let (state, aside) =
         read_sidecar_or_set_aside(&auto_cleanup_path(data_file), AUTO_CLEANUP_FILE_MAX_BYTES);
-    (state.unwrap_or_default(), aside)
+    let mut state: AutoCleanupState = state.unwrap_or_default();
+    // Migrate uncustomized legacy defaults (24h / 7d) auto-written by change 423.
+    if !state.policy_customized && state.idle_stop_hours == 24 && state.prune_ended_days == 7 {
+        state.idle_stop_hours = DEFAULT_AUTO_STOP_IDLE_HOURS;
+        state.prune_ended_days = DEFAULT_AUTO_PRUNE_ENDED_DAYS;
+    }
+    (state, aside)
 }
 
 pub(crate) fn save_auto_cleanup(data_file: &Path, state: &AutoCleanupState) -> Result<()> {
@@ -134,6 +148,192 @@ impl OperonApp {
         }
     }
 
+    pub(crate) fn record_session_activity(&mut self, session_id: Uuid, at: u64) {
+        if at == 0 {
+            return;
+        }
+        let should_update = match self.auto_cleanup.last_active_at.get(&session_id).copied() {
+            None => true,
+            Some(existing) => at >= existing.saturating_add(60),
+        };
+        if should_update {
+            self.auto_cleanup.last_active_at.insert(session_id, at);
+            self.auto_cleanup_dirty = true;
+        }
+    }
+
+    pub(crate) fn clear_session_activity(&mut self, session_id: Uuid) {
+        if self
+            .auto_cleanup
+            .last_active_at
+            .remove(&session_id)
+            .is_some()
+        {
+            self.auto_cleanup_dirty = true;
+        }
+    }
+
+    pub(crate) fn sync_auto_cleanup_activity(&mut self, now_epoch: u64) {
+        let sessions = &self.store.sessions;
+        let before = self.auto_cleanup.last_active_at.len();
+        self.auto_cleanup.last_active_at.retain(|id, _| {
+            sessions
+                .iter()
+                .any(|session| session.id == *id && !is_session_ended_status(&session.status))
+        });
+        if self.auto_cleanup.last_active_at.len() != before {
+            self.auto_cleanup_dirty = true;
+        }
+        struct ActiveSnapshot {
+            id: Uuid,
+            is_busy: bool,
+            meter_turn: Option<u64>,
+            output: Option<u64>,
+            fallback: u64,
+        }
+        let active: Vec<ActiveSnapshot> = self
+            .store
+            .sessions
+            .iter()
+            .filter(|session| session.status == SessionStatus::Active)
+            .map(|session| {
+                let kind = self.session_status_kind_for(session);
+                let is_plain =
+                    kind == SessionStatusKind::AtPrompt || is_plain_terminal(&session.agent);
+                let is_busy = matches!(
+                    kind,
+                    SessionStatusKind::Working | SessionStatusKind::RunningCommand
+                );
+                let meter_turn = (!is_plain)
+                    .then(|| {
+                        self.meter
+                            .by_session
+                            .get(&session.id)
+                            .and_then(|meter| meter.last_turn_at)
+                    })
+                    .flatten()
+                    .filter(|&at| at > 0);
+                let output = self
+                    .session_last_output
+                    .get(&session.id)
+                    .copied()
+                    .filter(|&at| at > 0);
+                let fallback = session.launched_at.unwrap_or(session.created_at);
+                ActiveSnapshot {
+                    id: session.id,
+                    is_busy,
+                    meter_turn,
+                    output,
+                    fallback,
+                }
+            })
+            .collect();
+        for ActiveSnapshot {
+            id,
+            is_busy,
+            meter_turn,
+            output,
+            fallback,
+        } in active
+        {
+            if is_busy {
+                self.record_session_activity(id, now_epoch);
+                continue;
+            }
+            match self.auto_cleanup.last_active_at.get(&id).copied() {
+                None => {
+                    let seed = meter_turn.or(output).unwrap_or(fallback);
+                    if seed > 0 {
+                        self.auto_cleanup.last_active_at.insert(id, seed);
+                        self.auto_cleanup_dirty = true;
+                    }
+                }
+                Some(recorded) => {
+                    if let Some(turn) = meter_turn {
+                        if turn > recorded {
+                            self.auto_cleanup.last_active_at.insert(id, turn);
+                            self.auto_cleanup_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.save_auto_cleanup_if_dirty();
+    }
+
+    fn session_last_active_epoch(&self, session: &Session, is_plain: bool) -> Option<u64> {
+        let recorded = self
+            .auto_cleanup
+            .last_active_at
+            .get(&session.id)
+            .copied()
+            .filter(|&at| at > 0);
+        let meter_turn = (!is_plain)
+            .then(|| {
+                self.meter
+                    .by_session
+                    .get(&session.id)
+                    .and_then(|meter| meter.last_turn_at)
+            })
+            .flatten()
+            .filter(|&at| at > 0);
+        let output = self
+            .session_last_output
+            .get(&session.id)
+            .copied()
+            .filter(|&at| at > 0);
+        let fallback = Some(session.launched_at.unwrap_or(session.created_at)).filter(|&at| at > 0);
+        if is_plain {
+            recorded.or(output).or(fallback)
+        } else {
+            match (recorded, meter_turn) {
+                (Some(r), Some(t)) => Some(r.max(t)),
+                (None, Some(t)) => Some(t),
+                (Some(r), None) => Some(r),
+                (None, None) => output.or(fallback),
+            }
+        }
+    }
+
+    fn session_owns_listening_port(&self, session: &Session) -> bool {
+        self.session_ports(session).own.iter().any(|attributed| {
+            match attributed
+                .process
+                .as_deref()
+                .map(|process| &process.session_tag)
+            {
+                Some(SessionTag::Found(tmux_name)) => tmux_name == &session.tmux_name,
+                Some(SessionTag::Absent) => false,
+                Some(SessionTag::Unread) | None => true,
+            }
+        })
+    }
+
+    fn prune_sidecars_for_removed_sessions(&mut self, removed_ids: &HashSet<Uuid>) {
+        if removed_ids.is_empty() {
+            return;
+        }
+        let sessions_before = self.session_arrangement.sessions.len();
+        let pinned_before = self.session_arrangement.pinned.len();
+        self.session_arrangement
+            .sessions
+            .retain(|id| !removed_ids.contains(id));
+        self.session_arrangement
+            .pinned
+            .retain(|id| !removed_ids.contains(id));
+        if self.session_arrangement.sessions.len() != sessions_before
+            || self.session_arrangement.pinned.len() != pinned_before
+        {
+            let _ = save_session_arrangement(&self.data_file, &self.session_arrangement);
+        }
+        let live: Vec<Uuid> = self.store.sessions.iter().map(|s| s.id).collect();
+        let accounts_before = self.accounts.sessions.len();
+        self.accounts.prune(&live);
+        if self.accounts.sessions.len() != accounts_before {
+            let _ = save_agent_accounts(&self.data_file, &self.accounts);
+        }
+    }
+
     pub(crate) fn save_auto_cleanup_if_dirty(&mut self) {
         if !self.auto_cleanup_dirty {
             return;
@@ -165,9 +365,8 @@ impl OperonApp {
                 .background_tasks
                 .contains(&BackgroundKey::SessionStop(session.id))
             && !self.is_session_pinned(session.id)
-            && !self.is_session_unread(session.id)
             && queued_dependency_count(&self.store.sessions, session.id) == 0
-            && self.session_ports(session).own.is_empty()
+            && !self.session_owns_listening_port(session)
     }
 
     /// Returns `(cli_ids, plain_terminal_targets)` eligible for automatic stop,
@@ -199,35 +398,30 @@ impl OperonApp {
                 if !at_prompt && kind != SessionStatusKind::Running {
                     continue;
                 }
-                let Some(last) = self
-                    .session_last_output
-                    .get(&session.id)
-                    .copied()
-                    .filter(|at| *at > 0)
-                else {
+                let Some(last) = self.session_last_active_epoch(session, true) else {
                     continue;
                 };
                 if now_epoch.saturating_sub(last) >= threshold {
                     plain_targets.push((session.id, session.tmux_name.clone(), last));
                 }
             } else {
-                if kind.group() != Some(SessionStatusGroup::Free) {
+                if !matches!(
+                    kind,
+                    SessionStatusKind::Idle
+                        | SessionStatusKind::NotStarted
+                        | SessionStatusKind::Waiting
+                        | SessionStatusKind::Running
+                ) {
                     continue;
                 }
-                let resumable_or_disposable = session.native_session_id.is_some()
+                let resumable_or_disposable = cli_provider_for_agent(&session.agent).is_some()
+                    || session.native_session_id.is_some()
                     || kind == SessionStatusKind::NotStarted
                     || self.is_session_archived(session.id);
                 if !resumable_or_disposable {
                     continue;
                 }
-                let Some(last) = self
-                    .meter
-                    .by_session
-                    .get(&session.id)
-                    .and_then(|meter| meter.last_turn_at)
-                    .or_else(|| self.session_last_output.get(&session.id).copied())
-                    .filter(|at| *at > 0)
-                else {
+                let Some(last) = self.session_last_active_epoch(session, false) else {
                     continue;
                 };
                 if now_epoch.saturating_sub(last) >= threshold {
@@ -311,19 +505,31 @@ impl OperonApp {
             .pending_cancellations
             .retain(|pending| !stopped.contains(pending));
         let ended_at = now();
+        let mut removed_ids = HashSet::new();
+        let mut kept_stopped = Vec::new();
+        for &id in &stopped {
+            if queued_dependency_count(&self.store.sessions, id) == 0 {
+                removed_ids.insert(id);
+            } else {
+                kept_stopped.push(id);
+            }
+        }
+        self.store
+            .sessions
+            .retain(|session| !removed_ids.contains(&session.id));
         for session in &mut self.store.sessions {
-            if stopped.contains(&session.id) {
+            if kept_stopped.contains(&session.id) {
                 session.status = SessionStatus::Cancelled;
             }
         }
-        for &id in &stopped {
+        for &id in &kept_stopped {
             self.record_session_ended_now(id, ended_at);
         }
         let total = stopped.len() + settled;
         if total > 0 {
             self.persist_external_transition(
                 &tf!(
-                    "使っていないセッション {p0} 件を自動停止しました。会話のあるセッションは履歴から再開できます。",
+                    "使っていないセッション {p0} 件を自動終了して削除しました。会話のあるセッションは履歴から再開できます。",
                     p0 = total
                 ),
                 tr("tmux セッションは停止されました"),
@@ -335,7 +541,11 @@ impl OperonApp {
                 error = error
             ));
         }
-        for id in stopped {
+        for &id in &removed_ids {
+            self.cleanup_removed_session_state(id);
+        }
+        self.prune_sidecars_for_removed_sessions(&removed_ids);
+        for id in kept_stopped {
             if self.remove_after_close.remove(&id) {
                 self.remove_session_record(id);
             } else {
@@ -415,25 +625,7 @@ impl OperonApp {
         for &(id, _) in &expired {
             self.cleanup_removed_session_state(id);
         }
-        let sessions_before = self.session_arrangement.sessions.len();
-        let pinned_before = self.session_arrangement.pinned.len();
-        self.session_arrangement
-            .sessions
-            .retain(|id| !removed_ids.contains(id));
-        self.session_arrangement
-            .pinned
-            .retain(|id| !removed_ids.contains(id));
-        if self.session_arrangement.sessions.len() != sessions_before
-            || self.session_arrangement.pinned.len() != pinned_before
-        {
-            let _ = save_session_arrangement(&self.data_file, &self.session_arrangement);
-        }
-        let live: Vec<Uuid> = self.store.sessions.iter().map(|s| s.id).collect();
-        let accounts_before = self.accounts.sessions.len();
-        self.accounts.prune(&live);
-        if self.accounts.sessions.len() != accounts_before {
-            let _ = save_agent_accounts(&self.data_file, &self.accounts);
-        }
+        self.prune_sidecars_for_removed_sessions(&removed_ids);
         self.save_auto_cleanup_if_dirty();
         if self.tools.tmux
             && !self
@@ -461,11 +653,13 @@ impl OperonApp {
 
     pub(crate) fn run_auto_cleanup_at(&mut self, now_epoch: u64) {
         self.sync_auto_cleanup_ended_timestamps();
+        self.sync_auto_cleanup_activity(now_epoch);
         let _ = self.prune_expired_ended_sessions(now_epoch);
         let (cli_targets, plain_targets) = self.auto_idle_stop_candidates(now_epoch);
         if !cli_targets.is_empty() {
             let _ = self.start_auto_idle_stop(cli_targets);
-        } else if !plain_targets.is_empty()
+        }
+        if !plain_targets.is_empty()
             && !self
                 .background_tasks
                 .contains(&BackgroundKey::AutoIdleTerminalProbe)
@@ -473,7 +667,9 @@ impl OperonApp {
             self.spawn_background(BackgroundKey::AutoIdleTerminalProbe, move || {
                 let idle_ids = plain_targets
                     .into_iter()
-                    .filter_map(|(id, name)| tmux_terminal_is_idle(&name).then_some(id))
+                    .filter_map(|(id, name)| {
+                        tmux_terminal_is_idle_for_auto_cleanup(&name).then_some(id)
+                    })
                     .collect();
                 BackgroundResult::AutoIdleTerminalsProbed(idle_ids)
             });
@@ -498,9 +694,11 @@ impl OperonApp {
         let previous = (
             self.auto_cleanup.idle_stop_hours,
             self.auto_cleanup.prune_ended_days,
+            self.auto_cleanup.policy_customized,
         );
         self.auto_cleanup.idle_stop_hours = idle_stop_hours;
         self.auto_cleanup.prune_ended_days = prune_ended_days;
+        self.auto_cleanup.policy_customized = true;
         match save_auto_cleanup(&self.data_file, &self.auto_cleanup) {
             Ok(()) => {
                 self.auto_cleanup_dirty = false;
@@ -509,6 +707,7 @@ impl OperonApp {
             Err(error) => {
                 self.auto_cleanup.idle_stop_hours = previous.0;
                 self.auto_cleanup.prune_ended_days = previous.1;
+                self.auto_cleanup.policy_customized = previous.2;
                 self.notice_failed(tf!(
                     "データを保存できませんでした。直前の変更は適用されていません: {error}",
                     error = error
