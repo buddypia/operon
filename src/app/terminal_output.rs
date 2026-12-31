@@ -1472,6 +1472,7 @@ impl OperonApp {
             .or_default()
             .extend(input);
         self.last_terminal_input = Some(Instant::now());
+        self.record_session_activity(session_id, now());
         self.flush_terminal_input(session_id);
     }
 }
@@ -1668,7 +1669,9 @@ impl OperonApp {
     /// its pane.
     pub(crate) fn paste_into_terminal(&mut self, session_id: Uuid, text: &str) {
         self.send_what_is_half_typed();
-        if !self.pty_terminals.paste_text(session_id, text) {
+        if self.pty_terminals.paste_text(session_id, text) {
+            self.record_session_activity(session_id, now());
+        } else {
             self.queue_terminal_input(session_id, vec![TerminalInput::Paste(text.to_owned())]);
         }
     }
@@ -1686,6 +1689,7 @@ impl OperonApp {
             self.terminal_preedits.remove(&session_id);
             if self.pty_terminals.has_live(session_id) {
                 self.pty_terminals.type_bytes(session_id, text.as_bytes());
+                self.record_session_activity(session_id, now());
             } else if self
                 .store
                 .sessions
@@ -2333,6 +2337,9 @@ impl OperonApp {
                         }
                     }
                 }
+                if !vt_input.typed.is_empty() {
+                    self.record_session_activity(session_id, now());
+                }
                 self.pty_terminals.type_all(session_id, vt_input.typed);
             } else if ui.input(|input| {
                 input
@@ -2506,6 +2513,7 @@ impl OperonApp {
                 {
                     self.send_what_is_half_typed();
                     self.pty_terminals.paste_clipboard(session_id);
+                    self.record_session_activity(session_id, now());
                     action_taken = true;
                 }
             });

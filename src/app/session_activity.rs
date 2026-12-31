@@ -556,7 +556,14 @@ impl OperonApp {
         if child && previous.is_none() && reading.activity != AgentActivity::AwaitingInput {
             return;
         }
+        let mark_activity = !child
+            && (reading.turn_started
+                || reading.activity == AgentActivity::Working
+                || event.event == "Stop");
         let (status, notice) = apply_hook_reading(previous.as_ref(), reading, now);
+        if mark_activity {
+            self.record_session_activity(session_id, crate::now());
+        }
         // Read off the state the reading left, not the reading: a late tool
         // post from the turn before a `/clear` is turned away (change 301) and
         // must not end the wait for a first request either.

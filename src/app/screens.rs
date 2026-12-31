@@ -5008,7 +5008,7 @@ impl OperonApp {
             section_title(ui, palette, tr("セッションの自動整理"));
             ui.label(
                 RichText::new(tr(
-                    "一定時間使っていないセッションを自動停止し、古い終了済みセッションの記録を Operon から整理します。ピン留め中・作業中・要対応・未読・サーバー稼働中のセッションは停止せず、CLI 本体の会話履歴は残ります。",
+                    "一定時間使っていないセッションを自動終了して一覧から削除し、終了済みセッションの古い記録も整理します。ピン留め中・作業中・コマンド実行中・サーバー稼働中のセッションは終了せず、CLI 本体の会話履歴は残ります。",
                 ))
                 .small()
                 .color(palette.text_muted),
@@ -5035,7 +5035,9 @@ impl OperonApp {
                     );
                 },
                 |ui| {
-                    ui.label(RichText::new(tr("使っていないセッションを自動停止")).size(13.5));
+                    ui.label(
+                        RichText::new(tr("使っていないセッションを自動終了・削除")).size(13.5),
+                    );
                 },
             );
             let mut next_prune_days = self.auto_cleanup.prune_ended_days;

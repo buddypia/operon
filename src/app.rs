@@ -7095,6 +7095,7 @@ impl OperonApp {
             });
         }
         if focus == LaunchFocus::Bring {
+            self.record_session_activity(session_id, launched_at);
             self.select_session(session_id);
             self.page = Page::Sessions;
             self.session_library_open = false;
@@ -7447,6 +7448,7 @@ impl OperonApp {
         self.dismissed_usage_limits.remove(&session_id);
         self.usage_limit_target_choices.remove(&session_id);
         self.clear_session_ended_timestamp(session_id);
+        self.clear_session_activity(session_id);
         if self.unread_hold == Some(session_id) {
             self.unread_hold = None;
         }
@@ -7486,6 +7488,7 @@ impl eframe::App for OperonApp {
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
+        self.save_auto_cleanup_if_dirty();
         sys::webview_hide_all();
         sys::media_player_stop_all();
         self.pty_terminals.shutdown_all();

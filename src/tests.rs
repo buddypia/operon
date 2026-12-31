@@ -146518,15 +146518,9 @@ fn auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions() {
 #[test]
 fn auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom() {
     type Change = fn(&mut OperonApp, Uuid);
-    let cases: [(&str, Change); 9] = [
+    let cases: [(&str, Change); 7] = [
         ("working", |app, id| {
             working_278_settle(app, id, AgentActivity::Working);
-        }),
-        ("awaiting-input", |app, id| {
-            working_278_settle(app, id, AgentActivity::AwaitingInput);
-        }),
-        ("unread", |app, id| {
-            app.unread_sessions.insert(id);
         }),
         ("pinned", |app, id| {
             app.session_arrangement.pinned.push(id);
@@ -146588,30 +146582,32 @@ fn auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom() {
 
 #[test]
 fn auto_cleanup_423_finish_auto_stop_records_cancelled_closes_tab_and_ended_at() {
-    let (root, mut app, first, second, _) = idle_392_app("auto-cleanup-423-finish");
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-finish");
     app.workspace.open(WorkspaceTab::Session(first));
     app.workspace.open(WorkspaceTab::Session(second));
     app.unread_sessions.insert(first);
+    app.auto_cleanup.last_active_at.insert(first, at - 10_000);
     app.store.pending_cancellations.push(first);
     app.store.pending_cancellations.push(second);
 
     app.finish_auto_idle_stop(vec![(first, Ok(())), (second, Err("still alive".into()))]);
 
-    let s_first = app.store.sessions.iter().find(|s| s.id == first).unwrap();
+    assert!(!app.store.sessions.iter().any(|s| s.id == first));
     let s_second = app.store.sessions.iter().find(|s| s.id == second).unwrap();
-    assert_eq!(s_first.status, SessionStatus::Cancelled);
     assert_eq!(s_second.status, SessionStatus::Active);
     assert!(!app.cancellation_pending(first));
     assert!(app.cancellation_pending(second));
     assert!(!app.session_has_a_tab(first));
     assert!(!app.unread_sessions.contains(&first));
-    assert!(app.auto_cleanup.ended_at.contains_key(&first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&first));
     assert!(!app.auto_cleanup.ended_at.contains_key(&second));
+    assert!(!app.auto_cleanup.last_active_at.contains_key(&first));
     assert!(app.notice.is_some());
 
     let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
     assert!(aside.is_none());
-    assert!(reloaded.ended_at.contains_key(&first));
+    assert!(!reloaded.ended_at.contains_key(&first));
+    assert!(!reloaded.last_active_at.contains_key(&first));
     fs::remove_dir_all(&root).ok();
 }
 
@@ -146758,6 +146754,7 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
     assert!(aside.is_none());
     assert_eq!(loaded.idle_stop_hours, 12);
     assert_eq!(loaded.prune_ended_days, 3);
+    assert!(loaded.policy_customized);
 
     // Reverting on save failure leaves policy unchanged and surfaces a notice.
     let bad_root = root.join("not-a-dir");
@@ -146776,7 +146773,7 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
             assert!(texts.iter().any(|t| t == tr("セッションの自動整理")));
             assert!(texts
                 .iter()
-                .any(|t| t == tr("使っていないセッションを自動停止")));
+                .any(|t| t == tr("使っていないセッションを自動終了・削除")));
             assert!(texts
                 .iter()
                 .any(|t| t == tr("終了済みセッションの記録を自動削除")));
@@ -146817,6 +146814,329 @@ fn auto_cleanup_423_observer_reports_window_activity_for_alive_panes() {
         &panes,
     );
     assert_eq!(readings.last_outputs, vec![(id, expected_ts)]);
+}
+
+#[test]
+fn auto_cleanup_452_stops_abandoned_unread_waiting_hidden_and_unowned_port_sessions() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-452-abandoned");
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 6;
+    let old = at - 7 * 60 * 60;
+    let project_id = app.store.sessions[0].project_id;
+    let shared_folder = app.store.projects[0].path.join("shared-452");
+    app.store.sessions[0].worktree_path = Some(shared_folder.clone());
+    app.store.sessions[1].worktree_path = Some(shared_folder.clone());
+    idle_392_answered(&mut app, first, Some(old - 600));
+    idle_392_answered(&mut app, second, Some(old - 500));
+
+    // `first`: unread + Waiting (AwaitingInput) abandoned past threshold.
+    app.unread_sessions.insert(first);
+    working_278_settle(&mut app, first, AgentActivity::AwaitingInput);
+
+    // `second`: hidden-screen CLI (`SessionStatusKind::Running`).
+    app.session_activity.remove(&second);
+    app.hook_status.remove(&second);
+    assert_eq!(unstarted_308_kind(&app, second), SessionStatusKind::Running);
+
+    // Open built-in CLI without native_session_id must still be eligible.
+    let builtin_id = Uuid::new_v4();
+    let mut builtin = app.store.sessions[0].clone();
+    builtin.id = builtin_id;
+    builtin.name = "gemini-no-id".into();
+    builtin.agent = "gemini".into();
+    builtin.tmux_name = "operon-452-gemini".into();
+    builtin.native_session_id = None;
+    builtin.worktree_path = Some(shared_folder.clone());
+    app.store.sessions.push(builtin);
+    app.workspace.open(WorkspaceTab::Session(builtin_id));
+    app.workspace_seen_sessions.insert(builtin_id);
+    app.session_last_output.insert(builtin_id, old - 400);
+
+    // External (`Absent`) port and another session's (`Found(other)`) port in the
+    // shared folder must NOT protect `first`, `second`, or `builtin_id`.
+    let port_entry = |pid: u32, port: u16, tag: SessionTag| AttributedPort {
+        port: port_262(pid, "node", port),
+        directory: Some(shared_folder.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: shared_folder.clone(),
+            spellings: vec![shared_folder.clone()],
+            project_id,
+            label: String::new(),
+        })),
+        process: Some(Arc::new(ListenerProcess {
+            session_tag: tag,
+            ..ListenerProcess::unread()
+        })),
+    };
+    app.listening_ports
+        .push(port_entry(301, 3001, SessionTag::Absent));
+    app.listening_ports.push(port_entry(
+        302,
+        3002,
+        SessionTag::Found("operon-other-452".into()),
+    ));
+
+    // Protected sessions: RunningCommand, own-port, unreadable-port.
+    let cmd_id = Uuid::new_v4();
+    let mut cmd_session = app.store.sessions[0].clone();
+    cmd_session.id = cmd_id;
+    cmd_session.agent = "terminal".into();
+    cmd_session.origin = Some(SessionOrigin::PlainTerminal);
+    cmd_session.tmux_name = "operon-452-cmd".into();
+    cmd_session.worktree_path = None;
+    app.store.sessions.push(cmd_session);
+    app.session_last_output.insert(cmd_id, old - 300);
+    app.apply_pane_readings(vec![(cmd_id, found_433(Some(TerminalFront::Command)))]);
+    assert_eq!(
+        unstarted_308_kind(&app, cmd_id),
+        SessionStatusKind::RunningCommand
+    );
+
+    let own_port_id = Uuid::new_v4();
+    let own_folder = app.store.projects[0].path.join("own-452");
+    let mut own_port = app.store.sessions[0].clone();
+    own_port.id = own_port_id;
+    own_port.tmux_name = "operon-452-own".into();
+    own_port.worktree_path = Some(own_folder.clone());
+    app.store.sessions.push(own_port);
+    idle_392_answered(&mut app, own_port_id, Some(old - 200));
+    app.listening_ports.push(AttributedPort {
+        port: port_262(303, "vite", 5174),
+        directory: Some(own_folder.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: own_folder.clone(),
+            spellings: vec![own_folder],
+            project_id,
+            label: String::new(),
+        })),
+        process: Some(Arc::new(ListenerProcess {
+            session_tag: SessionTag::Found("operon-452-own".into()),
+            ..ListenerProcess::unread()
+        })),
+    });
+
+    let unread_port_id = Uuid::new_v4();
+    let unread_folder = app.store.projects[0].path.join("unread-452");
+    let mut unread_port = app.store.sessions[0].clone();
+    unread_port.id = unread_port_id;
+    unread_port.tmux_name = "operon-452-unread-port".into();
+    unread_port.worktree_path = Some(unread_folder.clone());
+    app.store.sessions.push(unread_port);
+    idle_392_answered(&mut app, unread_port_id, Some(old - 100));
+    app.listening_ports.push(AttributedPort {
+        port: port_262(304, "python", 8000),
+        directory: Some(unread_folder.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: unread_folder.clone(),
+            spellings: vec![unread_folder],
+            project_id,
+            label: String::new(),
+        })),
+        process: Some(Arc::new(ListenerProcess::unread())),
+    });
+
+    let (cli, plain) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![first, second, builtin_id]);
+    assert!(plain.is_empty());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_452_persists_last_active_and_resists_window_activity_noise() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-452-persist");
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 6;
+    let old = at - 8 * 60 * 60;
+    idle_392_answered(&mut app, first, Some(old));
+    idle_392_answered(&mut app, second, Some(old));
+    app.session_last_output.insert(first, old);
+    app.session_last_output.insert(second, old);
+
+    // First sync seeds `last_active_at` from real timestamps.
+    app.sync_auto_cleanup_activity(at);
+    assert_eq!(app.auto_cleanup.last_active_at.get(&first), Some(&old));
+
+    // A plain terminal seeded before resize noise must ignore later `window_activity` jumps.
+    let plain_id = Uuid::new_v4();
+    let mut plain = app.store.sessions[0].clone();
+    plain.id = plain_id;
+    plain.agent = "terminal".into();
+    plain.origin = Some(SessionOrigin::PlainTerminal);
+    plain.tmux_name = "operon-452-plain".into();
+    plain.native_session_id = None;
+    app.store.sessions.push(plain);
+    app.session_last_output.insert(plain_id, old);
+    app.sync_auto_cleanup_activity(at);
+    assert_eq!(app.auto_cleanup.last_active_at.get(&plain_id), Some(&old));
+    app.session_last_output.insert(plain_id, at);
+    let (_, plain_targets) = app.auto_idle_stop_candidates(at);
+    assert_eq!(plain_targets, vec![(plain_id, "operon-452-plain".into())]);
+
+    // Manual activity refreshes `last_active_at` even when `meter.last_turn_at` is old.
+    app.auto_cleanup_dirty = false;
+    app.record_session_activity(first, at - 30);
+    assert!(app.auto_cleanup_dirty);
+    assert_eq!(
+        app.auto_cleanup.last_active_at.get(&first),
+        Some(&(at - 30))
+    );
+    // Sub-60s throttle keeps it quiet without flipping dirty again.
+    app.auto_cleanup_dirty = false;
+    app.record_session_activity(first, at);
+    assert!(!app.auto_cleanup_dirty);
+    assert_eq!(
+        app.auto_cleanup.last_active_at.get(&first),
+        Some(&(at - 30))
+    );
+    let (cli, _) = app.auto_idle_stop_candidates(at);
+    assert!(!cli.contains(&first));
+    assert!(cli.contains(&second));
+
+    // Working session advances `last_active_at` during sync.
+    working_278_settle(&mut app, second, AgentActivity::Working);
+    app.sync_auto_cleanup_activity(at);
+    assert_eq!(app.auto_cleanup.last_active_at.get(&second), Some(&at));
+
+    // Reload preserves `last_active_at`.
+    let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert_eq!(reloaded.last_active_at.get(&first), Some(&(at - 30)));
+    assert_eq!(reloaded.last_active_at.get(&second), Some(&at));
+
+    // Uncustomized legacy 24h / 7d sidecar migrates to 6h / 1d.
+    let path = auto_cleanup::auto_cleanup_path(&app.data_file);
+    fs::write(
+        &path,
+        r#"{"idle_stop_hours":24,"prune_ended_days":7,"ended_at":{}}"#,
+    )
+    .unwrap();
+    let (migrated, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
+    assert!(aside.is_none());
+    assert_eq!(migrated.idle_stop_hours, 6);
+    assert_eq!(migrated.prune_ended_days, 1);
+
+    // Customized sidecars (including explicit 24/7 or 0/0) stay intact.
+    for (raw, exp_h, exp_d) in [
+        (
+            r#"{"idle_stop_hours":24,"prune_ended_days":7,"policy_customized":true,"ended_at":{}}"#,
+            24,
+            7,
+        ),
+        (
+            r#"{"idle_stop_hours":12,"prune_ended_days":3,"ended_at":{}}"#,
+            12,
+            3,
+        ),
+        (
+            r#"{"idle_stop_hours":0,"prune_ended_days":0,"ended_at":{}}"#,
+            0,
+            0,
+        ),
+    ] {
+        fs::write(&path, raw).unwrap();
+        let (kept, aside) = auto_cleanup::load_auto_cleanup_reporting(&app.data_file);
+        assert!(aside.is_none());
+        assert_eq!(kept.idle_stop_hours, exp_h);
+        assert_eq!(kept.prune_ended_days, exp_d);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_452_finish_auto_stop_removes_session_record_and_sidecars() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-452-remove");
+    let dep_target = Uuid::new_v4();
+    let mut dep = app.store.sessions[0].clone();
+    dep.id = dep_target;
+    dep.tmux_name = "operon-452-dep".into();
+    app.store.sessions.push(dep);
+    let mut waiting = app.store.sessions[0].clone();
+    waiting.id = Uuid::new_v4();
+    waiting.status = SessionStatus::Queued;
+    waiting.depends_on = vec![dep_target];
+    app.store.sessions.push(waiting);
+
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.selected_session = Some(first);
+    app.unread_sessions.insert(first);
+    app.session_arrangement.sessions.push(first);
+    app.session_arrangement.pinned.push(first);
+    app.auto_cleanup.last_active_at.insert(first, at - 25_000);
+    let account_id = Uuid::new_v4();
+    app.accounts.sessions.push(SessionAccount {
+        session: first,
+        account: account_id,
+    });
+    app.accounts.accounts.push(AgentAccount {
+        id: account_id,
+        agent: "claude".into(),
+        name: "work".into(),
+        path: root.join("acct-452"),
+        auth_mode: AccountAuthMode::Plan,
+        api_key_env: String::new(),
+        source_env: String::new(),
+        use_keychain: false,
+        badge: AccountBadge::Work,
+        color: AccountColor::None,
+    });
+    app.store.pending_cancellations.push(first);
+    app.store.pending_cancellations.push(second);
+    app.store.pending_cancellations.push(dep_target);
+
+    app.finish_auto_idle_stop(vec![
+        (first, Ok(())),
+        (second, Err("still running".into())),
+        (dep_target, Ok(())),
+    ]);
+
+    assert!(!app.store.sessions.iter().any(|s| s.id == first));
+    assert!(!app.session_has_a_tab(first));
+    assert_eq!(app.selected_session, None);
+    assert!(!app.unread_sessions.contains(&first));
+    assert!(!app.session_arrangement.sessions.contains(&first));
+    assert!(!app.session_arrangement.pinned.contains(&first));
+    assert!(!app.accounts.sessions.iter().any(|r| r.session == first));
+    assert!(!app.auto_cleanup.ended_at.contains_key(&first));
+    assert!(!app.auto_cleanup.last_active_at.contains_key(&first));
+
+    let s_second = app.store.sessions.iter().find(|s| s.id == second).unwrap();
+    assert_eq!(s_second.status, SessionStatus::Active);
+    assert!(app.cancellation_pending(second));
+
+    // Queued-dependent fallback keeps record as Cancelled with `ended_at`.
+    let s_dep = app
+        .store
+        .sessions
+        .iter()
+        .find(|s| s.id == dep_target)
+        .unwrap();
+    assert_eq!(s_dep.status, SessionStatus::Cancelled);
+    assert!(app.auto_cleanup.ended_at.contains_key(&dep_target));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_452_idle_shell_probe_allows_background_helpers_and_rejects_foreground_commands() {
+    assert!(pane_foreground_is_idle_shell(
+        "101 100 101 101 Ss 0:00.12 -zsh\n"
+    ));
+    assert!(pane_foreground_is_idle_shell(
+        "101 100 101 101 Ss 0:00.12 -zsh\n202 101 202 101 S 0:00.05 gitstatusd-darwin-arm64\n"
+    ));
+    assert!(!pane_foreground_is_idle_shell(
+        "101 100 101 303 Ss 0:00.12 -zsh\n303 101 303 303 S+ 0:01.00 cargo\n"
+    ));
+    assert!(!pane_foreground_is_idle_shell(
+        "101 100 101 101 T 0:00.12 -zsh\n"
+    ));
+    assert!(!pane_foreground_is_idle_shell(
+        "101 100 101 404 Ss 0:00.12 -zsh\n404 101 404 404 S+ 0:02.00 claude\n"
+    ));
+    assert!(!pane_foreground_is_idle_shell(
+        "101 100 101 101 Z 0:00.00 -zsh\n"
+    ));
+    assert!(!pane_foreground_is_idle_shell(""));
+    assert!(!pane_foreground_is_idle_shell("not a ps line\n"));
 }
 
 struct PairedLoopback424 {

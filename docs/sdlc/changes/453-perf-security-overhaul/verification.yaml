@@ -1,4 +1,4 @@
-digest: "40b5f02eed1c8839"
+digest: "80da7904bcc2a010"
 
 obligations:
   - F1 empirical-test :: cargo test --locked sec_453_
