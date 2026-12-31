@@ -1,0 +1,18 @@
+# Change 445. Read OpenCode SQLite conversations safely and clarify Grok Build resume-only limits
+
+state:
+  route: "modify"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "history-handoff knowledge settings"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

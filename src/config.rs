@@ -831,6 +831,12 @@ pub(crate) const KNOWLEDGE_DATABASE_EXTENSION: &str = "sqlite3";
 pub(crate) const KNOWLEDGE_SCHEMA_VERSION: u32 = 1;
 pub(crate) const KNOWLEDGE_DAILY_JUDGE_CALLS: u32 = 30;
 pub(crate) const KNOWLEDGE_MAX_ENTRIES: usize = 2_000;
+pub(crate) const KNOWLEDGE_MAX_PROMOTION_PROPOSALS: usize = 5;
+pub(crate) const AGENTS_MD_BLOAT_WARN_LINES: usize = 200;
+pub(crate) const AGENTS_MD_FILENAME: &str = "AGENTS.md";
+pub(crate) const AGENTS_MD_LEARNED_HEADING: &str = "## Learned from Operon";
+pub(crate) const CLAUDE_MD_FILENAME: &str = "CLAUDE.md";
+pub(crate) const CLAUDE_MD_AGENTS_INCLUDE: &str = "@AGENTS.md";
 /// Measured 2026-10-16: paraphrases 0.907–0.927, unrelated statements ≤ 0.727.
 pub(crate) const KNOWLEDGE_DEDUPE_COSINE: f32 = 0.85;
 /// Operon's own restore copies a conversation into another CLI's store; within

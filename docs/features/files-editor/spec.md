@@ -18,6 +18,7 @@
 15. The row of the view switch holds the actions of the document at its right end. From the right: the icon button 「既定のアプリで開く」, a menu 「外部エディタで開く」 (VS Code, Cursor, Zed, Windsurf, Antigravity, Void, Finder, jumping to the current line), 「エージェントに送る」 (not for images, loading or unopenable documents), the refresh button 「ディスクから読み直す（編集内容は破棄されます）」, and 「保存」 (only for an editable text document; 「保存しています…」 while the write runs). In a pane narrower than `EDITOR_BAR_ONE_ROW` (860) the actions move to a row below the views. Pinned by `editor_430_the_actions_never_cover_the_views`.
 16. 「エージェントに送る」 sends the current line with up to 15 lines on each side to the latest running agent of the project; while that agent is working it refuses with 「エージェントの応答が終わるまで待ってください。」. When none runs, it opens new-session setup with the excerpt added to the request and says 「このプロジェクトで動いているエージェントのセッションがありません。」.
 17. The palette lists up to 16 project files and 8 symbols of the open files (`fn struct enum trait interface class type`, at most 64 per file); the `@` mention menu in the new-session request lists up to 8 candidates. Pinned by `ide_261_palette_ranks_project_files_and_document_symbols`.
+18. Right-clicking a file or directory on any right-pane file surface (file tree rows, search results, touched terminal files, and changes tab) opens a unified context menu (`ui_right_pane_file_context_menu` / `right_pane_file_actions`). For files, it offers 「Operon で開く」, 「新しいウィンドウで開く」 (opening a detached `DetachedDocumentWindow` viewport with isolated caches, ⌘S saving via `save_document_by_id`, 「メインで開く」, 「閉じる」, and an unsaved-buffer close guard), 「右に分割して開く」 (`open_document_in_split`), 「プレビューを開く」 (when previewable), 「差分を見る」 (when a diff exists, including deleted read-only files where non-diff open actions are omitted), 「Finder で表示」, 「既定のアプリで開く」, 「外部エディタで開く」, 「パスをコピー」, 「相対パスをコピー」, and 「ファイル名をコピー」. For directories, it offers 「折りたたむ」/「展開」, 「Finder で表示」, 「外部エディタで開く」, 「パスをコピー」, 「相対パスをコピー」, and 「フォルダ名をコピー」. Pinned by `r1_right_pane_file_actions_matrix`, `r1_right_pane_context_menu_localization_and_surfaces`, and `r1_apply_right_pane_file_action_behavior`.
 
 ## States
 - Loading: 「読み込んでいます…」, and the document is not watched.
@@ -55,6 +56,8 @@
   - `src/ui/markdown_view.rs::MarkdownPreviewCache`, `markdown_view`: builds the rendered Markdown once per text and theme, caches block galleys by quantized width/DPI, and culls off-screen blocks of long documents (the threshold is in the constants below).
   - `src/markdown.rs::parse_markdown`: Markdown blocks and spans.
   - `src/ui/files.rs::file_tree_rows`, `file_tree_rows_cached`, `FileTreeRowCache`, `git_status_badge`: tree rows, cached flattened rows, and badges.
+  - `src/ui/files.rs::RightPaneFileAction`, `RightPaneFileContext`, `right_pane_file_actions`, `ui_right_pane_file_context_menu`: unified right-pane file and directory context menu.
+  - `src/app.rs::DetachedDocumentWindow`, `open_document_in_new_window`, `open_document_in_split`, `apply_right_pane_file_action`, `save_document_by_id`: detached document viewport, right-split open, and context menu dispatch.
   - `src/config.rs::EDITOR_FILE_MAX_BYTES`, `VIEWER_FILE_MAX_BYTES`, `EDITOR_IMAGE_MAX_BYTES`, `FILE_TREE_LIMIT`, `MARKDOWN_VIEWPORT_CULL_THRESHOLD`: the ceilings and culling threshold.
 - Tests:
   - `the_editor_draws_every_view_without_a_window`: each view draws.
@@ -79,6 +82,9 @@
   - `a_document_rooted_outside_the_project_is_not_offered_a_diff`: no diff for worktree documents.
   - `test_read_file_for_editing_image_outcome`: image outcomes.
   - `ide_261_palette_ranks_project_files_and_document_symbols`: file and symbol candidates.
+  - `r1_right_pane_file_actions_matrix`: action availability for normal, previewable, modified, deleted, and directory entries.
+  - `r1_right_pane_context_menu_localization_and_surfaces`: Japanese, English, and Korean labels for the right-pane context menu.
+  - `r1_apply_right_pane_file_action_behavior`: detached new window, split open, diff, preview, and copy action behavior.
 
 ## Decisions inherited
 - Change 005: highlighting uses bundled grammars with a plain-text fallback, and layouts are cached per (text, language, palette) so a frame does not retokenize.
@@ -91,3 +97,4 @@
 - Change 293: terminal paths, including bare file names, resolve against the worktree and project and open in the editor.
 - Change 307: 「差分」 and 「注釈」 read the file's history afresh each time they are selected.
 - Change 322: syntect `ScopeSelectors` compile once via `OnceLock`, `EditorTextLayoutCache` / `ViewerRowLayout` / `RenderedMarkdown` retain shaped `Arc<egui::Galley>`s keyed by quantised width, DPI, and theme, Markdown views above `MARKDOWN_VIEWPORT_CULL_THRESHOLD` cull off-screen blocks, `file_tree_rows` drops per-node `PathBuf` clones in favour of `FileTreeRowCache`, and `friendly_path` / `png_texture` memoize home prefixes and decoded RGBA pixel buffers (pinned by `perf_322_r4_editor_syntax_galley_and_viewer_cache`, `perf_322_r5_markdown_galley_cache_and_viewport_culling`, and `perf_322_r6_png_tree_and_palette_caches`).
+- Change 449: unified the right-pane file/directory context menu across all four right-pane surfaces, adding detached new-window editing (`DetachedDocumentWindow`) and right-split opening.

@@ -175,10 +175,10 @@ extension RemoteProjectEntry {
 extension SessionStatusBucket {
     var label: String {
         switch self {
-        case .waiting, .error: return "要対応"
-        case .working: return "実行中"
-        case .done: return "アイドル"
-        case .notStarted: return "未開始"
+        case .waiting, .error: return String(localized: "要対応")
+        case .working: return String(localized: "実行中")
+        case .done: return String(localized: "アイドル")
+        case .notStarted: return String(localized: "未開始")
         }
     }
 

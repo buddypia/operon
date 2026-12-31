@@ -116,8 +116,8 @@ private struct SessionPrompts: ViewModifier {
     }
 
     private var confirmTitle: String {
-        if case .restart = prompt { return "セッションを再起動しますか？" }
-        return "セッションを停止しますか？"
+        if case .restart = prompt { return String(localized: "セッションを再起動しますか？") }
+        return String(localized: "セッションを停止しますか？")
     }
 
     private func isPresented(_ matches: @escaping (SessionPrompt) -> Bool) -> Binding<Bool> {

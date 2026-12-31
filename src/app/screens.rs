@@ -1225,12 +1225,17 @@ impl OperonApp {
             }
             ui.add_space(SPACE_MD);
         }
+        if project.has_folder() {
+            self.ensure_knowledge_loaded(project.id);
+        }
         tab_bar(ui, palette, |ui| {
             for tab in ProjectTab::all() {
                 let count = self.project_tab_count(tab, project.id);
-                // Only uncommitted changes ask to be looked at; a worktree or
-                // PR count is information, not a call to act.
-                let emphasise = tab == ProjectTab::Git;
+                // Uncommitted changes and pending Knowledge promotion proposals
+                // ask to be looked at; worktree or PR counts are information.
+                let emphasise = tab == ProjectTab::Git
+                    || (tab == ProjectTab::Knowledge
+                        && self.knowledge_proposal_count(project.id) > 0);
                 if tab_item_with_count(
                     ui,
                     palette,
@@ -1793,6 +1798,25 @@ impl OperonApp {
                 number_tile(column, palette, label, count, palette.text_strong);
             }
         });
+        let proposal_count = self.knowledge_proposal_count(project.id);
+        if proposal_count > 0 {
+            ui.add_space(SPACE_SM);
+            wide_card(ui, palette, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(ICON_KNOWLEDGE).color(palette.accent_text));
+                    ui.label(
+                        RichText::new(tf!(
+                            "ルール反映の提案が {count} 件あります",
+                            count = proposal_count
+                        ))
+                        .color(palette.text_strong),
+                    );
+                    if secondary_button(ui, tr("ナレッジで確認")).clicked() {
+                        self.project_tab = ProjectTab::Knowledge;
+                    }
+                });
+            });
+        }
         ui.add_space(SPACE_MD);
         if icon_text_button(ui, ICON_ADD, tr("新しいセッション")).clicked() {
             self.open_project_session_setup(project.id);
@@ -1892,12 +1916,49 @@ impl OperonApp {
         );
         ui.horizontal_wrapped(|ui| {
             named_menu(ui, tr("テンプレートを挿入"), |ui| {
+                let templates = self
+                    .cached_prompt_templates_for(project.folder_path())
+                    .to_vec();
+                let is_classic = |t: &PromptTemplate| {
+                    !t.is_custom
+                        && matches!(
+                            t.id.as_str(),
+                            "review-diff" | "fix-ci" | "resolve-conflicts" | "write-tests"
+                        )
+                };
+                let custom: Vec<&PromptTemplate> =
+                    templates.iter().filter(|t| t.is_custom).collect();
+                let classic: Vec<&PromptTemplate> =
+                    templates.iter().filter(|t| is_classic(t)).collect();
+                let workflows: Vec<&PromptTemplate> = templates
+                    .iter()
+                    .filter(|t| !t.is_custom && !is_classic(t))
+                    .collect();
                 let mut chosen = None;
-                for t in self.cached_prompt_templates_for(project.folder_path()) {
-                    if ui.button(&t.title).clicked() {
-                        chosen = Some(t.content.clone());
-                        ui.close();
-                    }
+                let mut render_group =
+                    |ui: &mut egui::Ui, heading: &str, items: &[&PromptTemplate]| {
+                        ui.label(RichText::new(heading).size(11.5).color(palette.text_muted));
+                        for t in items {
+                            if ui
+                                .button(&t.title)
+                                .on_hover_text(truncate_chars(&t.content, 180))
+                                .clicked()
+                            {
+                                chosen = Some(t.content.clone());
+                                ui.close();
+                            }
+                        }
+                    };
+                if !custom.is_empty() {
+                    render_group(ui, tr("プロジェクトのテンプレート"), &custom);
+                    ui.separator();
+                }
+                if !classic.is_empty() {
+                    render_group(ui, tr("よく使う依頼"), &classic);
+                    ui.separator();
+                }
+                if !workflows.is_empty() {
+                    render_group(ui, tr("ワークフロー"), &workflows);
                 }
                 if let Some(content) = chosen {
                     if self.goal_input.is_empty() {
@@ -2440,6 +2501,15 @@ impl OperonApp {
                     .size(12.0)
                     .color(palette.text),
                 );
+                if self.tools.grok {
+                    ui.label(
+                        RichText::new(tr(
+                            "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+                        ))
+                        .size(11.5)
+                        .color(palette.text_muted),
+                    );
+                }
                 ui.add(
                     egui::TextEdit::multiline(&mut self.handoff_note_input)
                         .hint_text(tr("Handoff メモ（任意）"))
@@ -2532,67 +2602,78 @@ impl OperonApp {
                                 .color(palette.text),
                         );
                     }
-                    let target = ui.horizontal_wrapped(|ui| {
+                    if cli_session.provider == CliProvider::Grok {
                         ui.label(
-                            RichText::new(tr("復元先"))
-                                .size(12.0)
-                                .color(palette.text_muted),
+                            RichText::new(tr(
+                                "Grok Build は元の CLI で再開のみ対応しています（会話の応答をローカルに保存しないため、Handoff・ナレッジ収集には非対応）。",
+                            ))
+                            .size(12.0)
+                            .color(palette.text_muted),
                         );
-                        // Every card offers its own picker: the listed sessions
-                        // can come from different CLIs, and one shared choice
-                        // would keep flipping as their cards render.
-                        let mut target = self
-                            .handoff_target_inputs
-                            .get(&cli_session.id)
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                default_handoff_target(cli_session.provider, &self.tools).to_owned()
-                            });
-                        choice_box(("handoff-target", &cli_session.id))
-                            .selected_text(restore_target_label(&target, cli_session.provider))
-                            .truncate()
-                            .show_ui(ui, |ui| {
-                                // The CLI this conversation already lives in is
-                                // on the list too: restoring there forks it into
-                                // a second conversation of that CLI's own, which
-                                // is how a person keeps a branch of the work
-                                // without abandoning the one they are in.
-                                for agent in FULL_HISTORY_RESTORE_TARGETS.iter().copied() {
-                                    ui.selectable_value(
-                                        &mut target,
-                                        agent.to_owned(),
-                                        restore_target_label(agent, cli_session.provider),
-                                    );
-                                }
-                            });
-                        // The picker beside it already names the destination, so
-                        // the button says what happens rather than repeating it.
-                        let hand_over = tr("Handoff バンドルで引き継ぐ");
-                        let room = button_width(ui, &format!("{ICON_RESTORE}  {hand_over}"));
-                        keep_together(ui, room);
-                        if is_safe_cli_session_id(&cli_session.id)
-                            && icon_text_button(ui, ICON_RESTORE, hand_over)
-                                .on_hover_text(if target == cli_session.provider.agent() {
-                                    tf!(
-                                        "同じ {p0} にコンパクトな Handoff バンドルで新しい会話を開始します",
-                                        p0 = cli_session.provider.label()
-                                    )
-                                } else {
-                                    tf!(
-                                        "{p0} へコンパクトな Handoff バンドルで引き継ぎます",
-                                        p0 = agent_choice_copy(&target).0
-                                    )
-                                })
-                                .clicked()
-                        {
-                            self.handoff_cli_session(project, &cli_session, &target);
-                        }
-                        target
-                    })
-                    .inner;
-                    self.ui_handoff_launch_options(ui, palette, &cli_session.id, &target);
-                    self.handoff_target_inputs
-                        .insert(cli_session.id.clone(), target);
+                    } else {
+                        let target = ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr("復元先"))
+                                    .size(12.0)
+                                    .color(palette.text_muted),
+                            );
+                            // Every card offers its own picker: the listed sessions
+                            // can come from different CLIs, and one shared choice
+                            // would keep flipping as their cards render.
+                            let mut target = self
+                                .handoff_target_inputs
+                                .get(&cli_session.id)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    default_handoff_target(cli_session.provider, &self.tools)
+                                        .to_owned()
+                                });
+                            choice_box(("handoff-target", &cli_session.id))
+                                .selected_text(restore_target_label(&target, cli_session.provider))
+                                .truncate()
+                                .show_ui(ui, |ui| {
+                                    // The CLI this conversation already lives in is
+                                    // on the list too: restoring there forks it into
+                                    // a second conversation of that CLI's own, which
+                                    // is how a person keeps a branch of the work
+                                    // without abandoning the one they are in.
+                                    for agent in FULL_HISTORY_RESTORE_TARGETS.iter().copied() {
+                                        ui.selectable_value(
+                                            &mut target,
+                                            agent.to_owned(),
+                                            restore_target_label(agent, cli_session.provider),
+                                        );
+                                    }
+                                });
+                            // The picker beside it already names the destination, so
+                            // the button says what happens rather than repeating it.
+                            let hand_over = tr("Handoff バンドルで引き継ぐ");
+                            let room = button_width(ui, &format!("{ICON_RESTORE}  {hand_over}"));
+                            keep_together(ui, room);
+                            if is_safe_cli_session_id(&cli_session.id)
+                                && icon_text_button(ui, ICON_RESTORE, hand_over)
+                                    .on_hover_text(if target == cli_session.provider.agent() {
+                                        tf!(
+                                            "同じ {p0} にコンパクトな Handoff バンドルで新しい会話を開始します",
+                                            p0 = cli_session.provider.label()
+                                        )
+                                    } else {
+                                        tf!(
+                                            "{p0} へコンパクトな Handoff バンドルで引き継ぎます",
+                                            p0 = agent_choice_copy(&target).0
+                                        )
+                                    })
+                                    .clicked()
+                            {
+                                self.handoff_cli_session(project, &cli_session, &target);
+                            }
+                            target
+                        })
+                        .inner;
+                        self.ui_handoff_launch_options(ui, palette, &cli_session.id, &target);
+                        self.handoff_target_inputs
+                            .insert(cli_session.id.clone(), target);
+                    }
                 });
                 ui.add_space(SPACE_XS);
             }
@@ -3378,6 +3459,20 @@ impl OperonApp {
                         self.expanded_directories.insert(key);
                     }
                 }
+                FileTreeAction::Context {
+                    path,
+                    is_dir,
+                    action,
+                } => {
+                    self.apply_right_pane_file_action(
+                        project,
+                        project.path.clone(),
+                        path,
+                        is_dir,
+                        action,
+                        ui.ctx(),
+                    );
+                }
             }
         }
     }
@@ -3389,8 +3484,19 @@ impl OperonApp {
         palette: &'static Palette,
         height: f32,
     ) {
+        self.ui_editor_body(ui, project, palette, height, self.page != Page::Sessions);
+    }
+
+    pub(crate) fn ui_editor_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        palette: &'static Palette,
+        height: f32,
+        show_tabs: bool,
+    ) {
         let top = ui.cursor().top();
-        if self.page != Page::Sessions {
+        if show_tabs {
             self.ui_editor_tabs(ui, project, palette);
         }
         let Some(document) = self.active_document.clone() else {
@@ -3552,10 +3658,12 @@ impl OperonApp {
             );
             return;
         }
-        if let Some(reason) = read_only {
-            ui.add_space(SPACE_MD);
-            ui.label(RichText::new(reason).color(palette.text_muted));
-            return;
+        if !matches!(self.editor_view, EditorView::Diff | EditorView::Annotate) {
+            if let Some(reason) = read_only {
+                ui.add_space(SPACE_MD);
+                ui.label(RichText::new(reason).color(palette.text_muted));
+                return;
+            }
         }
         // Measured, because the notices above come and go: with one of them
         // showing, the last lines of the file lay below the pane.
@@ -3589,6 +3697,222 @@ impl OperonApp {
                 self.ui_editor_annotate(ui, project, &document, palette, remaining);
             }
         }
+    }
+
+    pub(crate) fn ui_detached_document_windows(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &'static Palette,
+    ) {
+        if self.detached_documents.is_empty() {
+            return;
+        }
+        let mut windows = std::mem::take(&mut self.detached_documents);
+        let mut retained = Vec::with_capacity(windows.len());
+        for mut win in windows.drain(..) {
+            let Some(project) = self
+                .store
+                .projects
+                .iter()
+                .find(|project| project.id == win.id.project)
+                .cloned()
+            else {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                continue;
+            };
+            let Some(doc_index) = self.document_index(&win.id) else {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                continue;
+            };
+            let file_name = win
+                .id
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| win.id.path.display().to_string());
+            let branch = self.open_documents[doc_index].branch.clone();
+            let title = match branch.as_deref() {
+                Some(branch) => format!("{file_name} — {branch}"),
+                None => file_name,
+            };
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([860.0, 680.0])
+                .with_min_inner_size([480.0, 320.0]);
+            let mut should_close = false;
+            let mut open_in_main = false;
+            ctx.show_viewport_immediate(win.viewport_id, builder, |ui, class| {
+                if win.focus_requested {
+                    if class != egui::ViewportClass::EmbeddedWindow {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    win.focus_requested = false;
+                }
+                if !self.dialog_is_open()
+                    && ui
+                        .ctx()
+                        .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+                {
+                    self.save_document_by_id(&win.id);
+                }
+                let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
+                if close_requested {
+                    should_close = true;
+                }
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::central_panel(ui.style())
+                                .fill(palette.panel)
+                                .inner_margin(egui::Margin::same(SPACE_MD as i8)),
+                        )
+                        .show(ui, |ui| {
+                            self.ui_detached_document_inner(
+                                ui,
+                                &project,
+                                &mut win,
+                                palette,
+                                branch.as_deref(),
+                                &mut open_in_main,
+                                &mut should_close,
+                            );
+                        });
+                } else {
+                    self.ui_detached_document_inner(
+                        ui,
+                        &project,
+                        &mut win,
+                        palette,
+                        branch.as_deref(),
+                        &mut open_in_main,
+                        &mut should_close,
+                    );
+                }
+                if should_close && !open_in_main {
+                    let in_workspace = self
+                        .workspace
+                        .groups
+                        .iter()
+                        .any(|g| g.tabs.contains(&WorkspaceTab::Document(win.id.clone())));
+                    let is_modified = self
+                        .document_index(&win.id)
+                        .is_some_and(|i| self.open_documents[i].modified());
+                    if is_modified && !in_workspace {
+                        if close_requested {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
+                        self.notice = Some(
+                            tr("未保存の変更があります。保存するか、ディスクから読み直してから閉じてください。")
+                                .into(),
+                        );
+                        should_close = false;
+                    }
+                }
+            });
+            if open_in_main {
+                self.navigate_to_file(
+                    &project,
+                    win.id.root.clone(),
+                    win.id.path.clone(),
+                    win.focus_line,
+                );
+                should_close = true;
+            }
+            if should_close {
+                self.detached_editor_caches.remove(&win.viewport_id);
+                let in_workspace = self
+                    .workspace
+                    .groups
+                    .iter()
+                    .any(|g| g.tabs.contains(&WorkspaceTab::Document(win.id.clone())));
+                let is_active = self.active_document.as_ref() == Some(&win.id);
+                let is_modified = self
+                    .document_index(&win.id)
+                    .is_some_and(|i| self.open_documents[i].modified());
+                if !in_workspace && !is_active && !is_modified {
+                    self.close_document(&win.id);
+                }
+            } else {
+                retained.push(win);
+            }
+        }
+        let extra = std::mem::take(&mut self.detached_documents);
+        retained.extend(extra);
+        self.detached_documents = retained;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ui_detached_document_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        win: &mut DetachedDocumentWindow,
+        palette: &'static Palette,
+        branch: Option<&str>,
+        open_in_main: &mut bool,
+        should_close: &mut bool,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_SM;
+            ui.label(
+                RichText::new(friendly_path(Path::new(&win.id.absolute_display())))
+                    .size(12.0)
+                    .color(palette.text_muted),
+            );
+            if let Some(branch) = branch {
+                ui.label(RichText::new(branch).size(11.5).color(palette.accent_text));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tr("閉じる")).clicked() {
+                    *should_close = true;
+                }
+                if ui.button(tr("メインで開く")).clicked() {
+                    *open_in_main = true;
+                }
+            });
+        });
+        hairline(ui, palette);
+        ui.add_space(SPACE_XS);
+
+        let saved_active = self.active_document.take();
+        let saved_view = self.editor_view;
+        let saved_jump = self.editor_jump_line.take();
+        let saved_focus = self.editor_focus_line.take();
+        let saved_cursor_cache = self.editor_cursor_line_cache.take();
+
+        self.active_document = Some(win.id.clone());
+        self.editor_view = win.view;
+        self.editor_jump_line = win.jump_line.take();
+        self.editor_focus_line = win.focus_line;
+        self.editor_cursor_line_cache = win.cursor_line_cache;
+
+        let caches = self
+            .detached_editor_caches
+            .entry(win.viewport_id)
+            .or_default();
+        std::mem::swap(&mut self.editor_text_layout_cache, &mut caches.0);
+        std::mem::swap(&mut self.markdown_preview_cache, &mut caches.1);
+
+        let height = ui.available_height().max(120.0);
+        self.ui_editor_body(ui, project, palette, height, false);
+
+        let caches = self
+            .detached_editor_caches
+            .entry(win.viewport_id)
+            .or_default();
+        std::mem::swap(&mut self.editor_text_layout_cache, &mut caches.0);
+        std::mem::swap(&mut self.markdown_preview_cache, &mut caches.1);
+
+        win.view = self.editor_view;
+        win.jump_line = self.editor_jump_line.take();
+        win.focus_line = self.editor_focus_line.take();
+        win.cursor_line_cache = self.editor_cursor_line_cache.take();
+
+        self.active_document = saved_active;
+        self.editor_view = saved_view;
+        self.editor_jump_line = saved_jump;
+        self.editor_focus_line = saved_focus;
+        self.editor_cursor_line_cache = saved_cursor_cache;
     }
 
     /// What can be done with the document in front, drawn from the right.
@@ -4655,6 +4979,7 @@ impl OperonApp {
     /// These were three places on the old page, with English verdicts.
     fn ui_settings_agents(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let tools = self.tools.clone();
+        let db_status = self.opencode_db_status;
         let present = [
             tools.tmux,
             tools.codex,
@@ -4772,6 +5097,42 @@ impl OperonApp {
                         if let Some(count) = accounts {
                             let accounts = tf!("アカウント {p0}", p0 = count);
                             meta_fact(ui, palette, &accounts, palette.text_muted);
+                        }
+                        if agent == "opencode" {
+                            let (word, ink, tip) = match db_status {
+                                OpenCodeDbStatus::Readable => (
+                                    tr("会話・ナレッジ収集: 対応"),
+                                    palette.success,
+                                    tr("OpenCode のローカル SQLite データベース（OPENCODE_DB または ~/.local/share/opencode/opencode.db）から会話を読み取ります。"),
+                                ),
+                                OpenCodeDbStatus::NotFound => (
+                                    tr("会話・ナレッジ収集: DB 未検出"),
+                                    palette.warning,
+                                    tr("OPENCODE_DB または ~/.local/share/opencode/opencode.db が見つからないため、会話・ナレッジ収集を実行できません。"),
+                                ),
+                                OpenCodeDbStatus::Unreadable => (
+                                    tr("会話・ナレッジ収集: DB 読取不可"),
+                                    palette.warning,
+                                    tr("OPENCODE_DB または ~/.local/share/opencode/opencode.db を読み取れないため、会話・ナレッジ収集を実行できません。"),
+                                ),
+                            };
+                            if available || word == tr("会話・ナレッジ収集: 対応") {
+                                meta_fact(ui, palette, word, ink).on_hover_text(tip);
+                            }
+                        } else if agent == "grok" {
+                            meta_fact(
+                                ui,
+                                palette,
+                                tr("会話・ナレッジ収集: 非対応"),
+                                if available {
+                                    palette.warning
+                                } else {
+                                    palette.text_muted
+                                },
+                            )
+                            .on_hover_text(tr(
+                                "Grok Build は会話の応答をローカルの履歴ファイルに保存しないため、ナレッジ収集・他 CLI への引き継ぎには対応していません。",
+                            ));
                         }
                         let Some(install) = hook else {
                             return;
@@ -6475,7 +6836,10 @@ impl OperonApp {
                         ui.ctx().request_repaint_after(wait);
                     }
                     if focused {
-                        self.unresolved_paths.extend(unresolved);
+                        self.unresolved_paths.extend(unresolved.iter().cloned());
+                    }
+                    for path in unresolved {
+                        self.unresolved_pane_paths.push((session_id, path));
                     }
                     let terminal_response =
                         ui.interact(terminal_rect, terminal_id, egui::Sense::click());
@@ -6502,7 +6866,11 @@ impl OperonApp {
                         }
                         if terminal_response.clicked() {
                             if has_open_modifier {
-                                self.open_clicked_terminal_target(&modifiers, kind.clone());
+                                self.open_clicked_terminal_target_for(
+                                    session_id,
+                                    &modifiers,
+                                    kind.clone(),
+                                );
                             } else if !modifiers.shift
                                 && !modifiers.ctrl
                                 && !terminal_response.double_clicked()
@@ -9061,10 +9429,13 @@ impl OperonApp {
             }
         }
         let target = path.to_path_buf();
+        let recorded = target.clone();
         let label = ide.label();
-        self.request_system_action(&tf!("{label} で開く", label = label), move || {
-            open_in_external_ide(&target, ide, line)
-        });
+        self.request_system_action_for_path(
+            tf!("{label} で開く", label = label),
+            Some(recorded),
+            move || open_in_external_ide(&target, ide, line),
+        );
     }
 
     pub(crate) fn send_editor_context_to_agent(&mut self, project_id: Uuid, doc_index: usize) {

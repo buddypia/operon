@@ -28,17 +28,17 @@ enum RadialMenuAction: Identifiable, Equatable {
 
     var title: String {
         switch self {
-        case .dpad: return "方向"
-        case .keys: return "キー"
-        case .slash: return "コマンド"
-        case .directKeyboard: return "直接入力"
-        case .detail: return "差分"
-        case .display: return "表示"
+        case .dpad: return String(localized: "方向")
+        case .keys: return String(localized: "キー")
+        case .slash: return String(localized: "コマンド")
+        case .directKeyboard: return String(localized: "直接入力")
+        case .detail: return String(localized: "差分")
+        case .display: return String(localized: "表示")
         }
     }
 
     /// The fan has room for the short caption only; VoiceOver reads the screen's name.
-    var spokenTitle: String { self == .detail ? "会話と差分" : title }
+    var spokenTitle: String { self == .detail ? String(localized: "会話と差分") : title }
 
     var systemImage: String {
         switch self {
@@ -77,7 +77,7 @@ struct RadialActionFAB: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isOpen ? "アクションメニューを閉じる" : "アクションメニューを開く")
+        .accessibilityLabel(isOpen ? String(localized: "アクションメニューを閉じる") : String(localized: "アクションメニューを開く"))
     }
 }
 

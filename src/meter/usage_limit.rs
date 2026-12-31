@@ -23,8 +23,8 @@ pub(crate) enum UsageLimitWindow {
 impl UsageLimitWindow {
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::FiveHour => tr("5時間枠").to_owned(),
-            Self::SevenDay => tr("7日枠").to_owned(),
+            Self::FiveHour => tr("5 時間枠").to_owned(),
+            Self::SevenDay => tr("7 日枠").to_owned(),
             Self::Bucket(label) => label.clone(),
             Self::ReportedByProvider => tr("プラン上限").to_owned(),
         }

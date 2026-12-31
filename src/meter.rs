@@ -94,7 +94,7 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
     ),
     (
         "gpt-5.6-sol",
-        tiered_rates(4.0, 0.40, 5.0, 20.0, 272_000, (8.0, 0.80, 10.0, 30.0)),
+        tiered_rates(5.0, 0.50, 6.25, 30.0, 272_000, (10.0, 1.0, 12.50, 45.0)),
     ),
     (
         "gpt-5.6-terra",
@@ -131,6 +131,7 @@ const MODEL_PRICING: &[(&str, ModelRates)] = &[
     ("claude-haiku-4-5", flat_rates(1.0, 0.10, 1.25, 5.0)),
     // Google Gemini
     ("gemini-4-neon", flat_rates(3.0, 0.15, 3.0, 15.0)),
+    ("gemini-helium", flat_rates(1.50, 0.075, 1.50, 7.50)),
     ("gemini-4-hydrogen", flat_rates(1.50, 0.075, 1.50, 7.50)),
     // Carbon/Argon: $2/$10 promo ended 2026-11-30; $4/$20 from 2026-12-01.
     ("gemini-4-carbon", flat_rates(4.0, 0.20, 4.0, 20.0)),
@@ -206,6 +207,7 @@ const MODEL_CONTEXT_WINDOWS: &[(&str, u64)] = &[
     ("claude-haiku-5-5", 1_000_000),
     ("claude-haiku-4-5", 200_000),
     ("gemini-4-neon", 1_048_576),
+    ("gemini-helium", 1_048_576),
     ("gemini-4-hydrogen", 1_048_576),
     ("gemini-4-carbon", 1_048_576),
     ("gemini-4-argon", 1_048_576),

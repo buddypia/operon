@@ -18,9 +18,13 @@ fn format_reset_countdown(resets_at: u64, now: u64) -> String {
     let hours = remaining / 3600;
     let minutes = (remaining % 3600) / 60;
     if hours > 0 {
-        tf!("{hours}時間{minutes}分", hours = hours, minutes = minutes)
+        tf!(
+            "{hours} 時間 {minutes} 分",
+            hours = hours,
+            minutes = minutes
+        )
     } else {
-        tf!("{minutes}分", minutes = minutes.max(1))
+        tf!("{minutes} 分", minutes = minutes.max(1))
     }
 }
 
@@ -122,46 +126,81 @@ impl OperonApp {
             ),
         };
 
-        egui::Frame::new()
-            .fill(palette.warning.gamma_multiply(0.12))
-            .inner_margin(egui::Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+        banner_frame(ui, palette, palette.warning, |ui| {
+            if ui.available_width() >= 220.0 {
+                if notice_row(
+                    ui,
+                    palette,
+                    ICON_ATTENTION,
+                    palette.warning,
+                    &message,
+                    true,
+                    Some(tr("この通知を閉じる")),
+                ) {
+                    dismiss = true;
+                }
+            } else {
+                ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("{ICON_ATTENTION} {message}"))
-                            .size(12.0)
+                        RichText::new(ICON_ATTENTION)
+                            .size(13.5)
                             .color(palette.warning),
                     );
-                    choice_box(("usage-limit-target", session_id))
-                        .selected_text(&selected_target.label)
-                        .width(160.0)
-                        .show_ui(ui, |ui| {
-                            for target in &targets {
-                                let id = choice_id(target);
-                                let text = match target.remaining_percent {
-                                    Some(pct) => {
-                                        format!("{} ({}%)", target.label, pct.round() as i32)
-                                    }
-                                    None => target.label.clone(),
-                                };
-                                ui.selectable_value(&mut next_choice, id, text);
-                            }
-                        });
-                    let handoff_busy = self.restore_progress.is_some();
-                    if ui
-                        .add_enabled_ui(!handoff_busy, |ui| {
-                            primary_button(ui, palette, ICON_RESTORE, tr("引き継ぐ"))
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        do_handoff = true;
-                    }
-                    if quiet_button(ui, palette, "×").clicked() {
-                        dismiss = true;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if small_icon_button(ui, palette, ICON_CLOSE, tr("この通知を閉じる"))
+                            .clicked()
+                        {
+                            dismiss = true;
+                        }
+                    });
                 });
+                ui.add(
+                    egui::Label::new(RichText::new(&message).size(13.5).color(palette.text)).wrap(),
+                );
+            }
+            banner_actions(ui, |ui| {
+                let avail = ui.available_width();
+                let combo_w = if avail >= 260.0 {
+                    140.0
+                } else {
+                    avail.clamp(80.0, 160.0)
+                };
+                let handoff_busy = self.restore_progress.is_some();
+                let draw_controls =
+                    |ui: &mut egui::Ui, next_choice: &mut String, do_handoff: &mut bool| {
+                        choice_box(("usage-limit-target", session_id))
+                            .selected_text(&selected_target.label)
+                            .width(combo_w)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for target in &targets {
+                                    let id = choice_id(target);
+                                    let text = match target.remaining_percent {
+                                        Some(pct) => {
+                                            format!("{} ({}%)", target.label, pct.round() as i32)
+                                        }
+                                        None => target.label.clone(),
+                                    };
+                                    ui.selectable_value(next_choice, id, text);
+                                }
+                            });
+                        if ui
+                            .add_enabled_ui(!handoff_busy, |ui| {
+                                icon_text_button(ui, ICON_RESTORE, tr("引き継ぐ"))
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            *do_handoff = true;
+                        }
+                    };
+                if avail >= 260.0 {
+                    ui.horizontal(|ui| draw_controls(ui, &mut next_choice, &mut do_handoff));
+                } else {
+                    ui.vertical(|ui| draw_controls(ui, &mut next_choice, &mut do_handoff));
+                }
             });
+        });
 
         self.usage_limit_target_choices
             .insert(session_id, next_choice.clone());

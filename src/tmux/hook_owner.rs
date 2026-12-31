@@ -70,6 +70,8 @@ pub(crate) struct PaneFacts {
     pub(crate) front: Option<TerminalFront>,
     /// The CLI the hooks speak for.
     pub(crate) owner: Option<HookOwner>,
+    /// Latest known working directory reported for this pane.
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 impl PaneFacts {

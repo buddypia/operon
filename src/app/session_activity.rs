@@ -229,14 +229,23 @@ impl OperonApp {
         // still knows the true numbers.
         if event.event == STATUSLINE_EVENT {
             self.record_statusline_limits(&event);
-            if let Some(hint) = extract_hook_workspace_hint(&event) {
-                if let Some(session_id) = self
-                    .store
-                    .sessions
-                    .iter()
-                    .find(|session| session.tmux_name == event.session)
-                    .map(|session| session.id)
+            let session_id = self
+                .store
+                .sessions
+                .iter()
+                .find(|session| session.tmux_name == event.session)
+                .map(|session| session.id);
+            if let Some(session_id) = session_id {
+                if let Some(cwd) = payload_string(&event.payload, &["cwd"])
+                    .or_else(|| event.cwd.clone())
+                    .filter(|cwd| !cwd.is_empty())
                 {
+                    self.update_pane_cwd(session_id, PathBuf::from(cwd));
+                }
+                if let Some(hint) = extract_hook_workspace_hint(&event) {
+                    if let Some(cwd) = hint.cwd.clone() {
+                        self.update_pane_cwd(session_id, cwd);
+                    }
                     self.request_session_workspace_sync(session_id, hint);
                 }
             }
@@ -445,12 +454,34 @@ impl OperonApp {
         }
     }
 
+    /// Update the live working directory recorded for `session_id` and
+    /// invalidate cached negative path misses whenever it moves.
+    pub(crate) fn update_pane_cwd(&mut self, session_id: Uuid, cwd: PathBuf) {
+        if cwd.as_os_str().is_empty() {
+            return;
+        }
+        let facts = self.pane_facts.entry(session_id).or_default();
+        if facts.cwd.as_deref() == Some(cwd.as_path()) {
+            return;
+        }
+        facts.cwd = Some(cwd);
+        self.invalidate_terminal_path_misses_for(session_id);
+    }
+
     /// Folds one event of a session's own CLI into what is known of it.
     fn take_hook_event(&mut self, session_id: Uuid, event: HookEvent) {
         let child = is_child_event(&event.payload);
         let facts = self.pane_facts.entry(session_id).or_default();
         if !child && facts.heard(&event) {
             self.forget_cli_state(session_id);
+        }
+        if !child {
+            if let Some(cwd) = payload_string(&event.payload, &["cwd"])
+                .or_else(|| event.cwd.clone())
+                .filter(|cwd| !cwd.is_empty())
+            {
+                self.update_pane_cwd(session_id, PathBuf::from(cwd));
+            }
         }
         let repeated = is_repeated_event(&event);
         if repeated {
@@ -561,6 +592,9 @@ impl OperonApp {
             .cwd
             .clone()
             .filter(|cwd| !cwd.as_os_str().is_empty());
+        if let Some(cwd) = hook_cwd.as_ref() {
+            self.update_pane_cwd(session_id, cwd.clone());
+        }
         // Asked before the store is cloned: every hook event repeats the reading.
         let Some(index) = self.store.sessions.iter().position(|session| {
             // The kind changes even when the reported ID is the one already

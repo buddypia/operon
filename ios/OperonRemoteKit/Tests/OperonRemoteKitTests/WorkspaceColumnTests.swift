@@ -152,12 +152,19 @@ final class WorkspaceColumnTests: XCTestCase {
     }
 
     func testWorkingTimeFollowsTheMacAndStopsWithTheTurn() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
         let working = session("s", "working")
-        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 900)))
-        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 1059)))
-        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060)), "1 分")
-        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600)), "1 時間")
-        XCTAssertNil(session("s", "idle").workingTime(at: Date(timeIntervalSince1970: 4600)))
+        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 900), locale: ja))
+        XCTAssertNil(working.workingTime(at: Date(timeIntervalSince1970: 1059), locale: ja))
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060), locale: ja), "1 分")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600), locale: ja), "1 時間")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060), locale: en), "1 min")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600), locale: en), "1 h")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 1060), locale: ko), "1분")
+        XCTAssertEqual(working.workingTime(at: Date(timeIntervalSince1970: 4600), locale: ko), "1시간")
+        XCTAssertNil(session("s", "idle").workingTime(at: Date(timeIntervalSince1970: 4600), locale: ja))
     }
 
     func testSessionBreadcrumbResolution() {
@@ -175,16 +182,23 @@ final class WorkspaceColumnTests: XCTestCase {
     }
 
     func testModelOptionSectionGroupingAndFiltering() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
         let options = [
             RemoteModelOption(id: "old-1", label: "Legacy Model", group: "earlier"),
             RemoteModelOption(id: "plain-1", label: "Plain Model", group: ""),
             RemoteModelOption(id: "new-1", label: "Frontier", detail: "Fast & capable", group: "latest", cliDefault: true),
             RemoteModelOption(id: "custom-1", label: "Typed", group: "typed"),
         ]
-        let sections = ModelOptionSection.sections(from: options)
-        XCTAssertEqual(sections.map(\.title), ["以前のバージョン", "最新", "モデル", "入力したモデル"])
+        let sectionsJa = ModelOptionSection.sections(from: options, locale: ja)
+        XCTAssertEqual(sectionsJa.map(\.title), ["以前のバージョン", "最新", "モデル", "入力したモデル"])
+        let sectionsEn = ModelOptionSection.sections(from: options, locale: en)
+        XCTAssertEqual(sectionsEn.map(\.title), ["Earlier versions", "Latest", "Model", "Entered models"])
+        let sectionsKo = ModelOptionSection.sections(from: options, locale: ko)
+        XCTAssertEqual(sectionsKo.map(\.title), ["이전 버전", "최신", "모델", "입력한 모델"])
 
-        let filtered = ModelOptionSection.sections(from: options, query: "frontier fast")
+        let filtered = ModelOptionSection.sections(from: options, query: "frontier fast", locale: ja)
         XCTAssertEqual(filtered.count, 1)
         XCTAssertEqual(filtered[0].options.map(\.id), ["new-1"])
 

@@ -622,7 +622,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         ) -> UIMenu? {
             guard parent.allowsPaste, UIPasteboard.general.hasStrings else { return nil }
             let pasteAction = UIAction(
-                title: "貼り付け",
+                title: String(localized: "貼り付け"),
                 image: UIImage(systemName: "doc.on.clipboard")
             ) { [weak textView] _ in
                 textView?.paste(nil)

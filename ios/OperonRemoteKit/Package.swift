@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "OperonRemoteKit",
+    defaultLocalization: "ja",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
@@ -16,7 +17,8 @@ let package = Package(
     targets: [
         .target(
             name: "OperonRemoteKit",
-            path: "Sources/OperonRemoteKit"
+            path: "Sources/OperonRemoteKit",
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "OperonRemoteKitTests",

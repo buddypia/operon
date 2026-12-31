@@ -2195,7 +2195,10 @@ impl OperonApp {
             }
         }
         if focused {
-            self.unresolved_paths.extend(unresolved);
+            self.unresolved_paths.extend(unresolved.iter().cloned());
+        }
+        for path in unresolved {
+            self.unresolved_pane_paths.push((session_id, path));
         }
 
         let terminal_response =
@@ -2245,7 +2248,7 @@ impl OperonApp {
                     self.pty_terminals.write_hover(session_id, &outcome.hover);
                 }
                 if let Some(kind) = outcome.open_target {
-                    self.open_clicked_terminal_target(&modifiers, kind);
+                    self.open_clicked_terminal_target_for(session_id, &modifiers, kind);
                 }
                 if let Some((kind, pos)) = outcome.open_path_menu {
                     self.terminal_context_menu = None;
@@ -2391,16 +2394,85 @@ impl OperonApp {
             .pty_terminals
             .selected_text(session_id)
             .filter(|text| !text.is_empty());
+        let resolved_file_menu = selected.as_deref().and_then(|text| {
+            let (candidate, line) = extract_selected_terminal_path(text)?;
+            let cached = if self.resolved_paths_session == Some(session_id) {
+                self.resolved_paths.get(&candidate).cloned()
+            } else {
+                self.terminal_path_caches
+                    .get(&session_id)
+                    .and_then(|cache| cache.get(&candidate))
+                    .cloned()
+            };
+            match cached {
+                Some(Some(resolved)) => {
+                    let kind = terminal_file_kind(&resolved);
+                    let in_project = self
+                        .resolve_file_in_session_project(session_id, &resolved)
+                        .is_some();
+                    let actions =
+                        super::terminal_paths::terminal_path_actions_for(&resolved, in_project);
+                    Some((resolved, line, kind, actions))
+                }
+                Some(None) => None,
+                None => {
+                    if self.selected_session == Some(session_id)
+                        && !self.unresolved_paths.iter().any(|p| p == &candidate)
+                    {
+                        self.unresolved_paths.push(candidate.clone());
+                    }
+                    if !self
+                        .unresolved_pane_paths
+                        .iter()
+                        .any(|(sid, p)| *sid == session_id && p == &candidate)
+                    {
+                        self.unresolved_pane_paths.push((session_id, candidate));
+                    }
+                    ui.ctx().request_repaint();
+                    None
+                }
+            }
+        });
+
+        let screen = ui.ctx().content_rect();
+        let file_count = resolved_file_menu
+            .as_ref()
+            .map_or(0, |(_, _, _, actions)| actions.len());
+        let can_paste = is_active && self.pty_terminals.has_live(session_id);
+        let item_count = file_count + usize::from(selected.is_some()) + 1 + usize::from(can_paste);
+        let menu_width = 248.0_f32.min((screen.width() - 2.0 * SPACE_SM).max(160.0));
+        let est_height = (item_count as f32 * (CONTROL_HEIGHT + 2.0) + 24.0)
+            .min((screen.height() - 2.0 * SPACE_SM).max(80.0));
+        let max_x = (screen.right() - menu_width - SPACE_SM).max(screen.left() + SPACE_SM);
+        let max_y = (screen.bottom() - est_height - SPACE_SM).max(screen.top() + SPACE_SM);
+        let clamped_pos = egui::pos2(
+            pos.x.clamp(screen.left() + SPACE_SM, max_x),
+            pos.y.clamp(screen.top() + SPACE_SM, max_y),
+        );
+
         let mut action_taken = false;
+        let mut chosen_file_action = None;
         let palette = self.store.theme.palette();
         let shown = egui::Window::new("terminal_context_menu")
             .id(egui::Id::unique(("terminal-context-menu", session_id)))
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
+            .constrain_to(screen)
             .frame(egui::Frame::menu(ui.style()))
-            .fixed_pos(pos)
+            .fixed_pos(clamped_pos)
             .show(ui.ctx(), |ui| {
+                if let Some((_, _, kind, actions)) = &resolved_file_menu {
+                    for action in actions.iter().copied() {
+                        if menu_item(ui, palette, action.icon(), action.label(*kind), false)
+                            .clicked()
+                        {
+                            chosen_file_action = Some(action);
+                            action_taken = true;
+                        }
+                    }
+                    ui.separator();
+                }
                 if let Some(selected) = selected {
                     if menu_item(ui, palette, ICON_COPY, tr("コピー"), false).clicked() {
                         ui.ctx().copy_text(selected);
@@ -2421,15 +2493,21 @@ impl OperonApp {
                     }
                     action_taken = true;
                 }
-                if is_active
-                    && self.pty_terminals.has_live(session_id)
-                    && menu_item(ui, palette, ICON_PASTE, tr("貼り付け"), false).clicked()
+                if can_paste && menu_item(ui, palette, ICON_PASTE, tr("貼り付け"), false).clicked()
                 {
                     self.send_what_is_half_typed();
                     self.pty_terminals.paste_clipboard(session_id);
                     action_taken = true;
                 }
             });
+        if let (Some(action), Some((resolved, line, _, _))) =
+            (chosen_file_action, resolved_file_menu)
+        {
+            let prev_line = self.terminal_path_menu_line;
+            self.terminal_path_menu_line = line;
+            self.apply_terminal_path_action(ui.ctx(), session_id, &resolved, action);
+            self.terminal_path_menu_line = prev_line;
+        }
         let menu_rect = shown.map(|shown| shown.response.rect);
         let (escape_pressed, pressed_outside) = ui.input(|input| {
             let pressed_outside = input.pointer.primary_pressed()
