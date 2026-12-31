@@ -1,0 +1,18 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+digest: "f4ed14ab8ac7ef2a"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked auto_cleanup_452_stops_abandoned_unread_waiting_hidden_and_unowned_port_sessions
+  - F2 empirical-test :: cargo test --locked auto_cleanup_452_persists_last_active_and_resists_window_activity_noise
+  - F3 empirical-test :: cargo test --locked auto_cleanup_452_finish_auto_stop_removes_session_record_and_sidecars
+  - F4 empirical-test :: cargo test --locked auto_cleanup_452_idle_shell_probe_allows_background_helpers_and_rejects_foreground_commands
+  - R1 empirical-test :: cargo test --locked auto_cleanup_423_
+  - R2 empirical-test :: cargo test --locked idle_392_
+  - R3 empirical-test :: cargo test --locked closed_365_
+  - R4 empirical-test :: cargo test --locked every_translation
+  - R5 empirical-test :: cargo test --locked every_setting_is_in_one_section
+  - R6 empirical-test :: cargo test --locked every_japanese_literal_is_a_message_or_named_data
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/452-auto-release-idle-sessions/mutations.py

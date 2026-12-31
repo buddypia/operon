@@ -1786,6 +1786,9 @@ impl OperonApp {
     /// tab that comes to the front by itself, or by a press inside its pane,
     /// is only activated: the press says where the keyboard goes.
     pub(crate) fn go_to_workspace_tab(&mut self, tab: &WorkspaceTab) {
+        if let WorkspaceTab::Session(id) = tab {
+            self.record_session_activity(*id, now());
+        }
         self.activate_workspace_tab(tab);
         self.focus_shown_terminal();
     }

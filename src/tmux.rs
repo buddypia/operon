@@ -1120,6 +1120,70 @@ pub(crate) fn tmux_terminal_is_idle(name: &str) -> bool {
         && !tmux_terminal_has_a_foreign_client(name)
 }
 
+/// Whether a pane's foreground process group holds only non-stopped idle shells
+/// (no active command or agent CLI), ignoring background helpers such as
+/// `gitstatusd` in other process groups (change 452). Fails closed on empty or
+/// unparseable listings.
+pub(crate) fn pane_foreground_is_idle_shell(listing: &str) -> bool {
+    let mut saw_foreground = false;
+    for (_, _, pgid, tpgid, stat, _, comm) in parse_extended_ps_rows(listing) {
+        if tpgid == 0 || pgid != tpgid || stat.starts_with('Z') {
+            continue;
+        }
+        saw_foreground = true;
+        if stat.starts_with('T')
+            || !IDLE_SHELLS.contains(&shell_name(comm))
+            || cli_by_executable(comm).is_some()
+        {
+            return false;
+        }
+    }
+    saw_foreground
+}
+
+/// Whether the terminal `name` has only idle shell foreground panes (or dead
+/// panes) and no foreign client attached (change 452). Unlike
+/// `tmux_terminal_is_idle`, background shell helpers and multiple idle panes do
+/// not block automatic cleanup.
+pub(crate) fn tmux_terminal_is_idle_for_auto_cleanup(name: &str) -> bool {
+    let mut panes = tmux_command();
+    panes.args([
+        "list-panes",
+        "-s",
+        "-t",
+        name,
+        "-F",
+        "#{pane_dead}\t#{pane_tty}",
+    ]);
+    let Ok(output) = run_tmux(&mut panes, Duration::from_secs(5)) else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut saw_pane = false;
+    for line in listing.lines() {
+        let Some((dead, tty)) = line.split_once('\t') else {
+            return false;
+        };
+        saw_pane = true;
+        match dead {
+            "1" => continue,
+            "0" => {
+                let is_idle = pane_device(tty)
+                    .and_then(pane_device_processes)
+                    .is_some_and(|processes| pane_foreground_is_idle_shell(&processes));
+                if !is_idle {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    saw_pane && !tmux_terminal_has_a_foreign_client(name)
+}
+
 /// The terminal device of the first pane `list-panes -F '#{pane_tty}'`
 /// printed, as `ps -t` takes it: `ttys012` for `/dev/ttys012`. Anything but a
 /// plain device name is refused, since `ps` would read it as an option or a
