@@ -205,9 +205,12 @@ Press **New session** (⌘N) from any page. A sheet opens over the current page:
    not listed can be typed and used as it is. **Default (leave it to the CLI)**
    is that CLI's own default model.
 3. **Request (optional)** — what you want the agent to do. It is typed into the
-   agent as the first message. **Insert template** adds a built-in request
-   (review this diff, fix the CI error, resolve merge conflicts, add tests) or
-   one of the repository's `.operon/prompts/*.md`. **Fetch from GitHub Issue…**
+   agent as the first message. **Insert template** groups your repository's
+   `.operon/prompts/*.md` (sorted by name, under **Project templates**), four
+   common built-in requests (review this diff, fix the CI error, resolve merge
+   conflicts, add tests), and five workflow playbooks (clarify design first,
+   trace root cause, implement with minimal diff, verify independently, and
+   propose learned rules), with a hover preview of each template. **Fetch from GitHub Issue…**
    (shown when `gh` is installed) lists open issues; choosing one fills the request
    and the session name. Pressing **@ Insert context** or typing `@` offers `@diff`,
    `@knowledge:<title>`, and project files; they go in as text for the agent to read,
@@ -890,7 +893,13 @@ Outside a managed session, use `/Applications/Operon.app/Contents/MacOS/Operon`.
 The **Knowledge** tab shows the command with its full path and a copy button.
 
 Knowledge is stored in Operon's data folder on this Mac
-(`knowledge/<project id>.sqlite3`), never in the repository.
+(`knowledge/<project id>.sqlite3`). Automatic collection never writes to the
+repository; only recurring, verified, or pinned **Decision**, **Procedure**, and
+**Pitfall** notes (also flagged on the project's **Overview** tab and
+emphasized on the **Knowledge** tab count) that you review in the confirmation
+dialog and explicitly apply via **Apply to repository** are written to
+`AGENTS.md` (with an option to link `@AGENTS.md` in `CLAUDE.md` so Claude Code
+reads it too) or `.operon/prompts/<slug>.md`.
 
 ---
 
