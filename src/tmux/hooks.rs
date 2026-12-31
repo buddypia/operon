@@ -4546,12 +4546,98 @@ pub(crate) fn parse_antigravity_quota(payload: &serde_json::Value) -> Option<Rat
     if five_hour.is_none() && seven_day.is_none() {
         return None;
     }
-    Some(RateLimits {
+    let mut limits = RateLimits {
         five_hour,
         seven_day,
         buckets,
         plan_tier,
-    })
+    };
+    sanitize_rate_limits(&mut limits);
+    Some(limits)
+}
+
+fn is_canonical_bucket_key(key: &str) -> bool {
+    key == "five_hour"
+        || key == "seven_day"
+        || key.starts_with("gemini-")
+        || key.starts_with("3p-")
+        || key.starts_with("five_hour_")
+        || key.starts_with("seven_day_")
+}
+
+fn bucket_preference_cmp(a: &QuotaBucket, b: &QuotaBucket) -> std::cmp::Ordering {
+    is_canonical_bucket_key(&a.key)
+        .cmp(&is_canonical_bucket_key(&b.key))
+        .then_with(|| {
+            a.window
+                .resets_at
+                .is_some()
+                .cmp(&b.window.resets_at.is_some())
+        })
+        .then_with(|| {
+            a.window
+                .resets_at
+                .unwrap_or(0)
+                .cmp(&b.window.resets_at.unwrap_or(0))
+        })
+        .then_with(|| a.window.used_percent.total_cmp(&b.window.used_percent))
+        .then_with(|| a.key.cmp(&b.key))
+}
+
+/// Deduplicate colliding `(pool, label)` quota buckets (e.g. legacy `"5h"` vs
+/// canonical `"gemini-5h"`), sort Antigravity pools deterministically, and
+/// reconcile top-level `five_hour`/`seven_day` with canonical primary buckets.
+pub(crate) fn sanitize_rate_limits(limits: &mut RateLimits) {
+    let mut deduped: Vec<QuotaBucket> = Vec::with_capacity(limits.buckets.len());
+    for bucket in limits.buckets.drain(..) {
+        if let Some(existing) = deduped
+            .iter_mut()
+            .find(|b| b.pool == bucket.pool && b.label == bucket.label)
+        {
+            if bucket_preference_cmp(&bucket, existing) == std::cmp::Ordering::Greater {
+                *existing = bucket;
+            }
+        } else {
+            deduped.push(bucket);
+        }
+    }
+    if deduped
+        .iter()
+        .any(|b| matches!(b.pool.as_deref(), Some("Gemini") | Some("Claude/GPT")))
+    {
+        fn rank(bucket: &QuotaBucket) -> (u8, u8, &str) {
+            let pool_rank = if bucket.pool.as_deref() == Some("Claude/GPT") {
+                1u8
+            } else {
+                0u8
+            };
+            let slot_rank = match bucket.label.as_str() {
+                "5h" => 0u8,
+                "7d" => 1u8,
+                _ => 2u8,
+            };
+            (pool_rank, slot_rank, bucket.key.as_str())
+        }
+        deduped.sort_by(|a, b| rank(a).cmp(&rank(b)));
+    }
+    limits.buckets = deduped;
+
+    if let Some(bucket) = limits
+        .buckets
+        .iter()
+        .find(|b| b.key == "gemini-5h")
+        .or_else(|| limits.buckets.iter().find(|b| b.key == "five_hour"))
+    {
+        limits.five_hour = Some(bucket.window);
+    }
+    if let Some(bucket) = limits
+        .buckets
+        .iter()
+        .find(|b| b.key == "gemini-weekly")
+        .or_else(|| limits.buckets.iter().find(|b| b.key == "seven_day"))
+    {
+        limits.seven_day = Some(bucket.window);
+    }
 }
 
 fn parse_usage_window(window: Option<&serde_json::Value>) -> Option<UsageWindow> {

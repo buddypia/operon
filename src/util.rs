@@ -701,6 +701,48 @@ fn format_reset_clock_detailed_offsets(
     }
 }
 
+/// Compact local 5-hour reset clock for a toolbar chip: `02:33` when within
+/// 24 hours (including across midnight), otherwise `format_reset_clock_compact`.
+#[cfg(test)]
+pub(crate) fn format_five_hour_reset_clock(
+    resets_at: u64,
+    current: u64,
+    offset_secs: i32,
+) -> String {
+    format_five_hour_reset_clock_offsets(resets_at, current, offset_secs, offset_secs)
+}
+
+fn format_five_hour_reset_clock_offsets(
+    resets_at: u64,
+    current: u64,
+    current_offset_secs: i32,
+    reset_offset_secs: i32,
+) -> String {
+    if resets_at.saturating_sub(current) < 86_400 {
+        let (_, _, _, _, rh, rmin) = local_datetime(resets_at, reset_offset_secs);
+        format!("{rh:02}:{rmin:02}")
+    } else {
+        format_reset_clock_compact_offsets(
+            resets_at,
+            current,
+            current_offset_secs,
+            reset_offset_secs,
+        )
+    }
+}
+
+/// Compact 5-hour reset label for a toolbar chip using the cached local
+/// timezone when available, falling back to relative duration.
+pub(crate) fn format_five_hour_reset_chip(resets_at: u64, current: u64) -> String {
+    match local_tz_offset_at(resets_at) {
+        Some(reset_offset) => {
+            let current_offset = local_tz_offset_at(current).unwrap_or(reset_offset);
+            format_five_hour_reset_clock_offsets(resets_at, current, current_offset, reset_offset)
+        }
+        None => time_until_compact_from(resets_at, current),
+    }
+}
+
 /// Compact weekly reset label for a toolbar chip using the cached local
 /// timezone when available, falling back to relative duration.
 pub(crate) fn format_weekly_reset_chip(resets_at: u64, current: u64) -> String {
