@@ -1,0 +1,1371 @@
+{
+  "sourceLanguage" : "ja",
+  "strings" : {
+    "%lld 分" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld min" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 分" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld분" } }
+      }
+    },
+    "%lld 分前" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld min ago" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 分前" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld분 전" } }
+      }
+    },
+    "%lld 日" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld d" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld일" } }
+      }
+    },
+    "%lld 日前" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld d ago" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 日前" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld일 전" } }
+      }
+    },
+    "%lld 時間" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld h" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 時間" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld시간" } }
+      }
+    },
+    "%lld 時間前" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld h ago" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld 時間前" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld시간 전" } }
+      }
+    },
+    "%lld/%lld（%@）%@" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld/%lld %@ %@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld/%lld（%@）%@" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld/%lld(%@) %@" } }
+      }
+    },
+    "5 時間枠" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "5-hour window" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "5 時間枠" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "5시간 한도" } }
+      }
+    },
+    "5 時間・週次のクォータと利用状況を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show 5-hour and weekly quota usage" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "5 時間・週次のクォータと利用状況を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "5시간·주간 할당량 및 사용 현황 표시" } }
+      }
+    },
+    "7 日枠" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "7-day window" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "7 日枠" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "7일 한도" } }
+      }
+    },
+    "Build / Plan / Ask などのエージェントを切替" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch between Build, Plan, Ask, and other agents" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Build / Plan / Ask などのエージェントを切替" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Build / Plan / Ask 등의 에이전트 전환" } }
+      }
+    },
+    "CLAUDE.md や自動メモリを確認・編集" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "View and edit CLAUDE.md and auto memory" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "CLAUDE.md や自動メモリを確認・編集" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "CLAUDE.md 및 자동 메모리 확인·편집" } }
+      }
+    },
+    "CLI 専用・ワークフロー" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "CLI-specific & workflow" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "CLI 専用・ワークフロー" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "CLI 전용 · 워크플로" } }
+      }
+    },
+    "Codex の口調・応答スタイルを選択" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose Codex tone and response style" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Codex の口調・応答スタイルを選択" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Codex 어조와 응답 스타일 선택" } }
+      }
+    },
+    "MCP" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "MCP" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "MCP" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "MCP" } }
+      }
+    },
+    "MCP サーバーと連携ツールを管理" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Manage MCP servers and connected tools" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "MCP サーバーと連携ツールを管理" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "MCP 서버 및 연동 도구 관리" } }
+      }
+    },
+    "MCP サーバーと外部ツールを管理" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Manage MCP servers and external tools" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "MCP サーバーと外部ツールを管理" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "MCP 서버 및 외부 도구 관리" } }
+      }
+    },
+    "MCP サーバーの接続状態とツールを管理" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Manage MCP server status and tools" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "MCP サーバーの接続状態とツールを管理" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "MCP 서버 연결 상태 및 도구 관리" } }
+      }
+    },
+    "MCP サーバー接続状態とツールを確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check MCP server status and tools" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "MCP サーバー接続状態とツールを確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "MCP 서버 연결 상태 및 도구 확인" } }
+      }
+    },
+    "Mac から想定外の応答がありました。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Received an unexpected response from your Mac." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Mac から想定外の応答がありました。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Mac에서 예기치 않은 응답을 받았습니다." } }
+      }
+    },
+    "Mac がリレーに接続していません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Your Mac is not connected to the relay." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Mac がリレーに接続していません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Mac이 릴레이에 연결되어 있지 않습니다." } }
+      }
+    },
+    "Mac の署名を確認できません。もう一度ペアリングしてください。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not verify your Mac's signature. Pair again." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Mac の署名を確認できません。もう一度ペアリングしてください。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Mac의 서명을 확인할 수 없습니다. 다시 페어링해 주세요." } }
+      }
+    },
+    "Web 閲覧・UI 確認・スクショを専用サブエージェントで実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Browse web pages, inspect UI, and capture screenshots via a subagent" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Web 閲覧・UI 確認・スクショを専用サブエージェントで実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "전용 서브에이전트로 웹 탐색·UI 확인·스크린샷 실행" } }
+      }
+    },
+    "あと %lld 分" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld min" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 分" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld분 후" } }
+      }
+    },
+    "あと %lld 日" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld d" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld일 후" } }
+      }
+    },
+    "あと %lld 日 %lld 時間" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld d %lld h" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 日 %lld 時間" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld일 %lld시간 후" } }
+      }
+    },
+    "あと %lld 時間" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld h" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 時間" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld시간 후" } }
+      }
+    },
+    "あと %lld 時間 %lld 分" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld h %lld min" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 時間 %lld 分" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld시간 %lld분 후" } }
+      }
+    },
+    "あと %lld 秒" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in %lld s" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "あと %lld 秒" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%lld초 후" } }
+      }
+    },
+    "やり直し" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Redo" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "やり直し" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "다시 실행" } }
+      }
+    },
+    "アーティファクト" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Artifact" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "アーティファクト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "아티팩트" } }
+      }
+    },
+    "インストール環境や設定の異常を診断" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Diagnose installation and configuration issues" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "インストール環境や設定の異常を診断" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "설치 환경과 설정 이상 진단" } }
+      }
+    },
+    "エージェント" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Agent" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エージェント" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "에이전트" } }
+      }
+    },
+    "エージェントの実行・承認モードを変更" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Change agent execution and approval mode" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エージェントの実行・承認モードを変更" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "에이전트 실행 및 승인 모드 변경" } }
+      }
+    },
+    "クリア" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Clear" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "クリア" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지우기" } }
+      }
+    },
+    "クレジット" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Credits" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "クレジット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "크레딧" } }
+      }
+    },
+    "コスト" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cost" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コスト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "비용" } }
+      }
+    },
+    "コマンドとショートカットの一覧を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show available commands and shortcuts" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コマンドとショートカットの一覧を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "명령어와 단축키 목록 표시" } }
+      }
+    },
+    "コマンド一覧とヘルプを表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show command list and help" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コマンド一覧とヘルプを表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "명령어 목록과 도움말 표시" } }
+      }
+    },
+    "コンテキスト" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Context" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コンテキスト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "컨텍스트" } }
+      }
+    },
+    "コンテキストをクリアして新しいセッションを開始" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Clear context and start a new session" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コンテキストをクリアして新しいセッションを開始" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "컨텍스트를 비우고 새 세션 시작" } }
+      }
+    },
+    "コード" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Code" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コード" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "코드" } }
+      }
+    },
+    "ゴール実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Goal" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゴール実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "목표 실행" } }
+      }
+    },
+    "サブエージェントや並列動作を確認・切替" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Inspect or switch subagents and parallel threads" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "サブエージェントや並列動作を確認・切替" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "서브에이전트 및 병렬 동작 확인·전환" } }
+      }
+    },
+    "スケジュール" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Schedule" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "スケジュール" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "예약" } }
+      }
+    },
+    "スキル" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Skills" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "スキル" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "스킬" } }
+      }
+    },
+    "スウォーム" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Swarm" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "スウォーム" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "스웜" } }
+      }
+    },
+    "セッションのトークン消費量・費用を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show token usage and cost for this session" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "セッションのトークン消費量・費用を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "세션의 토큰 사용량 및 비용 표시" } }
+      }
+    },
+    "セッション履歴を要約してトークンを節約" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Summarize session history to save tokens" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "セッション履歴を要約してトークンを節約" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "세션 기록을 요약해 토큰 절약" } }
+      }
+    },
+    "セッション・履歴" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Session & history" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "セッション・履歴" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "세션 · 기록" } }
+      }
+    },
+    "たった今" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Just now" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "たった今" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "방금" } }
+      }
+    },
+    "タイムライン" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Timeline" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タイムライン" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "타임라인" } }
+      }
+    },
+    "タスク一覧" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tasks" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タスク一覧" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업 목록" } }
+      }
+    },
+    "チームワーク" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Teamwork" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "チームワーク" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "팀워크" } }
+      }
+    },
+    "チャンネル ID が正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The channel ID is not valid." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "チャンネル ID が正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "채널 ID가 올바르지 않습니다." } }
+      }
+    },
+    "ツール実行の許可ルールを確認・変更" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review and edit tool permission rules" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ツール実行の許可ルールを確認・変更" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "도구 실행 허용 규칙 확인·변경" } }
+      }
+    },
+    "ツール実行の自動許可ルールを設定・確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Configure and check automatic tool approval rules" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ツール実行の自動許可ルールを設定・確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "도구 실행 자동 승인 규칙 설정·확인" } }
+      }
+    },
+    "データの形式が正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The data format is not valid." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "データの形式が正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "데이터 형식이 올바르지 않습니다." } }
+      }
+    },
+    "バックグラウンド実行中・完了済みタスクを確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check running and finished background tasks" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "バックグラウンド実行中・完了済みタスクを確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "백그라운드에서 실행 중이거나 완료된 작업 확인" } }
+      }
+    },
+    "パスワードが正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Wrong password." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "パスワードが正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "비밀번호가 올바르지 않습니다." } }
+      }
+    },
+    "パスワードの長さが正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Invalid password length." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "パスワードの長さが正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "비밀번호 길이가 올바르지 않습니다." } }
+      }
+    },
+    "ヒアリング" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Grill me" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ヒアリング" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인터뷰" } }
+      }
+    },
+    "ファイル" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "File" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ファイル" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "파일" } }
+      }
+    },
+    "ファイル指定" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Mention" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ファイル指定" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "파일 지정" } }
+      }
+    },
+    "フォーク" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Fork" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "フォーク" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "포크" } }
+      }
+    },
+    "フル操作" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Full control" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "フル操作" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "전체 제어" } }
+      }
+    },
+    "ブースト" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Boost" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ブースト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "부스트" } }
+      }
+    },
+    "ブラウザ操作" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Browser" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ブラウザ操作" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "브라우저" } }
+      }
+    },
+    "プロバイダと AI モデルを選択して切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Select and switch provider and AI model" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プロバイダと AI モデルを選択して切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "제공자와 AI 모델 선택 및 전환" } }
+      }
+    },
+    "プロジェクトに AGENTS.md の雛形を作成" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Create an AGENTS.md starter in the project" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プロジェクトに AGENTS.md の雛形を作成" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "프로젝트에 AGENTS.md 초안 생성" } }
+      }
+    },
+    "ペアリングリンクが正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The pairing link is not valid." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ペアリングリンクが正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "페어링 링크가 올바르지 않습니다." } }
+      }
+    },
+    "ヘルプ" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Help" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ヘルプ" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "도움말" } }
+      }
+    },
+    "まもなく" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in a moment" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "まもなく" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "곧" } }
+      }
+    },
+    "メモリ" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Memory" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "メモリ" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "메모리" } }
+      }
+    },
+    "モデル" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Model" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデル" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델" } }
+      }
+    },
+    "モデルと推論強度（reasoning effort）を変更" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Change model and reasoning effort" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデルと推論強度（reasoning effort）を変更" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델과 추론 강도(reasoning effort) 변경" } }
+      }
+    },
+    "モデルの推論レベルを調整" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Adjust model reasoning effort level" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデルの推論レベルを調整" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델의 추론 수준 조정" } }
+      }
+    },
+    "モデル・コンテキスト残量・レート制限を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show model, remaining context, and rate limits" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデル・コンテキスト残量・レート制限を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델·컨텍스트 잔량·속도 제한 표시" } }
+      }
+    },
+    "モデル・設定・ツール" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Model, settings & tools" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデル・設定・ツール" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델 · 설정 · 도구" } }
+      }
+    },
+    "リセット済み（次回応答で更新）" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reset (updates on next response)" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リセット済み（次回応答で更新）" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "초기화됨(다음 응답에서 갱신)" } }
+      }
+    },
+    "リポジトリを解析して AGENTS.md を作成・更新" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Analyze the repository to create or update AGENTS.md" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リポジトリを解析して AGENTS.md を作成・更新" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "저장소를 분석해 AGENTS.md 생성·업데이트" } }
+      }
+    },
+    "リポジトリ用の CLAUDE.md を生成" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Generate CLAUDE.md for this repository" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リポジトリ用の CLAUDE.md を生成" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "저장소용 CLAUDE.md 생성" } }
+      }
+    },
+    "リレー URL が正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay URL is not valid." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレー URL が正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 URL이 올바르지 않습니다." } }
+      }
+    },
+    "リレー URL にパスは指定できません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay URL cannot include a path." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレー URL にパスは指定できません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 URL에는 경로를 지정할 수 없습니다." } }
+      }
+    },
+    "リレー URL にユーザー情報・クエリ・# は指定できません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay URL cannot include user info, a query, or #." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレー URL にユーザー情報・クエリ・# は指定できません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 URL에는 사용자 정보, 쿼리 또는 #을 지정할 수 없습니다." } }
+      }
+    },
+    "リレー URL は https:// で始めてください（ループバックのみ http:// 可）。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay URL must start with https:// (http:// is allowed only for loopback)." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレー URL は https:// で始めてください（ループバックのみ http:// 可）。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 URL은 https://로 시작해야 합니다(루프백만 http:// 가능)." } }
+      }
+    },
+    "リレーがエラーを返しました（HTTP %lld）。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay returned an error (HTTP %lld)." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーがエラーを返しました（HTTP %lld）。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이가 오류를 반환했습니다(HTTP %lld)." } }
+      }
+    },
+    "リレーがこの端末を拒否しました。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay rejected this device." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーがこの端末を拒否しました。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이가 이 기기를 거부했습니다." } }
+      }
+    },
+    "リレーが別の URL へ転送しようとしたため、中止しました。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Aborted because the relay tried to redirect to another URL." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーが別の URL へ転送しようとしたため、中止しました。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이가 다른 URL로 리디렉션하려고 해서 중단했습니다." } }
+      }
+    },
+    "リレーの利用上限に達しました。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The relay rate limit has been reached." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーの利用上限に達しました。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 이용 한도에 도달했습니다." } }
+      }
+    },
+    "リレーの応答を読み取れませんでした。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not read the relay's response." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーの応答を読み取れませんでした。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 응답을 읽지 못했습니다." } }
+      }
+    },
+    "リレーへのサインインが必要です。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sign in to the relay is required." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リレーへのサインインが必要です。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "릴레이 로그인이 필요합니다." } }
+      }
+    },
+    "レビュー" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "レビュー" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "리뷰" } }
+      }
+    },
+    "レート制限と利用状況を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show rate limits and usage" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "レート制限と利用状況を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "속도 제한과 사용 현황 표시" } }
+      }
+    },
+    "使用する AI モデルを切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch the active AI model" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "使用する AI モデルを切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용할 AI 모델 전환" } }
+      }
+    },
+    "使用する Claude モデルを切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch the Claude model" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "使用する Claude モデルを切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용할 Claude 모델 전환" } }
+      }
+    },
+    "使用する Grok モデルを選択して切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose and switch the Grok model" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "使用する Grok モデルを選択して切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용할 Grok 모델 선택 및 전환" } }
+      }
+    },
+    "使用量" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Usage" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "使用量" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용량" } }
+      }
+    },
+    "保存済みセッションを検索して切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Search and switch saved sessions" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存済みセッションを検索して切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "저장된 세션을 검색해 전환" } }
+      }
+    },
+    "保存済みの過去セッションを選択して再開" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Select and resume a saved past session" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存済みの過去セッションを選択して再開" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "저장된 이전 세션을 선택해 재개" } }
+      }
+    },
+    "修正や知見を再利用可能なスキル・ルールとして抽出" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Extract fixes and insights into reusable skills and rules" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "修正や知見を再利用可能なスキル・ルールとして抽出" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "수정 사항과 지식을 재사용 가능한 스킬·규칙으로 추출" } }
+      }
+    },
+    "以前のバージョン" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Earlier versions" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "以前のバージョン" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 버전" } }
+      }
+    },
+    "入力したモデル" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Entered models" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "入力したモデル" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "입력한 모델" } }
+      }
+    },
+    "会話を Markdown 形式でエクスポート" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Export conversation as Markdown" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話を Markdown 形式でエクスポート" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화를 Markdown 형식으로 내보내기" } }
+      }
+    },
+    "会話をリセットして新規コンテキストで開始" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reset conversation and start with a fresh context" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話をリセットして新規コンテキストで開始" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화를 초기화하고 새 컨텍스트로 시작" } }
+      }
+    },
+    "会話分岐" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Branch" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話分岐" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 분기" } }
+      }
+    },
+    "会話内のステップやプロンプト履歴へジャンプ" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Jump to a step or prompt in the conversation" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話内のステップやプロンプト履歴へジャンプ" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 내 단계나 프롬프트 기록으로 이동" } }
+      }
+    },
+    "会話履歴を圧縮してコンテキスト容量を解放" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compress conversation history to free context space" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話履歴を圧縮してコンテキスト容量を解放" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 기록을 압축해 컨텍스트 공간 확보" } }
+      }
+    },
+    "会話履歴を要約してコンテキストを圧縮" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Summarize conversation history to compact context" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話履歴を要約してコンテキストを圧縮" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 기록을 요약해 컨텍스트 압축" } }
+      }
+    },
+    "会話履歴を要約してコンテキストを節約" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Summarize conversation history to save context" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話履歴を要約してコンテキストを節約" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 기록을 요약해 컨텍스트 절약" } }
+      }
+    },
+    "会話履歴を要約してコンテキスト容量を解放" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Summarize conversation history to free context space" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "会話履歴を要約してコンテキスト容量を解放" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 기록을 요약해 컨텍스트 용량 확보" } }
+      }
+    },
+    "共有リンク" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Share" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "共有リンク" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "공유 링크" } }
+      }
+    },
+    "再開" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Resume" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "再開" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "재개" } }
+      }
+    },
+    "初期化" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Init" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "初期化" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "초기화" } }
+      }
+    },
+    "処理速度重視の Fast モードを切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Toggle speed-focused Fast mode" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "処理速度重視の Fast モードを切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "처리 속도 중심의 Fast 모드 전환" } }
+      }
+    },
+    "前のターンやチェックポイントまで会話・変更を戻す" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Rewind conversation and changes to an earlier turn or checkpoint" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "前のターンやチェックポイントまで会話・変更を戻す" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 턴이나 체크포인트로 대화·변경 사항 되돌리기" } }
+      }
+    },
+    "前のチェックポイントまで会話・コードを戻す" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Rewind conversation and code to a previous checkpoint" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "前のチェックポイントまで会話・コードを戻す" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 체크포인트로 대화·코드 되돌리기" } }
+      }
+    },
+    "動画" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Video" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "動画" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "동영상" } }
+      }
+    },
+    "圧縮" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compact" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "圧縮" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "압축" } }
+      }
+    },
+    "取り消した応答とファイル変更を復元" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Restore undone responses and file changes" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "取り消した応答とファイル変更を復元" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "취소한 응답과 파일 변경 복원" } }
+      }
+    },
+    "参照させたいファイルやフォルダを会話に添付" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Attach a file or folder for the agent to reference" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "参照させたいファイルやフォルダを会話に添付" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "참조할 파일이나 폴더를 대화에 첨부" } }
+      }
+    },
+    "土" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sat" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "土" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "토" } }
+      }
+    },
+    "大規模・長期プロジェクト向けエージェントチームを起動" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Launch an agent team for large, multi-step projects" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "大規模・長期プロジェクト向けエージェントチームを起動" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대규모·장기 프로젝트용 에이전트 팀 시작" } }
+      }
+    },
+    "実装前に Markdown 計画を確認・承認するモード" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review and approve a Markdown plan before implementing" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実装前に Markdown 計画を確認・承認するモード" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "구현 전에 Markdown 계획을 확인·승인하는 모드" } }
+      }
+    },
+    "実装前に手順と設計を整理するプランモード" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Plan steps and design before implementing" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実装前に手順と設計を整理するプランモード" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "구현 전에 절차와 설계를 정리하는 플랜 모드" } }
+      }
+    },
+    "実装前に調査・設計してレビュー可能な計画を作成" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Research and design a reviewable plan before implementing" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実装前に調査・設計してレビュー可能な計画を作成" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "구현 전에 조사·설계하여 검토 가능한 계획 작성" } }
+      }
+    },
+    "実行モード" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Run mode" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行モード" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "실행 모드" } }
+      }
+    },
+    "対話と承認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Chat & approve" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "対話と承認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화 및 승인" } }
+      }
+    },
+    "対応していないプロトコルのバージョンです（%lld）。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unsupported protocol version (%lld)." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "対応していないプロトコルのバージョンです（%lld）。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지원하지 않는 프로토콜 버전입니다(%lld)." } }
+      }
+    },
+    "差分" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Diff" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "差分" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "차이" } }
+      }
+    },
+    "巻き戻し" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Rewind" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "巻き戻し" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "되감기" } }
+      }
+    },
+    "思考レベル（low〜max）を調整" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Adjust reasoning effort (low–max)" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "思考レベル（low〜max）を調整" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사고 수준(low–max) 조정" } }
+      }
+    },
+    "思考・推論の深さ（low〜max）を設定" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Set thinking and reasoning effort (low–max)" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "思考・推論の深さ（low〜max）を設定" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사고·추론 깊이(low–max) 설정" } }
+      }
+    },
+    "応答スタイル" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Personality" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "応答スタイル" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "응답 스타일" } }
+      }
+    },
+    "推論強度" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Effort" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "推論強度" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "추론 강도" } }
+      }
+    },
+    "指定時刻や定期間隔で同じ会話を自動実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Run this prompt automatically on a timer or schedule" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "指定時刻や定期間隔で同じ会話を自動実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지정 시각이나 주기마다 같은 대화를 자동 실행" } }
+      }
+    },
+    "推奨回答付きの質問で要件・設計を詰める" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Refine requirements and design through guided questions" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "推奨回答付きの質問で要件・設計を詰める" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "추천 답변이 포함된 질문으로 요구사항·설계 구체화" } }
+      }
+    },
+    "新しいセッション" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "New session" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新しいセッション" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "새 세션" } }
+      }
+    },
+    "新規チャット" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "New chat" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規チャット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "새 채팅" } }
+      }
+    },
+    "日" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sun" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "일" } }
+      }
+    },
+    "最新" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Latest" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "最新" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "최신" } }
+      }
+    },
+    "月" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Mon" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "月" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "월" } }
+      }
+    },
+    "木" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Thu" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "木" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "목" } }
+      }
+    },
+    "未コミット変更のコードレビューを実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Run a code review on uncommitted changes" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "未コミット変更のコードレビューを実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "커밋되지 않은 변경 사항 코드 리뷰 실행" } }
+      }
+    },
+    "未コミットの変更差分を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show uncommitted changes diff" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "未コミットの変更差分を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "커밋되지 않은 변경 차이 표시" } }
+      }
+    },
+    "未追跡ファイルを含む Git 差分を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show Git diff including untracked files" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "未追跡ファイルを含む Git 差分を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "추적되지 않은 파일을 포함한 Git diff 표시" } }
+      }
+    },
+    "暗号化されたデータを読み取れません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not read the encrypted data." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "暗号化されたデータを読み取れません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "암호화된 데이터를 읽을 수 없습니다." } }
+      }
+    },
+    "書き出し" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Export" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "書き出し" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "내보내기" } }
+      }
+    },
+    "書き込み権限と承認ポリシーを切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch write permissions and approval policy" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "書き込み権限と承認ポリシーを切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "쓰기 권한 및 승인 정책 전환" } }
+      }
+    },
+    "水" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Wed" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "水" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "수" } }
+      }
+    },
+    "火" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tue" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "火" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "화" } }
+      }
+    },
+    "状態" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Status" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "状態" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "상태" } }
+      }
+    },
+    "画像" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Image" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "画像" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이미지" } }
+      }
+    },
+    "直前の応答と関連するファイル変更を取り消す" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Undo the last response and related file changes" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "直前の応答と関連するファイル変更を取り消す" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "직전 응답과 관련 파일 변경 취소" } }
+      }
+    },
+    "目標を達成・検証するまで自律的に継続" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Continue autonomously until the goal is achieved and verified" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "目標を達成・検証するまで自律的に継続" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "목표를 달성·검증할 때까지 자율적으로 계속 실행" } }
+      }
+    },
+    "権限" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Permissions" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "権限" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "권한" } }
+      }
+    },
+    "自動承認・確認ポリシーを確認・変更" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review and change auto-approval policies" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "自動承認・確認ポリシーを確認・変更" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "자동 승인·확인 정책 확인 및 변경" } }
+      }
+    },
+    "計画" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Plan" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "計画" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "계획" } }
+      }
+    },
+    "認証・モデル・ターン数・使用量を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show auth, model, turn count, and usage" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "認証・モデル・ターン数・使用量を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인증·모델·턴 수·사용량 표시" } }
+      }
+    },
+    "設定診断" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Debug config" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "設定診断" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "설정 진단" } }
+      }
+    },
+    "試行回数が多すぎます。%lld 秒後にやり直してください。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Too many attempts. Try again in %lld s." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "試行回数が多すぎます。%lld 秒後にやり直してください。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "시도가 너무 많습니다. %lld초 후에 다시 시도하세요." } }
+      }
+    },
+    "読み取り専用" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Read-only" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "読み取り専用" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "읽기 전용" } }
+      }
+    },
+    "読み込み済みのスキル一覧を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show loaded skills" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "読み込み済みのスキル一覧を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "불러온 스킬 목록 표시" } }
+      }
+    },
+    "診断" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Doctor" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "診断" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "진단" } }
+      }
+    },
+    "過去のセッションを選択して再開" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose a past session to resume" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "過去のセッションを選択して再開" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 세션을 선택해 재개" } }
+      }
+    },
+    "適用中の config.toml レイヤーと環境を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show active config.toml layers and environment" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "適用中の config.toml レイヤーと環境を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "적용 중인 config.toml 레이어와 환경 표시" } }
+      }
+    },
+    "金" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Fri" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "金" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "금" } }
+      }
+    },
+    "鍵の長さが正しくありません。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The key length is not valid." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "鍵の長さが正しくありません。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "키 길이가 올바르지 않습니다." } }
+      }
+    },
+    "音声" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Audio" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "音声" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오디오" } }
+      }
+    },
+    "順序の合わないデータを受け取りました。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Received out-of-order data." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "順序の合わないデータを受け取りました。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "순서가 맞지 않는 데이터를 받았습니다." } }
+      }
+    },
+    "高速モード" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Fast" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "高速モード" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "고속 모드" } }
+      }
+    },
+    "高速応答モードのオン・オフを切り替え" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Toggle fast response mode" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "高速応答モードのオン・オフを切り替え" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "고속 응답 모드 켜기/끄기" } }
+      }
+    },
+    "変更内容やコードのレビューを実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review recent changes and code" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "変更内容やコードのレビューを実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "변경 내용과 코드 리뷰 실행" } }
+      }
+    },
+    "変更内容のコードレビューを実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Run a code review on the changes" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "変更内容のコードレビューを実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "변경 내용에 대한 코드 리뷰 실행" } }
+      }
+    },
+    "変更前に実装計画を作成するプランモードへ移行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch to plan mode to draft an implementation plan first" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "変更前に実装計画を作成するプランモードへ移行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "변경 전에 구현 계획을 세우는 플랜 모드로 전환" } }
+      }
+    },
+    "学習・保存" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Learn" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "学習・保存" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "학습·저장" } }
+      }
+    },
+    "複雑な課題に深い推論とマルチエージェント連携を適用" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Apply deep reasoning and multi-agent coordination to complex problems" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "複雑な課題に深い推論とマルチエージェント連携を適用" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "복잡한 문제에 깊은 추론과 멀티 에이전트 협업 적용" } }
+      }
+    },
+    "複数エージェントで並列作業・検証を実行" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Run parallel work and verification with multiple agents" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "複数エージェントで並列作業・検証を実行" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "여러 에이전트로 병렬 작업·검증 실행" } }
+      }
+    },
+    "元に戻す" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Undo" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "元に戻す" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "실행 취소" } }
+      }
+    },
+    "個人用 AI クレジット残量を確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check personal AI credit balance" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "個人用 AI クレジット残量を確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "개인 AI 크레딧 잔액 확인" } }
+      }
+    },
+    "利用可能なカスタムスキル一覧を確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "View available custom skills" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "利用可能なカスタムスキル一覧を確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용 가능한 커스텀 스킬 목록 확인" } }
+      }
+    },
+    "利用可能なコマンドとショートカットを表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show available commands and shortcuts" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "利用可能なコマンドとショートカットを表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용 가능한 명령어와 단축키 표시" } }
+      }
+    },
+    "利用可能なスキル一覧を確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "View available skills" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "利用可能なスキル一覧を確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용 가능한 스킬 목록 확인" } }
+      }
+    },
+    "利用可能なスキル一覧を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show available skills" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "利用可能なスキル一覧を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용 가능한 스킬 목록 표시" } }
+      }
+    },
+    "接続状態やトークン使用量を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show connection status and token usage" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続状態やトークン使用量を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "연결 상태와 토큰 사용량 표시" } }
+      }
+    },
+    "キー割り当てとコマンド一覧を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show key bindings and command list" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "キー割り当てとコマンド一覧を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "키 바인딩과 명령어 목록 표시" } }
+      }
+    },
+    "現在のコンテキスト使用量の内訳を表示" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show current context window usage breakdown" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在のコンテキスト使用量の内訳を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 컨텍스트 사용량 세부 내역 표시" } }
+      }
+    },
+    "現在のコンテキストから別ブランチへ分岐" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Branch from the current context" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在のコンテキストから別ブランチへ分岐" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 컨텍스트에서 다른 브랜치로 분기" } }
+      }
+    },
+    "現在のコード差分をレビューして問題点を抽出" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Review the current diff and identify issues" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在のコード差分をレビューして問題点を抽出" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 코드 diff를 리뷰해 문제점 추출" } }
+      }
+    },
+    "現在のセッションを複製して別セッション化" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Duplicate the current session into a new one" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在のセッションを複製して別セッション化" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 세션을 복제해 새 세션으로 분리" } }
+      }
+    },
+    "現在の会話をクリアして新しいセッションを開始" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Clear the current conversation and start a new session" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在の会話をクリアして新しいセッションを開始" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 대화를 지우고 새 세션 시작" } }
+      }
+    },
+    "現在の会話を独立した別スレッドへ分岐" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Fork the current conversation into an independent thread" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在の会話を独立した別スレッドへ分岐" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 대화를 독립된 새 스레드로 분기" } }
+      }
+    },
+    "現在の会話を閉じて新しいチャットを開始" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Close the current conversation and start a new chat" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在の会話を閉じて新しいチャットを開始" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 대화를 닫고 새 채팅 시작" } }
+      }
+    },
+    "現在の会話の共有 URL を生成" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Generate a shareable URL for this conversation" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "現在の会話の共有 URL を生成" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "현재 대화의 공유 URL 생성" } }
+      }
+    },
+    "生成された計画書・成果物を確認" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Inspect generated plans and artifacts" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "生成された計画書・成果物を確認" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "생성된 계획서·결과물 확인" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

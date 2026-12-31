@@ -995,8 +995,8 @@ account's folder stays.
 **Remote access**: off until you tick **Enable remote access from mobile**. It lets
 the [iPhone app](../ios/README.md) or the mobile web app reach your sessions through
 a relay you deploy yourself ([relay guide](../relay/README.md)). The mobile web app
-follows the browser's language: Japanese, English, or Korean (Japanese for any other).
-The iPhone and iPad app is in Japanese only.
+and the iPhone and iPad app follow the device/browser language: Japanese, English,
+or Korean (Japanese for any other).
 
 1. Enter the **Relay URL** and save. A relay that has an owner login also needs the
    **Deploy token (optional)**.

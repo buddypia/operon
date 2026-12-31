@@ -15,8 +15,8 @@ Operon は、Claude Code、Codex CLI、Antigravity CLI、OpenCode、Grok Build �
 エージェントは 1 つずつ専用の `tmux` セッションで動くので、アプリを終了しても作業は続き、
 どのターミナルからでも attach できます。
 
-Operon にはテレメトリもアカウントもクラウドサービスもありません。Mac アプリとモバイル Web アプリの画面は
-日本語・英語・韓国語に対応しています。iPhone・iPad アプリの表示は日本語だけです。
+Operon にはテレメトリもアカウントもクラウドサービスもありません。Mac アプリ、モバイル Web アプリ、
+iPhone・iPad アプリの画面は日本語・英語・韓国語に対応しています。
 
 ![Operon のホーム: 全プロジェクトのセッションを要対応・実行中・アイドルで一覧](docs/images/01-home.png)
 

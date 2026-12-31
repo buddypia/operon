@@ -15,9 +15,8 @@ Claude Code, Codex CLI, Antigravity CLI, OpenCode, Grok Build, or any custom
 agent across all of your projects. Each agent runs in its own `tmux` session, so
 the work outlives the app and stays attachable from any terminal.
 
-Operon has no telemetry, no account, and no cloud service. The Mac app and the
-mobile web app speak English, Japanese, and Korean. The iPhone and iPad app is in
-Japanese only.
+Operon has no telemetry, no account, and no cloud service. The Mac app, the
+mobile web app, and the iPhone and iPad app speak English, Japanese, and Korean.
 
 ![Operon home: sessions waiting on you, running, and idle across every project](docs/images/01-home.png)
 

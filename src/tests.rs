@@ -161330,6 +161330,169 @@ fn status_440_the_opencode_plugin_leaves_the_others_alone() {
     fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+pub(crate) fn ios_175_string_catalogs_are_valid_and_aligned_with_mac_terminology() {
+    fn extract_printf_specifiers(text: &str) -> Vec<String> {
+        let mut specs = Vec::new();
+        let bytes = text.as_bytes();
+        let mut idx = 0;
+        while idx < bytes.len() {
+            if bytes[idx] != b'%' {
+                idx += 1;
+                continue;
+            }
+            if bytes.get(idx + 1) == Some(&b'%') {
+                idx += 2;
+                continue;
+            }
+            let mut pos = idx + 1;
+            let mut digit_pos = pos;
+            while digit_pos < bytes.len() && bytes[digit_pos].is_ascii_digit() {
+                digit_pos += 1;
+            }
+            if digit_pos > pos && bytes.get(digit_pos) == Some(&b'$') {
+                pos = digit_pos + 1;
+            }
+            while pos < bytes.len() && matches!(bytes[pos], b'+' | b'-' | b' ' | b'#' | b'0') {
+                pos += 1;
+            }
+            while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'.') {
+                pos += 1;
+            }
+            let mut conv = String::new();
+            while pos < bytes.len() && matches!(bytes[pos], b'l' | b'h' | b'z') {
+                conv.push(char::from(bytes[pos]));
+                pos += 1;
+            }
+            if pos < bytes.len() {
+                conv.push(char::from(bytes[pos]));
+                specs.push(conv);
+                pos += 1;
+            }
+            idx = pos;
+        }
+        specs.sort();
+        specs
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog_paths = [
+        "ios/OperonRemoteApp/Localizable.xcstrings",
+        "ios/OperonRemoteApp/InfoPlist.xcstrings",
+        "ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings",
+    ];
+
+    let mut catalogs: HashMap<&str, serde_json::Value> = HashMap::new();
+    for rel in catalog_paths {
+        let full = manifest_dir.join(rel);
+        let raw = fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON in {rel}: {e}"));
+        assert_eq!(parsed["sourceLanguage"].as_str(), Some("ja"), "{rel}");
+        let strings = parsed["strings"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{rel} missing strings object"));
+        assert!(!strings.is_empty(), "{rel} strings empty");
+
+        for (key, entry) in strings {
+            if entry.get("shouldTranslate").and_then(|v| v.as_bool()) == Some(false) {
+                continue;
+            }
+            let locs = entry["localizations"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{rel} key {key:?} missing localizations"));
+            let mut spec_sets = Vec::new();
+            for lang in ["ja", "en", "ko"] {
+                let value = locs
+                    .get(lang)
+                    .and_then(|l| l.get("stringUnit"))
+                    .and_then(|su| su.get("value"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("{rel} key {key:?} missing {lang}.stringUnit.value"));
+                assert!(
+                    !value.trim().is_empty(),
+                    "{rel} key {key:?} has empty {lang} translation"
+                );
+                spec_sets.push((lang, extract_printf_specifiers(value)));
+            }
+            assert_eq!(
+                spec_sets[0].1, spec_sets[1].1,
+                "{rel} key {key:?} format specifier mismatch ja vs en"
+            );
+            assert_eq!(
+                spec_sets[0].1, spec_sets[2].1,
+                "{rel} key {key:?} format specifier mismatch ja vs ko"
+            );
+        }
+        catalogs.insert(rel, parsed);
+    }
+
+    let app_strings = catalogs["ios/OperonRemoteApp/Localizable.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+    let kit_strings = catalogs
+        ["ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+
+    for key in [
+        "要対応",
+        "実行中",
+        "アイドル",
+        "未開始",
+        "設定",
+        "ファイル",
+        "ターミナル",
+        "承認",
+        "拒否",
+        "新しいセッション",
+        "利用上限に達しています。",
+    ] {
+        let mac_en = translation_for(Language::En, key).unwrap();
+        let mac_ko = translation_for(Language::Ko, key).unwrap();
+        let ios_en = app_strings[key]["localizations"]["en"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        let ios_ko = app_strings[key]["localizations"]["ko"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        assert_eq!(ios_en, mac_en, "EN mismatch for {key}");
+        assert_eq!(ios_ko, mac_ko, "KO mismatch for {key}");
+    }
+
+    assert_eq!(
+        app_strings["差分"]["localizations"]["en"]["stringUnit"]["value"].as_str(),
+        Some("Diff")
+    );
+    assert_eq!(
+        app_strings["差分"]["localizations"]["ko"]["stringUnit"]["value"].as_str(),
+        Some("차이")
+    );
+
+    for key in [
+        "読み取り専用",
+        "対話と承認",
+        "フル操作",
+        "新しいセッション",
+        "モデル",
+        "以前のバージョン",
+        "最新",
+        "入力したモデル",
+    ] {
+        let mac_en = translation_for(Language::En, key).unwrap();
+        let mac_ko = translation_for(Language::Ko, key).unwrap();
+        let kit_en = kit_strings[key]["localizations"]["en"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        let kit_ko = kit_strings[key]["localizations"]["ko"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap();
+        assert_eq!(kit_en, mac_en, "Kit EN mismatch for {key}");
+        assert_eq!(kit_ko, mac_ko, "Kit KO mismatch for {key}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Change 442: built-in workflow playbooks and Knowledge promotion proposals.
 

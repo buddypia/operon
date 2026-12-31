@@ -73,7 +73,10 @@ final class SecurityHardeningTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RedirectStubURLProtocol.self]
         let session = URLSession(configuration: config, delegate: RelayNoRedirectDelegate(), delegateQueue: nil)
-        let client = RelayAuthClient(session: session)
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
+        let client = RelayAuthClient(session: session, locale: ja)
 
         do {
             _ = try await client.fetchStatus(relayOrigin: "http://evil.example", bearerToken: "secret")
@@ -91,10 +94,11 @@ final class SecurityHardeningTests: XCTestCase {
             )
             XCTFail("Expected invalidPassword for oversized password")
         } catch let error as RelayAuthError {
-            guard case .invalidPassword = error else {
+            guard case .invalidPassword(let msg) = error else {
                 XCTFail("Unexpected RelayAuthError: \(error)")
                 return
             }
+            XCTAssertEqual(msg, "パスワードの長さが正しくありません。")
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
@@ -110,5 +114,38 @@ final class SecurityHardeningTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+
+        do {
+            _ = try await client.fetchStatus(
+                relayOrigin: "https://relay.example.workers.dev",
+                bearerToken: "bearer-should-not-redirect",
+                locale: en
+            )
+            XCTFail("Expected redirect refusal")
+        } catch let error as RelayAuthError {
+            XCTAssertEqual(error, .serverError("Aborted because the relay tried to redirect to another URL."))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await client.fetchStatus(
+                relayOrigin: "https://relay.example.workers.dev",
+                bearerToken: "bearer-should-not-redirect",
+                locale: ko
+            )
+            XCTFail("Expected redirect refusal")
+        } catch let error as RelayAuthError {
+            XCTAssertEqual(error, .serverError("릴레이가 다른 URL로 리디렉션하려고 해서 중단했습니다."))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(RelayAuthError.invalidUrl.errorDescription(locale: ja), "リレー URL が正しくありません。")
+        XCTAssertEqual(RelayAuthError.invalidUrl.errorDescription(locale: en), "The relay URL is not valid.")
+        XCTAssertEqual(RelayAuthError.invalidUrl.errorDescription(locale: ko), "릴레이 URL이 올바르지 않습니다.")
+        XCTAssertEqual(RelayAuthError.rateLimited(retryAfterSec: 30).errorDescription(locale: ja), "試行回数が多すぎます。30 秒後にやり直してください。")
+        XCTAssertEqual(RelayAuthError.rateLimited(retryAfterSec: 30).errorDescription(locale: en), "Too many attempts. Try again in 30 s.")
+        XCTAssertEqual(RelayAuthError.rateLimited(retryAfterSec: 30).errorDescription(locale: ko), "시도가 너무 많습니다. 30초 후에 다시 시도하세요.")
     }
 }
