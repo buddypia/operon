@@ -2,7 +2,7 @@
 #
 # Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
 # the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
-digest: "f4ed14ab8ac7ef2a"
+digest: "d4dd68d8378d424b"
 
 obligations:
   - F1 empirical-test :: cargo test --locked auto_cleanup_452_stops_abandoned_unread_waiting_hidden_and_unowned_port_sessions

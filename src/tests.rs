@@ -135546,7 +135546,7 @@ fn crowded_toolbar_393(width: f32) -> (f32, Vec<egui::Rect>, Vec<(String, egui::
 pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
     for language in [Language::Ja, Language::En, Language::Ko] {
         crate::i18n::with_test_language(language, || {
-            for width in [1100.0, 1280.0, 1440.0, 2000.0] {
+            for width in [1100.0, 1280.0, 1440.0, 2000.0, 2200.0] {
                 let (tab_right, chips, more) = crowded_toolbar_393(width);
                 let left = chips
                     .iter()
@@ -135568,7 +135568,7 @@ pub(crate) fn overlap_393_usage_chips_keep_clear_of_the_tabs() {
                     assert_eq!(counted, [format!("+{hidden}")], "{language:?} at {width}");
                 }
             }
-            let (_, chips, more) = crowded_toolbar_393(2000.0);
+            let (_, chips, more) = crowded_toolbar_393(2200.0);
             assert_eq!(
                 (chips.len(), more.len()),
                 (6, 0),
