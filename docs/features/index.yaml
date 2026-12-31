@@ -119,7 +119,7 @@ features:
     screen: session
     domain: agents
     summary: Claude Code・Codex・Antigravity の過去の会話を検出して再開し、OpenCode・Grok Build を含むどの CLI にも引き継ぐ。履歴の全文検索もある。
-    paths: src/history.rs src/cli.rs src/transcript.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/agents/settings.rs src/ui/dialog.rs
+    paths: src/history.rs src/cli.rs src/transcript.rs src/app/history_cli.rs src/app/screens.rs src/app/dialogs.rs src/app.rs src/agents/settings.rs src/ui/dialog.rs
     keywords: handoff history transcript restore codex claude antigravity shared-session archive 履歴
     manual: 6. CLI をまたぐ Handoff
 

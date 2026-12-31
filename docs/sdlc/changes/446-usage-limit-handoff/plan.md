@@ -15,7 +15,8 @@
 | `src/history.rs` | `can_handoff_from_provider` (Claude/Codex/Gemini) |
 | `src/app/usage_limit.rs` | `HandoffExecutionOptions`, inline `ui_usage_limit_banner` using `ICON_RESTORE` |
 | `src/app.rs` | Banner state (`dismissed_usage_limits`, `usage_limit_target_choices`), `*_with_options` handoff methods, locked binding validation, `account_ready_to_launch` preflight, allowed worktree preservation, Claude-only guard, state cleanup |
-| `src/app/screens.rs` | Render `self.ui_usage_limit_banner(ui, session_id)` in the session header |
+| `src/app/screens.rs` | Render `self.ui_usage_limit_banner(ui, session_id)` in the session header; move `ui_history_cli_section` and `ui_cli_sessions` into `src/app/history_cli.rs` to stay under the 9500-line ceiling |
+| `src/app/history_cli.rs` | Host `ui_history_cli_section` and `ui_cli_sessions` extracted verbatim from `src/app/screens.rs` |
 | `src/i18n_tables.rs` | Add 8 sorted EN/KO translation rows for usage-limit banner copy |
 | `docs/features/domains.yaml`, `docs/features/index.yaml`, `docs/features/status-detection/spec.md`, `docs/features/history-handoff/spec.md` | Record usage-limit detection and handoff behaviour |
 | `src/tests.rs` | Add 4 tests (`usage_limit_446_*`) covering quota detection, locked bindings, worktree preservation, unready-account refusal, and cleanup |

@@ -50,6 +50,7 @@
   - `src/cli.rs::snapshot_native_transcript`, `shared_session_archive_directory`, `create_private_directory`: the archive on disk.
   - `src/cli.rs::check_transcript_resume_readiness`, `recover_managed_claude_session_in`, `recover_managed_claude_session_in_workspaces`, `recover_managed_codex_session_in_workspaces`, `recover_managed_antigravity_session_in_workspaces`, `recover_managed_opencode_session_in`, `opencode_session_directory_in`, `claude_transcript_path_in_workspaces`, `registered_claude_conversation_in_workspaces`, `corrected_managed_claude_conversation_in`, `corrected_managed_claude_conversation_in_workspaces`, `read_claude_session_registry_in`: resume safety and identity.
   - `src/app.rs::handoff_cli_session`: the app entry for both menus.
+  - `src/app/history_cli.rs::ui_history_cli_section`, `ui_cli_sessions`: the CLI session discovery section and per-session resume/handoff cards.
   - `src/agents/settings.rs::handoff_menu_label`: the menu label.
 - Tests:
   - `compact_handoff_bundle_bounds_turns_and_bytes_and_strips_tool_spam`: turn, byte and plumbing limits.

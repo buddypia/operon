@@ -13,6 +13,7 @@ pub(crate) mod dialogs;
 pub(crate) use compare::*;
 pub(crate) mod dock_badge;
 pub(crate) mod folder_picker;
+pub(crate) mod history_cli;
 pub(crate) mod idle_stop;
 mod keymap;
 pub(crate) mod knowledge;
