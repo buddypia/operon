@@ -66,13 +66,16 @@ struct PairingView: View {
                 .operonCard()
 
                 if case .checkingAuth = manager.phase {
-                    statusBanner("認証状態を確認しています…", color: OperonPalette.warning)
+                    statusBanner(String(localized: "認証状態を確認しています…"), color: OperonPalette.warning)
                 } else if case .connecting = manager.phase {
                     statusBanner(manager.phase.label, color: OperonPalette.warning)
                 } else if case .error(let msg) = manager.phase {
                     statusBanner(msg, color: OperonPalette.danger)
                 } else if case .revoked = manager.phase {
-                    statusBanner("Mac 側でこの端末の接続が取り消されました。新しい QR コードを読み取って、もう一度ペアリングしてください。", color: OperonPalette.danger)
+                    statusBanner(
+                        String(localized: "Mac 側でこの端末の接続が取り消されました。新しい QR コードを読み取って、もう一度ペアリングしてください。"),
+                        color: OperonPalette.danger
+                    )
                 }
             }
             .frame(maxWidth: 520, alignment: .leading)

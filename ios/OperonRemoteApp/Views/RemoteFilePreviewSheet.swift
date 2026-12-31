@@ -350,7 +350,7 @@ struct RemoteFilePreviewSheet: View {
                         showHtmlSource.toggle()
                     } label: {
                         Label(
-                            showHtmlSource ? "プレビュー" : "ソース",
+                            showHtmlSource ? String(localized: "プレビュー") : String(localized: "ソース"),
                             systemImage: showHtmlSource ? "safari" : "chevron.left.forwardslash.chevron.right"
                         )
                     }
@@ -358,7 +358,7 @@ struct RemoteFilePreviewSheet: View {
                 if let text = loadedText ?? utf8FallbackText {
                     Button {
                         OperonClipboard.copyExpiring(text)
-                        copiedToast = "内容をコピーしました（60 秒後に自動消去）。"
+                        copiedToast = String(localized: "内容をコピーしました（60 秒後に自動消去）。")
                     } label: {
                         Label("コピー", systemImage: "doc.on.doc")
                     }
@@ -421,7 +421,7 @@ struct RemoteFilePreviewSheet: View {
                     } else {
                         if let b64 = chunk.dataB64, !b64.isEmpty {
                             guard let decoded = Data(base64Encoded: b64) else {
-                                throw RemoteActionError(code: "INVALID_DATA", message: "ファイルを読み込めませんでした。")
+                                throw RemoteActionError(code: "INVALID_DATA", message: String(localized: "ファイルを読み込めませんでした。"))
                             }
                             binaryBuffer.append(decoded)
                         }

@@ -148,12 +148,64 @@ final class AccountUsageTests: XCTestCase {
         XCTAssertEqual(entry.recentTokensLabeled()?.tokens, 600)
         XCTAssertEqual(entry.providerTokens?.last5h.cacheHitPercent, 80)
 
+        let ja = Locale(identifier: "ja")
         let tokyo = TimeZone(secondsFromGMT: 9 * 3600)!
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo), "15 分")
-        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: tokyo), "まもなく")
-        XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now - 1, now: now, timeZone: tokyo), "リセット済み（次回応答で更新）")
-        XCTAssertTrue(AccountUsageFormat.detailedReset(resetsAt: now + 7_260, now: now, timeZone: tokyo).contains("あと 2 時間 1 分"))
-        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now), "3 分前")
-        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 30, now: now), "たった今")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "15 分")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: tokyo, locale: ja), "まもなく")
+        XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now - 1, now: now, timeZone: tokyo, locale: ja), "リセット済み（次回応答で更新）")
+        XCTAssertTrue(AccountUsageFormat.detailedReset(resetsAt: now + 7_260, now: now, timeZone: tokyo, locale: ja).contains("あと 2 時間 1 分"))
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now, locale: ja), "3 分前")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 30, now: now, locale: ja), "たった今")
+    }
+
+    func testAccountUsageFormattingLocalization() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
+        let utc = TimeZone(secondsFromGMT: 0)!
+        // 2023-11-14 22:13:20 UTC (Tuesday)
+        let now: UInt64 = 1_700_000_000
+        // +2 days 1 hour -> 2023-11-16 23:13:20 UTC (Thursday)
+        let weeklyReset = now + 2 * 86_400 + 3_600
+
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("5h", locale: ja), "5 時間枠")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("5h", locale: en), "5-hour window")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("5h", locale: ko), "5시간 한도")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("7d", locale: ja), "7 日枠")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("7d", locale: en), "7-day window")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("7d", locale: ko), "7일 한도")
+        XCTAssertEqual(AccountUsageFormat.bucketLabel("custom", locale: en), "custom")
+
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: utc, locale: en), "in a moment")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now, now: now, isWeekly: false, timeZone: utc, locale: ko), "곧")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: en), "15 min")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: now + 900, now: now, isWeekly: false, timeZone: utc, locale: ko), "15분")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: ja), "木 23:13")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: en), "Thu 23:13")
+        XCTAssertEqual(AccountUsageFormat.compactReset(resetsAt: weeklyReset, now: now, isWeekly: true, timeZone: utc, locale: ko), "목 23:13")
+
+        XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now, now: now, timeZone: utc, locale: en), "Reset (updates on next response)")
+        XCTAssertEqual(AccountUsageFormat.detailedReset(resetsAt: now, now: now, timeZone: utc, locale: ko), "초기화됨(다음 응답에서 갱신)")
+        XCTAssertEqual(
+            AccountUsageFormat.detailedReset(resetsAt: weeklyReset, now: now, timeZone: utc, locale: ja),
+            "11/16（木）23:13 · あと 2 日 1 時間"
+        )
+        XCTAssertEqual(
+            AccountUsageFormat.detailedReset(resetsAt: weeklyReset, now: now, timeZone: utc, locale: en),
+            "11/16 Thu 23:13 · in 2 d 1 h"
+        )
+        XCTAssertEqual(
+            AccountUsageFormat.detailedReset(resetsAt: weeklyReset, now: now, timeZone: utc, locale: ko),
+            "11/16(목) 23:13 · 2일 1시간 후"
+        )
+
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 10, now: now, locale: en), "Just now")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 10, now: now, locale: ko), "방금")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now, locale: en), "3 min ago")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 180, now: now, locale: ko), "3분 전")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 7_200, now: now, locale: en), "2 h ago")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 7_200, now: now, locale: ko), "2시간 전")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 172_800, now: now, locale: en), "2 d ago")
+        XCTAssertEqual(AccountUsageFormat.relativeAge(recordedAt: now - 172_800, now: now, locale: ko), "2일 전")
     }
 }

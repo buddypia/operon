@@ -28,7 +28,11 @@ struct WorkspaceHeading: View {
             }
             .disabled(!canFold)
             .accessibilityHidden(!canFold)
-            .accessibilityLabel("\(name) を\(expanded ? "折りたたむ" : "展開する")")
+            .accessibilityLabel(
+                expanded
+                    ? String(localized: "\(name) を折りたたむ")
+                    : String(localized: "\(name) を展開する")
+            )
             Button(action: open) {
                 FolderStatusRow(name: name, appearance: appearance, fallback: fallback,
                                 counts: counts, caption: caption, selected: selected)
@@ -263,7 +267,7 @@ struct SessionRow: View {
     private var subtitle: String {
         var parts = [agentLabel(session.agent)]
         if let branch = session.branch, !branch.isEmpty { parts.append(branch) }
-        if let pct = session.context_percent { parts.append("ctx \(pct)%") }
+        if let pct = session.context_percent { parts.append(String(localized: "ctx \(Int(pct))%")) }
         return parts.joined(separator: " · ")
     }
 }

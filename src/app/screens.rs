@@ -1225,12 +1225,17 @@ impl OperonApp {
             }
             ui.add_space(SPACE_MD);
         }
+        if project.has_folder() {
+            self.ensure_knowledge_loaded(project.id);
+        }
         tab_bar(ui, palette, |ui| {
             for tab in ProjectTab::all() {
                 let count = self.project_tab_count(tab, project.id);
-                // Only uncommitted changes ask to be looked at; a worktree or
-                // PR count is information, not a call to act.
-                let emphasise = tab == ProjectTab::Git;
+                // Uncommitted changes and pending Knowledge promotion proposals
+                // ask to be looked at; worktree or PR counts are information.
+                let emphasise = tab == ProjectTab::Git
+                    || (tab == ProjectTab::Knowledge
+                        && self.knowledge_proposal_count(project.id) > 0);
                 if tab_item_with_count(
                     ui,
                     palette,
@@ -1793,6 +1798,25 @@ impl OperonApp {
                 number_tile(column, palette, label, count, palette.text_strong);
             }
         });
+        let proposal_count = self.knowledge_proposal_count(project.id);
+        if proposal_count > 0 {
+            ui.add_space(SPACE_SM);
+            wide_card(ui, palette, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(ICON_KNOWLEDGE).color(palette.accent_text));
+                    ui.label(
+                        RichText::new(tf!(
+                            "ルール反映の提案が {count} 件あります",
+                            count = proposal_count
+                        ))
+                        .color(palette.text_strong),
+                    );
+                    if secondary_button(ui, tr("ナレッジで確認")).clicked() {
+                        self.project_tab = ProjectTab::Knowledge;
+                    }
+                });
+            });
+        }
         ui.add_space(SPACE_MD);
         if icon_text_button(ui, ICON_ADD, tr("新しいセッション")).clicked() {
             self.open_project_session_setup(project.id);
@@ -1892,12 +1916,49 @@ impl OperonApp {
         );
         ui.horizontal_wrapped(|ui| {
             named_menu(ui, tr("テンプレートを挿入"), |ui| {
+                let templates = self
+                    .cached_prompt_templates_for(project.folder_path())
+                    .to_vec();
+                let is_classic = |t: &PromptTemplate| {
+                    !t.is_custom
+                        && matches!(
+                            t.id.as_str(),
+                            "review-diff" | "fix-ci" | "resolve-conflicts" | "write-tests"
+                        )
+                };
+                let custom: Vec<&PromptTemplate> =
+                    templates.iter().filter(|t| t.is_custom).collect();
+                let classic: Vec<&PromptTemplate> =
+                    templates.iter().filter(|t| is_classic(t)).collect();
+                let workflows: Vec<&PromptTemplate> = templates
+                    .iter()
+                    .filter(|t| !t.is_custom && !is_classic(t))
+                    .collect();
                 let mut chosen = None;
-                for t in self.cached_prompt_templates_for(project.folder_path()) {
-                    if ui.button(&t.title).clicked() {
-                        chosen = Some(t.content.clone());
-                        ui.close();
-                    }
+                let mut render_group =
+                    |ui: &mut egui::Ui, heading: &str, items: &[&PromptTemplate]| {
+                        ui.label(RichText::new(heading).size(11.5).color(palette.text_muted));
+                        for t in items {
+                            if ui
+                                .button(&t.title)
+                                .on_hover_text(truncate_chars(&t.content, 180))
+                                .clicked()
+                            {
+                                chosen = Some(t.content.clone());
+                                ui.close();
+                            }
+                        }
+                    };
+                if !custom.is_empty() {
+                    render_group(ui, tr("プロジェクトのテンプレート"), &custom);
+                    ui.separator();
+                }
+                if !classic.is_empty() {
+                    render_group(ui, tr("よく使う依頼"), &classic);
+                    ui.separator();
+                }
+                if !workflows.is_empty() {
+                    render_group(ui, tr("ワークフロー"), &workflows);
                 }
                 if let Some(content) = chosen {
                     if self.goal_input.is_empty() {

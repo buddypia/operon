@@ -23,24 +23,28 @@ public enum RemoteCryptoError: Error, LocalizedError, Equatable {
     case replayOrOutOfOrderFrame
 
     public var errorDescription: String? {
+        errorDescription(locale: .current)
+    }
+
+    public func errorDescription(locale: Locale = .current) -> String {
         switch self {
         case .invalidRelayUrl(let detail):
             return detail
         case .invalidPairingUri(let detail):
             return detail
         case .invalidChannelId:
-            return "チャンネル ID が正しくありません。"
+            return KitL10n.string("チャンネル ID が正しくありません。", locale: locale)
         case .invalidKeyLength:
             // Which field was short means nothing to the person reading it.
-            return "鍵の長さが正しくありません。"
+            return KitL10n.string("鍵の長さが正しくありません。", locale: locale)
         case .unexpectedServerHello:
-            return "Mac から想定外の応答がありました。"
+            return KitL10n.string("Mac から想定外の応答がありました。", locale: locale)
         case .hostSignatureVerificationFailed:
-            return "Mac の署名を確認できません。もう一度ペアリングしてください。"
+            return KitL10n.string("Mac の署名を確認できません。もう一度ペアリングしてください。", locale: locale)
         case .invalidCiphertext:
-            return "暗号化されたデータを読み取れません。"
+            return KitL10n.string("暗号化されたデータを読み取れません。", locale: locale)
         case .replayOrOutOfOrderFrame:
-            return "順序の合わないデータを受け取りました。"
+            return KitL10n.string("順序の合わないデータを受け取りました。", locale: locale)
         }
     }
 }
@@ -123,7 +127,7 @@ public enum RemoteCrypto {
         sha256Hex([RemoteCryptoConstants.relayClientPrefix, clientPub65])
     }
 
-    public static func validateRelayOrigin(_ raw: String) throws -> String {
+    public static func validateRelayOrigin(_ raw: String, locale: Locale = .current) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
         guard !trimmed.isEmpty,
@@ -131,24 +135,34 @@ public enum RemoteCrypto {
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else {
-            throw RemoteCryptoError.invalidRelayUrl("リレー URL が正しくありません。")
+            throw RemoteCryptoError.invalidRelayUrl(
+                KitL10n.string("リレー URL が正しくありません。", locale: locale)
+            )
         }
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased(),
               !host.isEmpty
         else {
-            throw RemoteCryptoError.invalidRelayUrl("リレー URL が正しくありません。")
+            throw RemoteCryptoError.invalidRelayUrl(
+                KitL10n.string("リレー URL が正しくありません。", locale: locale)
+            )
         }
         let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
         guard scheme == "https" || (scheme == "http" && isLoopback) else {
-            throw RemoteCryptoError.invalidRelayUrl("リレー URL は https:// で始めてください（ループバックのみ http:// 可）。")
+            throw RemoteCryptoError.invalidRelayUrl(
+                KitL10n.string("リレー URL は https:// で始めてください（ループバックのみ http:// 可）。", locale: locale)
+            )
         }
         guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            throw RemoteCryptoError.invalidRelayUrl("リレー URL にユーザー情報・クエリ・# は指定できません。")
+            throw RemoteCryptoError.invalidRelayUrl(
+                KitL10n.string("リレー URL にユーザー情報・クエリ・# は指定できません。", locale: locale)
+            )
         }
         guard url.path.isEmpty || url.path == "/" else {
-            throw RemoteCryptoError.invalidRelayUrl("リレー URL にパスは指定できません。")
+            throw RemoteCryptoError.invalidRelayUrl(
+                KitL10n.string("リレー URL にパスは指定できません。", locale: locale)
+            )
         }
         if let port = url.port {
             return "\(scheme)://\(host):\(port)"
@@ -156,25 +170,33 @@ public enum RemoteCrypto {
         return "\(scheme)://\(host)"
     }
 
-    public static func parsePairingUri(_ uri: String) throws -> PairingPayload {
+    public static func parsePairingUri(_ uri: String, locale: Locale = .current) throws -> PairingPayload {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.utf8.count <= maxPairingUriLength else {
-            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
+            throw RemoteCryptoError.invalidPairingUri(
+                KitL10n.string("ペアリングリンクが正しくありません。", locale: locale)
+            )
         }
         guard let hashIdx = trimmed.firstIndex(of: "#") else {
-            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
+            throw RemoteCryptoError.invalidPairingUri(
+                KitL10n.string("ペアリングリンクが正しくありません。", locale: locale)
+            )
         }
         let fragment = String(trimmed[trimmed.index(after: hashIdx)...])
         guard fragment.hasPrefix("pair=") else {
-            throw RemoteCryptoError.invalidPairingUri("ペアリングリンクが正しくありません。")
+            throw RemoteCryptoError.invalidPairingUri(
+                KitL10n.string("ペアリングリンクが正しくありません。", locale: locale)
+            )
         }
         let encoded = String(fragment.dropFirst("pair=".count))
         let jsonData = try Data(base64UrlEncoded: encoded)
         var payload = try JSONDecoder().decode(PairingPayload.self, from: jsonData)
         guard payload.v == RemoteCryptoConstants.protocolVersion else {
-            throw RemoteCryptoError.invalidPairingUri("対応していないプロトコルのバージョンです（\(payload.v)）。")
+            throw RemoteCryptoError.invalidPairingUri(
+                KitL10n.format("対応していないプロトコルのバージョンです（%lld）。", locale: locale, Int64(payload.v))
+            )
         }
-        payload.relay = try validateRelayOrigin(payload.relay)
+        payload.relay = try validateRelayOrigin(payload.relay, locale: locale)
         guard isHex64(payload.ch) else {
             throw RemoteCryptoError.invalidChannelId
         }

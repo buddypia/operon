@@ -117,18 +117,18 @@ private final class ScannerController: UIViewController, AVCaptureMetadataOutput
                     if granted {
                         self?.configureSession()
                     } else {
-                        self?.onCameraError?("カメラの許可が必要です。設定アプリからカメラへのアクセスを許可してください。")
+                        self?.onCameraError?(String(localized: "カメラの許可が必要です。設定アプリからカメラへのアクセスを許可してください。"))
                     }
                 }
             }
         default:
-            onCameraError?("カメラへのアクセスが拒否されています。設定アプリから許可するか、リンクを手動入力してください。")
+            onCameraError?(String(localized: "カメラへのアクセスが拒否されています。設定アプリから許可するか、リンクを手動入力してください。"))
         }
     }
 
     private func configureSession() {
         guard let device = AVCaptureDevice.default(for: .video) else {
-            onCameraError?("カメラが見つかりません。リンクを手動入力してください。")
+            onCameraError?(String(localized: "カメラが見つかりません。リンクを手動入力してください。"))
             return
         }
         do {
@@ -152,7 +152,7 @@ private final class ScannerController: UIViewController, AVCaptureMetadataOutput
                 self?.session.startRunning()
             }
         } catch {
-            onCameraError?("カメラの初期化に失敗しました: \(error.localizedDescription)")
+            onCameraError?(String(localized: "カメラの初期化に失敗しました: \(error.localizedDescription)"))
         }
     }
 

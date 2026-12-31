@@ -272,4 +272,36 @@ final class RemoteCryptoTests: XCTestCase {
         let archivedEntry = try JSONDecoder().decode(RemoteSessionEntry.self, from: archivedJson)
         XCTAssertTrue(archivedEntry.archived)
     }
+
+    func testRemoteCryptoAndBase64Localization() {
+        let ja = Locale(identifier: "ja")
+        let en = Locale(identifier: "en")
+        let ko = Locale(identifier: "ko")
+
+        XCTAssertEqual(RemoteCryptoError.invalidChannelId.errorDescription(locale: ja), "チャンネル ID が正しくありません。")
+        XCTAssertEqual(RemoteCryptoError.invalidChannelId.errorDescription(locale: en), "The channel ID is not valid.")
+        XCTAssertEqual(RemoteCryptoError.invalidChannelId.errorDescription(locale: ko), "채널 ID가 올바르지 않습니다.")
+        XCTAssertEqual(
+            RemoteCryptoError.hostSignatureVerificationFailed.errorDescription(locale: en),
+            "Could not verify your Mac's signature. Pair again."
+        )
+        XCTAssertEqual(
+            RemoteCryptoError.replayOrOutOfOrderFrame.errorDescription(locale: ko),
+            "순서가 맞지 않는 데이터를 받았습니다."
+        )
+
+        XCTAssertEqual(EncodingError.invalidBase64Url.errorDescription(locale: ja), "データの形式が正しくありません。")
+        XCTAssertEqual(EncodingError.invalidBase64Url.errorDescription(locale: en), "The data format is not valid.")
+        XCTAssertEqual(EncodingError.invalidHex.errorDescription(locale: ko), "데이터 형식이 올바르지 않습니다.")
+
+        XCTAssertThrowsError(try RemoteCrypto.validateRelayOrigin("http://relay.example.com", locale: en)) { error in
+            XCTAssertEqual(
+                error.localizedDescription,
+                "The relay URL must start with https:// (http:// is allowed only for loopback)."
+            )
+        }
+        XCTAssertThrowsError(try RemoteCrypto.parsePairingUri("https://relay.example.com/no-hash", locale: ko)) { error in
+            XCTAssertEqual(error.localizedDescription, "페어링 링크가 올바르지 않습니다.")
+        }
+    }
 }
