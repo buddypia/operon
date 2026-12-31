@@ -490,10 +490,7 @@ impl OperonApp {
                             .to_owned(),
                     );
                 } else {
-                    let path = draft
-                        .project_path
-                        .join(PROMPT_TEMPLATES_RELATIVE_DIR)
-                        .join(format!("{slug}.md"));
+                    let path = prompt_template_file_path(&draft.project_path, slug);
                     if path.exists() || fs::symlink_metadata(&path).is_ok() {
                         slug_error = Some(tf!(
                             ".operon/prompts/{slug}.md はすでに存在します。別の名前にしてください。",

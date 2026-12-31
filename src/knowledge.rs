@@ -2963,11 +2963,11 @@ fn same_canonical_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn resolve_repo_write_target(project_path: &Path, relative_name: &str) -> Result<PathBuf> {
-    let path = project_path.join(relative_name);
+fn resolve_repo_write_target(repo_dir: &Path, relative_name: &str) -> Result<PathBuf> {
+    let path = repo_dir.join(relative_name);
     if let Ok(meta) = fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
-            let canonical_root = fs::canonicalize(project_path)?;
+            let canonical_root = fs::canonicalize(repo_dir)?;
             let canonical_target = fs::canonicalize(&path).map_err(|_| {
                 anyhow!(tf!(
                     "{name} のシンボリックリンク先を読み取れません。",
@@ -2985,10 +2985,10 @@ fn resolve_repo_write_target(project_path: &Path, relative_name: &str) -> Result
     Ok(path)
 }
 
-fn check_repo_dir_not_escaping(project_path: &Path, dir: &Path) -> Result<()> {
+fn check_repo_dir_not_escaping(repo_dir: &Path, dir: &Path) -> Result<()> {
     if let Ok(meta) = fs::symlink_metadata(dir) {
         if meta.file_type().is_symlink() {
-            let canonical_root = fs::canonicalize(project_path)?;
+            let canonical_root = fs::canonicalize(repo_dir)?;
             let canonical_dir = fs::canonicalize(dir).map_err(|_| {
                 anyhow!(tr(
                     "リポジトリ外を指すシンボリックリンクには書き込めません。"
@@ -3085,8 +3085,14 @@ fn contains_agents_md_include(text: &str) -> bool {
         .any(|line| line.trim() == CLAUDE_MD_AGENTS_INCLUDE)
 }
 
-pub(crate) fn agents_md_line_count(project_path: &Path) -> Option<usize> {
-    let path = project_path.join(AGENTS_MD_FILENAME);
+pub(crate) fn prompt_template_file_path(repo_dir: &Path, slug: &str) -> PathBuf {
+    repo_dir
+        .join(PROMPT_TEMPLATES_RELATIVE_DIR)
+        .join(format!("{slug}.md"))
+}
+
+pub(crate) fn agents_md_line_count(repo_dir: &Path) -> Option<usize> {
+    let path = repo_dir.join(AGENTS_MD_FILENAME);
     if !path.is_file() {
         return None;
     }
@@ -3095,11 +3101,11 @@ pub(crate) fn agents_md_line_count(project_path: &Path) -> Option<usize> {
         .map(|text| text.lines().count())
 }
 
-pub(crate) fn inspect_agents_md_context(project_path: &Path) -> AgentsMdContext {
-    let agents_path = project_path.join(AGENTS_MD_FILENAME);
-    let claude_path = project_path.join(CLAUDE_MD_FILENAME);
+pub(crate) fn inspect_agents_md_context(repo_dir: &Path) -> AgentsMdContext {
+    let agents_path = repo_dir.join(AGENTS_MD_FILENAME);
+    let claude_path = repo_dir.join(CLAUDE_MD_FILENAME);
     let agents_md_exists = agents_path.is_file();
-    let agents_md_lines = agents_md_line_count(project_path);
+    let agents_md_lines = agents_md_line_count(repo_dir);
     let claude_md_link = if agents_md_exists
         && claude_path.is_file()
         && same_canonical_file(&agents_path, &claude_path)
@@ -3147,7 +3153,7 @@ fn write_claude_md_link(claude_path: &Path, agents_target_path: &Path) -> Result
 }
 
 pub(crate) fn apply_promotion_to_project(
-    project_path: &Path,
+    repo_dir: &Path,
     target: PromotionTarget,
     draft: &str,
     slug: &str,
@@ -3159,11 +3165,11 @@ pub(crate) fn apply_promotion_to_project(
     }
     match target {
         PromotionTarget::AgentsMd => {
-            let target_path = resolve_repo_write_target(project_path, AGENTS_MD_FILENAME)?;
+            let target_path = resolve_repo_write_target(repo_dir, AGENTS_MD_FILENAME)?;
             // Validate CLAUDE.md target before writing AGENTS.md so an escaping
             // symlink refuses the whole operation cleanly.
             let claude_target = if link_claude_md {
-                Some(resolve_repo_write_target(project_path, CLAUDE_MD_FILENAME)?)
+                Some(resolve_repo_write_target(repo_dir, CLAUDE_MD_FILENAME)?)
             } else {
                 None
             };
@@ -3193,7 +3199,7 @@ pub(crate) fn apply_promotion_to_project(
                 false
             };
             Ok(PromotionApplyResult {
-                written_path: project_path.join(AGENTS_MD_FILENAME),
+                written_path: repo_dir.join(AGENTS_MD_FILENAME),
                 linked_claude_md,
             })
         }
@@ -3203,11 +3209,11 @@ pub(crate) fn apply_promotion_to_project(
                     "テンプレート名には半角英小文字・数字・ハイフン・アンダースコアのみ使えます。"
                 )));
             }
-            let operon_dir = project_path.join(".operon");
-            check_repo_dir_not_escaping(project_path, &operon_dir)?;
-            let dir = project_path.join(PROMPT_TEMPLATES_RELATIVE_DIR);
-            check_repo_dir_not_escaping(project_path, &dir)?;
-            let path = dir.join(format!("{slug}.md"));
+            let operon_dir = repo_dir.join(".operon");
+            check_repo_dir_not_escaping(repo_dir, &operon_dir)?;
+            let dir = repo_dir.join(PROMPT_TEMPLATES_RELATIVE_DIR);
+            check_repo_dir_not_escaping(repo_dir, &dir)?;
+            let path = prompt_template_file_path(repo_dir, slug);
             if path.exists() || fs::symlink_metadata(&path).is_ok() {
                 return Err(anyhow!(tf!(
                     ".operon/prompts/{slug}.md はすでに存在します。別の名前にしてください。",
