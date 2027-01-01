@@ -3,6 +3,8 @@
 use crate::*;
 
 pub(crate) const LATEX_MAX_AST_NODES: usize = 512;
+pub(crate) const LATEX_MAX_DEPTH: usize = 32;
+pub(crate) const LATEX_MAX_TOKENS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -95,12 +97,17 @@ enum Token {
     Char(char),
 }
 
-fn tokenize_latex(source: &str) -> Vec<Token> {
+fn tokenize_latex(source: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let bytes = source.as_bytes();
     let mut i = 0usize;
 
     while i < bytes.len() {
+        if tokens.len() >= LATEX_MAX_TOKENS {
+            return Err(format!(
+                "Math expression exceeds {LATEX_MAX_TOKENS} tokens."
+            ));
+        }
         let rest = &source[i..];
         let Some(ch) = rest.chars().next() else {
             break;
@@ -165,7 +172,7 @@ fn tokenize_latex(source: &str) -> Vec<Token> {
             }
         }
     }
-    tokens
+    Ok(tokens)
 }
 
 fn map_tex_symbol(cmd: &str) -> Option<&'static str> {
@@ -346,6 +353,7 @@ struct LatexParser<'a> {
     tokens: &'a [Token],
     pos: usize,
     node_count: usize,
+    depth: usize,
     error: Option<String>,
 }
 
@@ -355,8 +363,24 @@ impl<'a> LatexParser<'a> {
             tokens,
             pos: 0,
             node_count: 0,
+            depth: 0,
             error: None,
         }
+    }
+
+    fn enter_depth(&mut self) -> bool {
+        if self.depth >= LATEX_MAX_DEPTH {
+            self.fail(format!(
+                "Math expression exceeds maximum nesting depth ({LATEX_MAX_DEPTH})."
+            ));
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -391,8 +415,14 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_sequence(&mut self, stop: StopCondition) -> Vec<LatexNode> {
+        if !self.enter_depth() {
+            return Vec::new();
+        }
         let mut out = Vec::new();
-        while let Some(tok) = self.peek() {
+        while self.error.is_none() {
+            let Some(tok) = self.peek() else {
+                break;
+            };
             match (&stop, tok) {
                 (StopCondition::RBrace, Token::RBrace) => break,
                 (StopCondition::RBracket, Token::RBracket) => break,
@@ -413,11 +443,15 @@ impl<'a> LatexParser<'a> {
                 merge_or_push_node(&mut out, node);
             }
         }
+        self.leave_depth();
         out
     }
 
     fn parse_required_arg(&mut self) -> Vec<LatexNode> {
-        match self.peek() {
+        if !self.enter_depth() {
+            return Vec::new();
+        }
+        let out = match self.peek() {
             Some(Token::LBrace) => {
                 self.bump();
                 let inner = self.parse_sequence(StopCondition::RBrace);
@@ -439,7 +473,9 @@ impl<'a> LatexParser<'a> {
                 self.fail("Expected math argument.");
                 Vec::new()
             }
-        }
+        };
+        self.leave_depth();
+        out
     }
 
     fn parse_plain_group_string(&mut self) -> String {
@@ -523,8 +559,14 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_primary_atom(&mut self) -> Option<LatexNode> {
-        let tok = self.bump()?.clone();
-        match tok {
+        if self.error.is_some() || !self.count_node() || !self.enter_depth() {
+            return None;
+        }
+        let Some(tok) = self.bump().cloned() else {
+            self.leave_depth();
+            return None;
+        };
+        let node = match tok {
             Token::LBrace => {
                 let inner = self.parse_sequence(StopCondition::RBrace);
                 if matches!(self.peek(), Some(Token::RBrace)) {
@@ -549,7 +591,9 @@ impl<'a> LatexParser<'a> {
             }
             Token::Char(ch) => Some(LatexNode::Text(ch.to_string())),
             Token::Command(cmd) => self.parse_command(&cmd),
-        }
+        };
+        self.leave_depth();
+        node
     }
 
     fn parse_command(&mut self, cmd: &str) -> Option<LatexNode> {
@@ -741,7 +785,17 @@ pub(crate) fn parse_latex(source: &str, display_mode: bool) -> LatexDocument {
             raw: source.to_owned(),
         };
     }
-    let tokens = tokenize_latex(trimmed);
+    let tokens = match tokenize_latex(trimmed) {
+        Ok(tokens) => tokens,
+        Err(err) => {
+            return LatexDocument {
+                nodes: Vec::new(),
+                display_mode,
+                error: Some(err),
+                raw: source.to_owned(),
+            };
+        }
+    };
     let mut parser = LatexParser::new(&tokens);
     let nodes = parser.parse_sequence(StopCondition::Eof);
     LatexDocument {
@@ -870,8 +924,9 @@ fn measure_sequence(
     style: Option<LatexTextStyle>,
     display_mode: bool,
     palette: &Palette,
+    depth: usize,
 ) -> LatexBox {
-    if nodes.is_empty() {
+    if nodes.is_empty() || depth >= LATEX_MAX_DEPTH {
         return LatexBox {
             width: 4.0,
             ascent: size * 0.7,
@@ -887,7 +942,7 @@ fn measure_sequence(
         if idx > 0 {
             x += size * 0.08;
         }
-        let child = measure_node(ui, node, size, style, display_mode, palette);
+        let child = measure_node(ui, node, size, style, display_mode, palette, depth + 1);
         max_ascent = max_ascent.max(child.ascent);
         max_descent = max_descent.max(child.descent);
         let cw = child.width;
@@ -912,19 +967,33 @@ fn measure_node(
     style: Option<LatexTextStyle>,
     display_mode: bool,
     palette: &Palette,
+    depth: usize,
 ) -> LatexBox {
+    if depth >= LATEX_MAX_DEPTH {
+        return layout_text_box(ui, "…", size, style, palette.warning);
+    }
     match node {
         LatexNode::Text(s) => layout_text_box(ui, s, size, style, palette.text),
         LatexNode::Symbol(s) => layout_text_box(ui, s, size, style, palette.text_strong),
-        LatexNode::Group(inner) => measure_sequence(ui, inner, size, style, display_mode, palette),
+        LatexNode::Group(inner) => {
+            measure_sequence(ui, inner, size, style, display_mode, palette, depth + 1)
+        }
         LatexNode::Styled {
             style: next_style,
             body,
-        } => measure_sequence(ui, body, size, Some(*next_style), display_mode, palette),
+        } => measure_sequence(
+            ui,
+            body,
+            size,
+            Some(*next_style),
+            display_mode,
+            palette,
+            depth + 1,
+        ),
         LatexNode::Frac { num, den } => {
             let sub_size = (size * 0.82).max(10.0);
-            let num_box = measure_sequence(ui, num, sub_size, style, false, palette);
-            let den_box = measure_sequence(ui, den, sub_size, style, false, palette);
+            let num_box = measure_sequence(ui, num, sub_size, style, false, palette, depth + 1);
+            let den_box = measure_sequence(ui, den, sub_size, style, false, palette, depth + 1);
             let width = num_box.width.max(den_box.width) + 8.0;
             let bar_shift = size * 0.28;
             let gap = 3.0;
@@ -943,9 +1012,17 @@ fn measure_node(
             }
         }
         LatexNode::Sqrt { index, body } => {
-            let body_box = measure_sequence(ui, body, size, style, false, palette);
+            let body_box = measure_sequence(ui, body, size, style, false, palette, depth + 1);
             let idx_box = index.as_ref().map(|idx_nodes| {
-                measure_sequence(ui, idx_nodes, (size * 0.58).max(8.5), style, false, palette)
+                measure_sequence(
+                    ui,
+                    idx_nodes,
+                    (size * 0.58).max(8.5),
+                    style,
+                    false,
+                    palette,
+                    depth + 1,
+                )
             });
             let idx_w = idx_box.as_ref().map_or(0.0, |b| b.width + 1.0);
             let radical_w = (size * 0.55).max(8.0);
@@ -968,14 +1045,14 @@ fn measure_node(
             }
         }
         LatexNode::Script { base, sub, sup } => {
-            let base_box = measure_sequence(ui, base, size, style, false, palette);
+            let base_box = measure_sequence(ui, base, size, style, false, palette, depth + 1);
             let sub_size = (size * 0.72).max(9.0);
             let sub_box = sub
                 .as_ref()
-                .map(|n| measure_sequence(ui, n, sub_size, style, false, palette));
+                .map(|n| measure_sequence(ui, n, sub_size, style, false, palette, depth + 1));
             let sup_box = sup
                 .as_ref()
-                .map(|n| measure_sequence(ui, n, sub_size, style, false, palette));
+                .map(|n| measure_sequence(ui, n, sub_size, style, false, palette, depth + 1));
             let sub_w = sub_box.as_ref().map_or(0.0, |b| b.width);
             let sup_w = sup_box.as_ref().map_or(0.0, |b| b.width);
             let script_x = base_box.width + 1.0;
@@ -1024,10 +1101,10 @@ fn measure_node(
             let lim_size = (size * 0.72).max(9.0);
             let sub_box = sub
                 .as_ref()
-                .map(|n| measure_sequence(ui, n, lim_size, style, false, palette));
+                .map(|n| measure_sequence(ui, n, lim_size, style, false, palette, depth + 1));
             let sup_box = sup
                 .as_ref()
-                .map(|n| measure_sequence(ui, n, lim_size, style, false, palette));
+                .map(|n| measure_sequence(ui, n, lim_size, style, false, palette, depth + 1));
 
             let stacked =
                 display_mode && !matches!(symbol.chars().next(), Some('∫' | '∬' | '∭' | '∮'));
@@ -1093,7 +1170,8 @@ fn measure_node(
             }
         }
         LatexNode::Delimited { left, right, body } => {
-            let body_box = measure_sequence(ui, body, size, style, display_mode, palette);
+            let body_box =
+                measure_sequence(ui, body, size, style, display_mode, palette, depth + 1);
             let left_w = if left.is_empty() {
                 0.0
             } else {
@@ -1124,7 +1202,9 @@ fn measure_node(
                 .iter()
                 .map(|row| {
                     row.iter()
-                        .map(|cell| measure_sequence(ui, cell, cell_size, style, false, palette))
+                        .map(|cell| {
+                            measure_sequence(ui, cell, cell_size, style, false, palette, depth + 1)
+                        })
                         .collect()
                 })
                 .collect();
@@ -1182,7 +1262,7 @@ fn measure_node(
             }
         }
         LatexNode::Accent { kind, body } => {
-            let body_box = measure_sequence(ui, body, size, style, false, palette);
+            let body_box = measure_sequence(ui, body, size, style, false, palette, depth + 1);
             let accent_h = 5.0;
             LatexBox {
                 width: body_box.width,
@@ -1326,7 +1406,16 @@ fn paint_delimiter_glyph(
     }
 }
 
-fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, baseline_y: f32) {
+fn paint_latex_box(
+    painter: &egui::Painter,
+    boxed: &LatexBox,
+    origin_x: f32,
+    baseline_y: f32,
+    depth: usize,
+) {
+    if depth >= LATEX_MAX_DEPTH {
+        return;
+    }
     match &boxed.kind {
         BoxKind::Galley { galley, color } => {
             painter.galley(
@@ -1337,7 +1426,13 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
         }
         BoxKind::Row(children) => {
             for child in children {
-                paint_latex_box(painter, &child.boxed, origin_x + child.offset_x, baseline_y);
+                paint_latex_box(
+                    painter,
+                    &child.boxed,
+                    origin_x + child.offset_x,
+                    baseline_y,
+                    depth + 1,
+                );
             }
         }
         BoxKind::Frac {
@@ -1349,7 +1444,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
             let bar_abs_y = baseline_y + *bar_y;
             let num_x = origin_x + (boxed.width - num.width) * 0.5;
             let num_base_y = bar_abs_y - 3.0 - num.descent;
-            paint_latex_box(painter, num, num_x, num_base_y);
+            paint_latex_box(painter, num, num_x, num_base_y, depth + 1);
 
             painter.hline(
                 origin_x + 2.0..=origin_x + boxed.width - 2.0,
@@ -1359,7 +1454,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
 
             let den_x = origin_x + (boxed.width - den.width) * 0.5;
             let den_base_y = bar_abs_y + 3.0 + den.ascent;
-            paint_latex_box(painter, den, den_x, den_base_y);
+            paint_latex_box(painter, den, den_x, den_base_y, depth + 1);
         }
         BoxKind::Sqrt {
             index,
@@ -1378,6 +1473,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
                     idx_box,
                     origin_x + *index_x,
                     top_y + idx_box.ascent,
+                    depth + 1,
                 );
             }
             let stroke = egui::Stroke::new(1.3, *color);
@@ -1389,7 +1485,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
                 egui::pos2(origin_x + body_x + body.width + 2.0, top_y),
             ];
             painter.add(egui::Shape::line(pts, stroke));
-            paint_latex_box(painter, body, origin_x + *body_x, baseline_y);
+            paint_latex_box(painter, body, origin_x + *body_x, baseline_y, depth + 1);
         }
         BoxKind::Script {
             base,
@@ -1398,13 +1494,14 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
             sub_offset,
             sup_offset,
         } => {
-            paint_latex_box(painter, base, origin_x, baseline_y);
+            paint_latex_box(painter, base, origin_x, baseline_y, depth + 1);
             if let Some(s) = sup {
                 paint_latex_box(
                     painter,
                     s,
                     origin_x + sup_offset.x,
                     baseline_y + sup_offset.y,
+                    depth + 1,
                 );
             }
             if let Some(s) = sub {
@@ -1413,6 +1510,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
                     s,
                     origin_x + sub_offset.x,
                     baseline_y + sub_offset.y,
+                    depth + 1,
                 );
             }
         }
@@ -1433,10 +1531,22 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
                 *op_color,
             );
             if let Some(s) = sup {
-                paint_latex_box(painter, s, origin_x + sup_pos.x, baseline_y + sup_pos.y);
+                paint_latex_box(
+                    painter,
+                    s,
+                    origin_x + sup_pos.x,
+                    baseline_y + sup_pos.y,
+                    depth + 1,
+                );
             }
             if let Some(s) = sub {
-                paint_latex_box(painter, s, origin_x + sub_pos.x, baseline_y + sub_pos.y);
+                paint_latex_box(
+                    painter,
+                    s,
+                    origin_x + sub_pos.x,
+                    baseline_y + sub_pos.y,
+                    depth + 1,
+                );
             }
         }
         BoxKind::Delimited {
@@ -1459,7 +1569,13 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
                 true,
                 *color,
             );
-            paint_latex_box(painter, body, origin_x + *left_w + 2.0, baseline_y);
+            paint_latex_box(
+                painter,
+                body,
+                origin_x + *left_w + 2.0,
+                baseline_y,
+                depth + 1,
+            );
             let rx = origin_x + *left_w + 2.0 + body.width + 2.0;
             paint_delimiter_glyph(
                 painter,
@@ -1496,7 +1612,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
             let center_y = baseline_y - *axis_shift;
             for row in cells {
                 for (cell, cx, cy) in row {
-                    paint_latex_box(painter, cell, origin_x + *cx, center_y + *cy);
+                    paint_latex_box(painter, cell, origin_x + *cx, center_y + *cy, depth + 1);
                 }
             }
             let rx = origin_x + boxed.width - *delim_w;
@@ -1514,7 +1630,7 @@ fn paint_latex_box(painter: &egui::Painter, boxed: &LatexBox, origin_x: f32, bas
             accent_h,
             color,
         } => {
-            paint_latex_box(painter, body, origin_x, baseline_y);
+            paint_latex_box(painter, body, origin_x, baseline_y, depth + 1);
             let y = baseline_y - body.ascent - accent_h * 0.45;
             let x0 = origin_x + 1.0;
             let x1 = origin_x + body.width.max(6.0) - 1.0;
@@ -1579,7 +1695,7 @@ pub(crate) fn paint_latex(ui: &mut egui::Ui, doc: &LatexDocument, palette: &Pale
                     );
                     return;
                 }
-                let boxed = measure_sequence(ui, &doc.nodes, 16.0, None, true, palette);
+                let boxed = measure_sequence(ui, &doc.nodes, 16.0, None, true, palette, 0);
                 egui::ScrollArea::horizontal()
                     .id_salt(ui.scope_id().with("latex-display-scroll"))
                     .show(ui, |ui| {
@@ -1593,7 +1709,7 @@ pub(crate) fn paint_latex(ui: &mut egui::Ui, doc: &LatexDocument, palette: &Pale
                         );
                         let start_x = rect.min.x + ((rect.width() - boxed.width) * 0.5).max(pad);
                         let baseline_y = rect.min.y + pad + boxed.ascent;
-                        paint_latex_box(ui.painter(), &boxed, start_x, baseline_y);
+                        paint_latex_box(ui.painter(), &boxed, start_x, baseline_y, 0);
                     });
             });
     } else {
@@ -1620,7 +1736,7 @@ pub(crate) fn paint_latex_inline(
         }
         return;
     }
-    let boxed = measure_sequence(ui, &doc.nodes, size, None, false, palette);
+    let boxed = measure_sequence(ui, &doc.nodes, size, None, false, palette, 0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(boxed.width + 4.0, boxed.height().max(size)),
         egui::Sense::hover(),
@@ -1630,5 +1746,6 @@ pub(crate) fn paint_latex_inline(
         &boxed,
         rect.min.x + 2.0,
         rect.min.y + boxed.ascent,
+        0,
     );
 }

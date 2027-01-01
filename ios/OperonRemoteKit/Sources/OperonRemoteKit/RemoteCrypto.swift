@@ -21,6 +21,7 @@ public enum RemoteCryptoError: Error, LocalizedError, Equatable {
     case hostSignatureVerificationFailed
     case invalidCiphertext
     case replayOrOutOfOrderFrame
+    case sequenceOverflow
 
     public var errorDescription: String? {
         errorDescription(locale: .current)
@@ -45,6 +46,8 @@ public enum RemoteCryptoError: Error, LocalizedError, Equatable {
             return KitL10n.string("暗号化されたデータを読み取れません。", locale: locale)
         case .replayOrOutOfOrderFrame:
             return KitL10n.string("順序の合わないデータを受け取りました。", locale: locale)
+        case .sequenceOverflow:
+            return KitL10n.string("通信シーケンスの上限に達しました。再接続してください。", locale: locale)
         }
     }
 }
@@ -261,6 +264,11 @@ public enum RemoteCrypto {
         if let code = pairingCode32 {
             ikm.append(code)
         }
+        defer {
+            if !ikm.isEmpty {
+                ikm.resetBytes(in: 0..<ikm.count)
+            }
+        }
         let inputKey = SymmetricKey(data: ikm)
         let h2c = HKDF<SHA256>.deriveKey(
             inputKeyMaterial: inputKey,
@@ -371,6 +379,9 @@ public final class E2eeSession {
     }
 
     public func encryptData(_ plaintext: Data) throws -> EncryptedEnvelope {
+        guard txSeq < UInt64.max else {
+            throw RemoteCryptoError.sequenceOverflow
+        }
         let seq = txSeq
         let nonce = try buildNonce(dirTag: txDirTag, seq: seq)
         let aad = buildAad(dirLabel: txDirLabel, seq: seq)
@@ -389,6 +400,9 @@ public final class E2eeSession {
     public func decryptData(_ envelope: EncryptedEnvelope) throws -> Data {
         guard envelope.type == "enc", envelope.seq >= nextRxSeq else {
             throw RemoteCryptoError.replayOrOutOfOrderFrame
+        }
+        guard envelope.seq < UInt64.max else {
+            throw RemoteCryptoError.sequenceOverflow
         }
         let raw = try Data(base64UrlEncoded: envelope.ct)
         guard raw.count >= 16 else {
@@ -508,13 +522,17 @@ public struct ClientHandshake {
 
         let peerEphPub = try P256.KeyAgreement.PublicKey(x963Representation: hostEphPub65)
         let sharedSecret = try ephemeralKey.sharedSecretFromKeyAgreement(with: peerEphPub)
-        let sharedSecret32 = sharedSecret.withUnsafeBytes { Data($0) }
-
-        let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
+        var sharedSecret32 = sharedSecret.withUnsafeBytes { Data($0) }
+        var (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
             t1: t1,
             sharedSecret32: sharedSecret32,
             pairingCode32: mode == .pair ? pairingCode32 : nil
         )
+        defer {
+            if !sharedSecret32.isEmpty { sharedSecret32.resetBytes(in: 0..<sharedSecret32.count) }
+            if !kH2c.isEmpty { kH2c.resetBytes(in: 0..<kH2c.count) }
+            if !kC2h.isEmpty { kC2h.resetBytes(in: 0..<kC2h.count) }
+        }
 
         let session = E2eeSession.createClient(channelId: channelId, kH2c: kH2c, kC2h: kC2h, txSeq: 0)
         let finishMsg = RemoteCrypto.computeClientFinishMessage(t1: t1)

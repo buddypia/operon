@@ -8707,13 +8707,13 @@ impl OperonApp {
         palette: &Palette,
         session_id: Uuid,
     ) {
-        self.sync_prompt_turns_from_sources(session_id);
-        let turns = self
+        let turns_empty = self
             .session_prompt_turns
             .get(&session_id)
-            .cloned()
-            .unwrap_or_default();
-        let turns_count = turns.len();
+            .is_none_or(Vec::is_empty);
+        if turns_empty {
+            self.sync_prompt_turns_from_sources(session_id);
+        }
         let active_turn = self.active_prompt_turn.get(&session_id).copied();
         let status = self
             .store
@@ -8721,6 +8721,18 @@ impl OperonApp {
             .iter()
             .find(|session| session.id == session_id)
             .map(|session| self.status_view(session));
+        let Some(turns) = self.session_prompt_turns.get(&session_id) else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(SPACE_LG);
+                ui.label(
+                    RichText::new(tr("プロンプトの入力を待っています…"))
+                        .color(palette.text_muted)
+                        .size(12.0),
+                );
+            });
+            return;
+        };
+        let turns_count = turns.len();
 
         // The frame, the title, and the count are the side panel's tab now,
         // and the jump to the newest line is on the terminal it scrolls.
@@ -8740,12 +8752,12 @@ impl OperonApp {
         // The other half of the id the terminal pane names in
         // `terminal_rows`: these two scroll areas are siblings under one
         // `horizontal_top`, and an unnamed pair there shares an id.
+        let mut chosen = None;
         egui::ScrollArea::vertical()
             .id_salt("prompt-timeline")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = SPACE_SM;
-                let mut chosen = None;
                 for (index, turn) in turns.iter().enumerate().rev() {
                     let is_latest = turn.turn == turns_count;
                     let is_selected = active_turn == Some(turn.turn);
@@ -8856,15 +8868,15 @@ impl OperonApp {
                         }
                     }
                 }
-                if let Some((index, is_reply)) = chosen {
-                    if is_reply {
-                        self.show_prompt_reply(session_id, index);
-                    } else {
-                        self.show_prompt_turn(session_id, index);
-                    }
-                    ui.ctx().request_repaint();
-                }
             });
+        if let Some((index, is_reply)) = chosen {
+            if is_reply {
+                self.show_prompt_reply(session_id, index);
+            } else {
+                self.show_prompt_turn(session_id, index);
+            }
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -9072,41 +9084,25 @@ impl OperonApp {
         if !project.has_folder() {
             return;
         }
-        let res = if is_stage {
-            git_stage_hunk(&project.path, &diff_file, hunk_idx)
-        } else {
-            git_discard_hunk(&project.path, &diff_file, hunk_idx)
-        };
-        match res {
-            Ok(()) => {
-                if is_stage {
-                    self.toggle_staged_file(project.id, &diff_file.path, true);
-                    self.hunk_staged_files
-                        .entry(project.id)
-                        .or_default()
-                        .insert(diff_file.path.clone());
-                    self.notice_briefly(tr("ハンクをステージしました。"));
-                } else {
-                    self.notice_briefly(tr("ハンクの変更を破棄しました。"));
-                    let rel = PathBuf::from(&diff_file.path);
-                    let ids: Vec<DocumentId> = self
-                        .open_documents
-                        .iter()
-                        .filter(|d| d.project == project.id && d.path == rel && !d.modified())
-                        .map(OpenDocument::id)
-                        .collect();
-                    for id in ids {
-                        self.reload_document(&id);
-                    }
-                }
-                self.request_git_changes(project);
-                self.invalidate_open_editor_diff(project.id);
-                self.request_git_diff(project, key.1.clone());
+        let project_id = project.id;
+        let project_path = project.path.clone();
+        let file_path = diff_file.path.clone();
+        let scope = key.1.clone();
+        self.spawn_background(BackgroundKey::WorktreeMutation(project_id), move || {
+            let result = if is_stage {
+                git_stage_hunk(&project_path, &diff_file, hunk_idx)
+            } else {
+                git_discard_hunk(&project_path, &diff_file, hunk_idx)
             }
-            Err(error) => {
-                self.notice_failed(tf!("ハンクを操作できませんでした: {error}", error = error))
+            .map_err(|e| e.to_string());
+            BackgroundResult::DiffHunkApplied {
+                project_id,
+                scope,
+                file_path,
+                is_stage,
+                result,
             }
-        }
+        });
     }
 
     pub(crate) fn open_in_external_ide_action(

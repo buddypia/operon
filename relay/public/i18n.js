@@ -47,6 +47,11 @@ export const STRINGS = {
   enablePush: ["要対応の通知を有効にする", "Enable needs-you notifications", "확인 필요 알림 켜기"],
   signOut: ["サインアウト", "Sign out", "로그아웃"],
   forgetMac: ["ペアリング情報を削除", "Forget this Mac", "이 Mac 페어링 삭제"],
+  replacePairingConfirm: [
+    "すでに「{current}」とペアリングされています。「{next}」に切り替えますか？",
+    "Already paired with \"{current}\". Replace pairing with \"{next}\"?",
+    "이미 \"{current}\"와(과) 페어링되어 있습니다. \"{next}\"(으)로 교체할까요?",
+  ],
   forgetQuestion: ["ペアリング情報を削除しますか？", "Forget this Mac?", "이 Mac 페어링을 삭제할까요?"],
   forgetDetail: [
     "この端末に保存されているホスト情報のみ削除します。再接続するには Mac の新しい QR コードを読み取ってください。",

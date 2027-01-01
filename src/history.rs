@@ -3918,12 +3918,36 @@ pub(crate) fn read_opencode_conversation_classified_in(
     }
 
     if !saw_v2_rows {
-        let mut part_stmt = match connection
-            .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created ASC")
-        {
-            Ok(stmt) => Some(stmt),
-            Err(error) if is_missing_table_error(&error) => None,
-            Err(error) => return Err(classify_opencode_sqlite_error(error)),
+        let mut batched_parts: Option<HashMap<String, Vec<String>>> = None;
+        match connection.prepare(
+            "SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC",
+        ) {
+            Ok(mut stmt) => {
+                let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+                let mapped = stmt
+                    .query_map(rusqlite::params![session_id], |part_row| {
+                        Ok((part_row.get::<_, String>(0)?, part_row.get::<_, String>(1)?))
+                    })
+                    .map_err(classify_opencode_sqlite_error)?;
+                for part in mapped {
+                    let (message_id, data) = part.map_err(classify_opencode_sqlite_error)?;
+                    grouped.entry(message_id).or_default().push(data);
+                }
+                batched_parts = Some(grouped);
+            }
+            Err(error) if is_missing_table_error(&error) => {}
+            Err(_) => {}
+        }
+        let mut part_stmt = if batched_parts.is_none() {
+            match connection
+                .prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY time_created ASC")
+            {
+                Ok(stmt) => Some(stmt),
+                Err(error) if is_missing_table_error(&error) => None,
+                Err(error) => return Err(classify_opencode_sqlite_error(error)),
+            }
+        } else {
+            None
         };
         match connection
             .prepare("SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC")
@@ -3940,17 +3964,22 @@ pub(crate) fn read_opencode_conversation_classified_in(
                     if summary.records > TRANSCRIPT_FILE_LINE_LIMIT {
                         return Err(OpenCodeReadError::TooLarge(opencode_record_limit_message()));
                     }
-                    let mut part_rows = Vec::new();
-                    if let Some(part_stmt) = part_stmt.as_mut() {
-                        let mapped = part_stmt
-                            .query_map(rusqlite::params![msg_id], |part_row| {
-                                part_row.get::<_, String>(0)
-                            })
-                            .map_err(classify_opencode_sqlite_error)?;
-                        for part in mapped {
-                            part_rows.push(part.map_err(classify_opencode_sqlite_error)?);
+                    let part_rows = if let Some(grouped) = batched_parts.as_mut() {
+                        grouped.remove(&msg_id).unwrap_or_default()
+                    } else {
+                        let mut fallback_rows = Vec::new();
+                        if let Some(part_stmt) = part_stmt.as_mut() {
+                            let mapped = part_stmt
+                                .query_map(rusqlite::params![msg_id], |part_row| {
+                                    part_row.get::<_, String>(0)
+                                })
+                                .map_err(classify_opencode_sqlite_error)?;
+                            for part in mapped {
+                                fallback_rows.push(part.map_err(classify_opencode_sqlite_error)?);
+                            }
                         }
-                    }
+                        fallback_rows
+                    };
                     match opencode_message_to_outcome(None, &msg_data, &part_rows, &mut summary) {
                         RecordOutcome::Turn(role, text) => {
                             summary.restored += 1;

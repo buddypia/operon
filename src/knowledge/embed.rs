@@ -145,6 +145,13 @@ impl Device {
 pub(crate) trait Embedder: Sync {
     /// One normalised `EMBEDDING_DIMENSIONS`-float vector per text, in order.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
+
+    /// Process-level cached exemplar vectors for production embedders.
+    fn cached_exemplars(&self) -> Option<Exemplars> {
+        None
+    }
+
+    fn store_exemplars(&self, _exemplars: &Exemplars) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -471,21 +478,18 @@ fn load_model(path: &Path) -> Result<LoadedModel> {
 }
 
 impl LoadedModel {
-    /// Embed a prefix of `texts` that fits one call, append the vectors to
-    /// `out`, and return how many texts that was (at least one).
-    fn embed_prefix(&mut self, texts: &[String], out: &mut Vec<Vec<f32>>) -> Result<usize> {
-        let mut sequences = Vec::with_capacity(EMBEDDING_TEXTS_PER_CALL);
-        let mut total = 0;
-        for text in texts.iter().take(EMBEDDING_TEXTS_PER_CALL) {
-            let mut tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
-            tokens.truncate(EMBEDDING_CONTEXT_TOKENS);
-            if !sequences.is_empty() && total + tokens.len() > EMBEDDING_CONTEXT_TOKENS {
-                break;
-            }
-            total += tokens.len();
-            sequences.push(tokens);
+    /// Embed up to `max_texts` of `texts` reusing one `LlamaContext` across
+    /// chunks (zero `unsafe`, clearing the KV cache between chunks), append the
+    /// vectors to `out`, and return how many texts were embedded.
+    fn embed_window(
+        &mut self,
+        texts: &[String],
+        max_texts: usize,
+        out: &mut Vec<Vec<f32>>,
+    ) -> Result<usize> {
+        if texts.is_empty() {
+            return Ok(0);
         }
-        let count = sequences.len();
         // Always the full eight slots, however many texts this call holds:
         // llama.cpp 2a66703 aborts the process (`GGML_ASSERT(ggml_can_mul_mat)`)
         // when `n_seq_max` is 3, 5, 6, or 7 — measured 2026-10-17 by
@@ -503,15 +507,38 @@ impl LoadedModel {
             .model
             .new_context(&self.backend, params)
             .context(tr("EmbeddingGemma 2 の推論を準備できませんでした"))?;
-        self.batch.clear();
-        for (sequence, tokens) in (0_i32..).zip(&sequences) {
-            self.batch.add_sequence(tokens, sequence, false)?;
+        let window_end = texts.len().min(max_texts.max(1));
+        let mut processed = 0;
+        while processed < window_end {
+            let mut sequences = Vec::with_capacity(EMBEDDING_TEXTS_PER_CALL);
+            let mut total = 0;
+            for text in texts[processed..window_end]
+                .iter()
+                .take(EMBEDDING_TEXTS_PER_CALL)
+            {
+                let mut tokens = self.model.vocab().tokenize(text.as_bytes(), true, false);
+                tokens.truncate(EMBEDDING_CONTEXT_TOKENS);
+                if !sequences.is_empty() && total + tokens.len() > EMBEDDING_CONTEXT_TOKENS {
+                    break;
+                }
+                total += tokens.len();
+                sequences.push(tokens);
+            }
+            let count = sequences.len();
+            if processed > 0 {
+                context.clear_kv_cache();
+            }
+            self.batch.clear();
+            for (sequence, tokens) in (0_i32..).zip(&sequences) {
+                self.batch.add_sequence(tokens, sequence, false)?;
+            }
+            context.encode(&mut self.batch)?;
+            for sequence in 0..count as i32 {
+                out.push(normalised(context.embeddings_seq_ith(sequence)?));
+            }
+            processed += count;
         }
-        context.encode(&mut self.batch)?;
-        for sequence in 0..count as i32 {
-            out.push(normalised(context.embeddings_seq_ith(sequence)?));
-        }
-        Ok(count)
+        Ok(processed)
     }
 }
 
@@ -546,16 +573,34 @@ impl SharedEmbedder {
     }
 }
 
+const EMBEDDING_CONTEXT_WINDOW_TEXTS: usize = 64;
+
+static SHARED_EXEMPLARS_CACHE: Mutex<Option<(PathBuf, Exemplars)>> = Mutex::new(None);
+
 impl Embedder for SharedEmbedder {
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let mut out = Vec::with_capacity(texts.len());
         while out.len() < texts.len() {
-            // The lock is taken per call, not per batch of texts, so a search
-            // arriving mid-run waits for one call rather than the whole run.
+            // Reuses one `LlamaContext` across up to 64 texts per lock hold so
+            // batch runs cut Metal context churn while keeping search waits short.
             let start = out.len();
-            self.with_model(|loaded| loaded.embed_prefix(&texts[start..], &mut out))?;
+            self.with_model(|loaded| {
+                loaded.embed_window(&texts[start..], EMBEDDING_CONTEXT_WINDOW_TEXTS, &mut out)
+            })?;
         }
         Ok(out)
+    }
+
+    fn cached_exemplars(&self) -> Option<Exemplars> {
+        let guard = SHARED_EXEMPLARS_CACHE.lock().ok()?;
+        let (path, exemplars) = guard.as_ref()?;
+        (path == &self.path).then(|| exemplars.clone())
+    }
+
+    fn store_exemplars(&self, exemplars: &Exemplars) {
+        if let Ok(mut guard) = SHARED_EXEMPLARS_CACHE.lock() {
+            *guard = Some((self.path.clone(), exemplars.clone()));
+        }
     }
 }
 

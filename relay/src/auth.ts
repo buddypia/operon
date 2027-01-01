@@ -374,9 +374,10 @@ export function checkSameOriginForBrowser(request: Request, url: URL): boolean {
 }
 
 export async function clientIpHash(request: Request): Promise<string> {
+  // Only trust Cloudflare's edge-populated CF-Connecting-IP header; X-Forwarded-For
+  // is client-spoofable and cannot be relied upon for rate limiting.
   const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
-  const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
-  const rawIp = cfIp || xff || "unknown";
+  const rawIp = cfIp || "unknown";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`operon-ip-v1:${rawIp}`));
   const bytes = new Uint8Array(digest);
   let hex = "";

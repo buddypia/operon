@@ -1,0 +1,18 @@
+# Change 453. Radical performance and security overhaul across host, viewer, remote E2EE, relay, PWA, and iOS
+
+state:
+  route: "security"
+  stage: "test"
+  status: "done"
+  attempts: "0 2"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "n/a"
+  features: "settings terminal-pane files-editor session-column session-lifecycle status-detection history-handoff git-changes worktrees knowledge local-data app-shell"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

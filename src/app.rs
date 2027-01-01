@@ -494,6 +494,13 @@ pub(crate) enum BackgroundResult {
         path: PathBuf,
         result: UiResult<()>,
     },
+    DiffHunkApplied {
+        project_id: Uuid,
+        scope: Option<String>,
+        file_path: String,
+        is_stage: bool,
+        result: UiResult<()>,
+    },
     WorktreeLanded {
         project_id: Uuid,
         result: UiResult<LandResult>,
@@ -2426,7 +2433,13 @@ impl OperonApp {
                 } => {
                     self.background_tasks
                         .remove(&BackgroundKey::Blame(project_id, file.clone()));
-                    self.blame_cache.insert((project_id, file), result);
+                    let key = (project_id, file);
+                    if self.blame_cache.len() >= 24 && !self.blame_cache.contains_key(&key) {
+                        if let Some(evict) = self.blame_cache.keys().next().cloned() {
+                            self.blame_cache.remove(&evict);
+                        }
+                    }
+                    self.blame_cache.insert(key, result);
                 }
                 BackgroundResult::FileHistory {
                     project_id,
@@ -2435,7 +2448,15 @@ impl OperonApp {
                 } => {
                     self.background_tasks
                         .remove(&BackgroundKey::FileHistory(project_id, file.clone()));
-                    self.file_history_cache.insert((project_id, file), result);
+                    let key = (project_id, file);
+                    if self.file_history_cache.len() >= 24
+                        && !self.file_history_cache.contains_key(&key)
+                    {
+                        if let Some(evict) = self.file_history_cache.keys().next().cloned() {
+                            self.file_history_cache.remove(&evict);
+                        }
+                    }
+                    self.file_history_cache.insert(key, result);
                 }
                 BackgroundResult::RevisionDiff {
                     project_id,
@@ -2448,8 +2469,15 @@ impl OperonApp {
                         file.clone(),
                         base.clone(),
                     ));
-                    self.revision_diff_cache
-                        .insert((project_id, file, base), result);
+                    let key = (project_id, file, base);
+                    if self.revision_diff_cache.len() >= 16
+                        && !self.revision_diff_cache.contains_key(&key)
+                    {
+                        if let Some(evict) = self.revision_diff_cache.keys().next().cloned() {
+                            self.revision_diff_cache.remove(&evict);
+                        }
+                    }
+                    self.revision_diff_cache.insert(key, result);
                 }
                 BackgroundResult::Worktrees { project_id, result } => {
                     self.background_tasks
@@ -2474,6 +2502,13 @@ impl OperonApp {
                 BackgroundResult::WorktreeFiles { root, scan } => {
                     self.background_tasks
                         .remove(&BackgroundKey::WorktreeFiles(root.clone()));
+                    if self.session_file_cache.len() >= 8
+                        && !self.session_file_cache.contains_key(&root)
+                    {
+                        if let Some(evict) = self.session_file_cache.keys().next().cloned() {
+                            self.session_file_cache.remove(&evict);
+                        }
+                    }
                     self.session_file_cache.insert(root, scan);
                     self.forget_terminal_path_misses();
                     self.session_file_tree_cache = None;
@@ -2560,6 +2595,24 @@ impl OperonApp {
                                 path: key.root.join(&key.doc_dir).join(&key.url),
                                 stamp: Some(stamp),
                             };
+                            let incoming_bytes = pixels.rgba.len();
+                            let current_bytes: usize = self
+                                .markdown_assets
+                                .values()
+                                .map(|entry| match entry {
+                                    file_viewer::MarkdownAssetEntry::Ready { pixels, .. } => {
+                                        pixels.rgba.len()
+                                    }
+                                    _ => 0,
+                                })
+                                .sum();
+                            if current_bytes.saturating_add(incoming_bytes)
+                                > MAX_MARKDOWN_ASSETS_TOTAL_BYTES
+                            {
+                                self.markdown_assets.retain(|_, entry| {
+                                    !matches!(entry, file_viewer::MarkdownAssetEntry::Ready { .. })
+                                });
+                            }
                             self.markdown_assets.insert(
                                 key,
                                 file_viewer::MarkdownAssetEntry::Ready {
@@ -3397,6 +3450,57 @@ impl OperonApp {
                                 error = error
                             ));
                         }
+                    }
+                }
+                BackgroundResult::DiffHunkApplied {
+                    project_id,
+                    scope,
+                    file_path,
+                    is_stage,
+                    result,
+                } => {
+                    self.background_tasks
+                        .remove(&BackgroundKey::WorktreeMutation(project_id));
+                    match result {
+                        Ok(()) => {
+                            if is_stage {
+                                self.toggle_staged_file(project_id, &file_path, true);
+                                self.hunk_staged_files
+                                    .entry(project_id)
+                                    .or_default()
+                                    .insert(file_path);
+                                self.notice_briefly(tr("ハンクをステージしました。"));
+                            } else {
+                                self.notice_briefly(tr("ハンクの変更を破棄しました。"));
+                                let rel = PathBuf::from(&file_path);
+                                let ids: Vec<DocumentId> = self
+                                    .open_documents
+                                    .iter()
+                                    .filter(|d| {
+                                        d.project == project_id && d.path == rel && !d.modified()
+                                    })
+                                    .map(OpenDocument::id)
+                                    .collect();
+                                for id in ids {
+                                    self.reload_document(&id);
+                                }
+                            }
+                            if let Some(proj) = self
+                                .store
+                                .projects
+                                .iter()
+                                .find(|p| p.id == project_id)
+                                .cloned()
+                            {
+                                self.request_git_changes(&proj);
+                                self.invalidate_open_editor_diff(project_id);
+                                self.request_git_diff(&proj, scope);
+                            }
+                        }
+                        Err(error) => self.notice_failed(tf!(
+                            "ハンクを操作できませんでした: {error}",
+                            error = error
+                        )),
                     }
                 }
                 BackgroundResult::WorktreeRemoved {
@@ -5472,7 +5576,7 @@ impl OperonApp {
                 command
                     .args(["-C"])
                     .arg(&project_path)
-                    .args(["worktree", "remove"])
+                    .args(["worktree", "remove", "--"])
                     .arg(&path);
                 let output = run_command_with_timeout(&mut command, Duration::from_secs(30))
                     .map_err(|error| tf!("Git を実行できませんでした: {error}", error = error))?;
@@ -7009,7 +7113,15 @@ impl OperonApp {
                 auto_approve_workspace_prompts,
             );
             // A key kept in the keychain is read by a process of its own.
-            let account = account_variables(&accounts, account);
+            let account = match resolve_account_variables(&accounts, account) {
+                Ok(vars) => vars,
+                Err(reason) => {
+                    return BackgroundResult::SessionStarted {
+                        session_id,
+                        result: Err(reason),
+                    };
+                }
+            };
             let auto_approve = auto_approve
                 && !launches_in_remote_added_project(&remote_added_roots, &project_path);
             let result = launch_stored_session(
@@ -7528,12 +7640,10 @@ impl OperonApp {
                 .all(|id| self.last_visible_sessions.contains(id));
         if !unchanged {
             let on_screen: HashSet<Uuid> = visible_vec.into_iter().collect();
-            if on_screen != self.last_visible_sessions {
-                if let Ok(mut visible) = self.visible_sessions.write() {
-                    *visible = on_screen.clone();
-                }
-                self.last_visible_sessions = on_screen;
+            if let Ok(mut visible) = self.visible_sessions.write() {
+                *visible = on_screen.clone();
             }
+            self.last_visible_sessions = on_screen;
         }
         self.sync_pty_terminals();
         self.sync_terminal_streams(focused);
@@ -9257,7 +9367,7 @@ pub(crate) fn load_markdown_asset_on_worker(
     }
     let stamp = FileStamp::from_metadata(&meta);
     let bytes = fs::read(&resolved).map_err(|e| e.to_string())?;
-    let decoded = image::load_from_memory(&bytes)
+    let decoded = decode_image_bounded(&bytes)
         .map_err(|_| tr("画像ファイルをデコードできませんでした。").to_owned())?
         .into_rgba8();
     Ok((

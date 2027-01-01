@@ -1342,6 +1342,26 @@ pub(crate) fn load_custom_icon_bytes_map(
     map
 }
 
+pub(crate) const MAX_DECODED_IMAGE_DIMENSION: u32 = 8192;
+pub(crate) const MAX_DECODED_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_MARKDOWN_ASSETS_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+
+/// Decode an untrusted image buffer with strict header dimension and allocation limits
+/// so decompression bombs cannot exhaust host memory.
+pub(crate) fn decode_image_bounded(bytes: &[u8]) -> Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| anyhow!("unrecognized image format"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODED_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODED_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|err| anyhow!("bounded image decode failed: {err}"))
+}
+
 /// Reads an image file (PNG/JPEG/WebP/GIF, <= 10 MiB), center-crops it to a
 /// square, resizes to 128×128, applies an antialiased rounded-square alpha
 /// mask matching bundled icons, and returns encoded PNG bytes.
@@ -1353,7 +1373,7 @@ pub(crate) fn read_and_normalize_custom_icon(source: &Path) -> Result<Vec<u8>> {
     if (raw.len() as u64) > CUSTOM_ICON_UPLOAD_MAX_BYTES {
         anyhow::bail!(tr("画像ファイルは 10 MB 以下にしてください。"));
     }
-    let decoded = image::load_from_memory(&raw).map_err(|_| {
+    let decoded = decode_image_bounded(&raw).map_err(|_| {
         anyhow!(tr(
             "対応していない画像形式です（PNG / JPEG / WebP / GIF）。"
         ))

@@ -14,6 +14,7 @@
 
 use crate::*;
 use std::io::{Seek, SeekFrom};
+use std::sync::{Mutex, OnceLock};
 
 /// Whose limits a reading is: one CLI under one account, `None` being the
 /// machine's own login.
@@ -86,7 +87,7 @@ pub(crate) fn save_plan_usage_cache(
         return;
     };
     let path = plan_usage_cache_path(data_file);
-    if let Ok(outcome) = write_file_atomically(&path, &encoded) {
+    if let Ok(outcome) = write_file_atomically_no_sync(&path, &encoded) {
         outcome.accept_best_effort_dir_sync();
     }
 }
@@ -163,14 +164,35 @@ pub(crate) fn collect_plan_facts(targets: &[PlanTarget]) -> HashMap<UsageOwner, 
         .collect()
 }
 
+type PlanFactsCacheKey = (PathBuf, Option<SystemTime>, u64);
+fn plan_facts_cache() -> &'static Mutex<HashMap<PlanFactsCacheKey, Option<PlanFacts>>> {
+    static CACHE: OnceLock<Mutex<HashMap<PlanFactsCacheKey, Option<PlanFacts>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn read_claude_plan(dir: &Path) -> Option<PlanFacts> {
-    let file = fs::File::open(dir.join(".claude.json")).ok()?;
+    let path = dir.join(".claude.json");
+    let meta = fs::metadata(&path).ok()?;
+    let key = (path.clone(), meta.modified().ok(), meta.len());
+    if let Ok(cache) = plan_facts_cache().lock() {
+        if let Some(cached) = cache.get(&key) {
+            return cached.clone();
+        }
+    }
+    let file = fs::File::open(&path).ok()?;
     let mut text = String::new();
     file.take(METER_FILE_READ_MAX_BYTES)
         .read_to_string(&mut text)
         .ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(parse_claude_profile(&value))
+    let parsed = Some(parse_claude_profile(&value));
+    if let Ok(mut cache) = plan_facts_cache().lock() {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, parsed.clone());
+    }
+    parsed
 }
 
 /// The plan facts in Claude Code's global config.
@@ -225,14 +247,22 @@ fn read_codex_plan(dir: &Path) -> Option<PlanFacts> {
 }
 
 fn read_codex_rollout_facts(path: &Path, fallback_written: u64) -> Option<PlanFacts> {
+    let meta = fs::metadata(path).ok()?;
+    let key = (path.to_path_buf(), meta.modified().ok(), meta.len());
+    if let Ok(cache) = plan_facts_cache().lock() {
+        if let Some(cached) = cache.get(&key) {
+            return cached.clone();
+        }
+    }
     let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let len = meta.len();
     let start = len.saturating_sub(CODEX_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(CODEX_TAIL_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut best_without_limits: Option<PlanFacts> = None;
+    let mut found = None;
     for line in text.lines().rev() {
         if !line.contains("\"rate_limits\"") {
             continue;
@@ -258,13 +288,21 @@ fn read_codex_rollout_facts(path: &Path, fallback_written: u64) -> Option<PlanFa
             continue;
         };
         if facts.limits.is_some() {
-            return Some(facts);
+            found = Some(facts);
+            break;
         }
         if best_without_limits.is_none() {
             best_without_limits = Some(facts);
         }
     }
-    best_without_limits
+    let result = found.or(best_without_limits);
+    if let Ok(mut cache) = plan_facts_cache().lock() {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
+    }
+    result
 }
 
 /// Up to `limit` newest rollout files across the most recent day directories

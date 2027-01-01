@@ -14,6 +14,7 @@
 //! `src/main.rs`, which `docs/sdlc/risk.yaml` holds at `paused`.
 
 use crate::*;
+use std::sync::{Mutex, OnceLock};
 
 /// One listening socket, already in a form a person can act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,6 +655,55 @@ pub(crate) fn scan_listening_ports(
 /// The projects' git worktrees are listed only once something is listening:
 /// a machine serving nothing costs one `lsof` and no `git`. `ps` is asked only
 /// about listeners credited to a folder, since nothing else is ever shown.
+fn cached_worktrees_for_project(project: &Path) -> Vec<PathBuf> {
+    struct Entry {
+        git_dir_mtime: Option<SystemTime>,
+        worktrees_mtime: Option<SystemTime>,
+        checked_at: Instant,
+        paths: Vec<PathBuf>,
+    }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let git_dir = project.join(".git");
+    let git_dir_mtime = fs::metadata(&git_dir).and_then(|m| m.modified()).ok();
+    let worktrees_mtime = fs::metadata(git_dir.join("worktrees"))
+        .and_then(|m| m.modified())
+        .ok();
+    if let Ok(map) = cache.lock() {
+        if let Some(entry) = map.get(project) {
+            if entry.checked_at.elapsed() < Duration::from_secs(5)
+                && entry.git_dir_mtime == git_dir_mtime
+                && entry.worktrees_mtime == worktrees_mtime
+            {
+                return entry.paths.clone();
+            }
+        }
+    }
+    let paths: Vec<PathBuf> = list_worktrees(project)
+        .map(|worktrees| {
+            worktrees
+                .into_iter()
+                .map(|worktree| worktree.path)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(
+            project.to_path_buf(),
+            Entry {
+                git_dir_mtime,
+                worktrees_mtime,
+                checked_at: Instant::now(),
+                paths: paths.clone(),
+            },
+        );
+    }
+    paths
+}
+
 pub(crate) fn scan_listening_ports_with(
     program: &str,
     process_program: &str,
@@ -686,21 +736,9 @@ pub(crate) fn scan_listening_ports_with(
         .map(|output| parse_lsof_working_directories(&output))
         .unwrap_or_default();
     // A project whose listing fails still contributes its root.
-    let roots = port_roots(
-        projects,
-        sessions,
-        |project| {
-            list_worktrees(project)
-                .map(|worktrees| {
-                    worktrees
-                        .into_iter()
-                        .map(|worktree| worktree.path)
-                        .collect()
-                })
-                .unwrap_or_default()
-        },
-        |path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
-    );
+    let roots = port_roots(projects, sessions, cached_worktrees_for_project, |path| {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    });
     let mut attributed = attribute_ports(&ports, &directories, &roots);
     let mut shown: Vec<u32> = attributed
         .iter()

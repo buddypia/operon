@@ -347,10 +347,31 @@ impl OperonApp {
     /// conversation an event is about: the ones it was written down for, and the
     /// ones in its folder.
     fn server_sessions_for(&self, event: &HookEvent) -> Vec<Uuid> {
+        type CanonCache = HashMap<PathBuf, (Instant, Option<PathBuf>)>;
+        static CANON_CACHE: std::sync::LazyLock<std::sync::Mutex<CanonCache>> =
+            std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+        let canonical_cached = |path: &Path| -> Option<PathBuf> {
+            let now = Instant::now();
+            if let Ok(guard) = CANON_CACHE.lock() {
+                if let Some((at, cached)) = guard.get(path) {
+                    if now.duration_since(*at) < Duration::from_secs(10) {
+                        return cached.clone();
+                    }
+                }
+            }
+            let resolved = fs::canonicalize(path).ok();
+            if let Ok(mut guard) = CANON_CACHE.lock() {
+                if guard.len() >= 256 && !guard.contains_key(path) {
+                    guard.clear();
+                }
+                guard.insert(path.to_path_buf(), (now, resolved.clone()));
+            }
+            resolved
+        };
         let conversation = hook_conversation(&event.payload);
         let folder = payload_string(&event.payload, &["cwd"])
             .or_else(|| event.cwd.clone())
-            .and_then(|folder| fs::canonicalize(folder).ok());
+            .and_then(|folder| canonical_cached(Path::new(&folder)));
         // One with a folder of its own does not run in its project's.
         let runs_there = |session: &Session| {
             let own = [&session.native_session_cwd, &session.worktree_path];
@@ -358,7 +379,7 @@ impl OperonApp {
             if folders.is_empty() {
                 folders = self.session_recovery_workspaces(session);
             }
-            let is_there = |path: &PathBuf| fs::canonicalize(path).ok() == folder;
+            let is_there = |path: &PathBuf| canonical_cached(path) == folder;
             folder.is_some() && folders.iter().any(is_there)
         };
         let is_meant = |session: &&Session| {

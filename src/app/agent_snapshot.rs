@@ -61,7 +61,7 @@ pub(crate) fn apply_agent_snapshot_writes(
         match receiver.recv_timeout(heartbeat) {
             Ok(AgentSnapshotWrite::Write(snapshot)) => {
                 if let Ok(bytes) = serde_json::to_vec(&snapshot) {
-                    let _ = write_file_atomically(path, &bytes);
+                    let _ = write_file_atomically_no_sync(path, &bytes);
                 }
                 last = Some(snapshot);
             }
@@ -73,7 +73,7 @@ pub(crate) fn apply_agent_snapshot_writes(
                 if let Some(snapshot) = last.as_mut() {
                     snapshot.written_at = clock();
                     if let Ok(bytes) = serde_json::to_vec(snapshot) {
-                        let _ = write_file_atomically(path, &bytes);
+                        let _ = write_file_atomically_no_sync(path, &bytes);
                     }
                 }
             }

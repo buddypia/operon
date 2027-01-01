@@ -31,7 +31,7 @@ pub(crate) type MarkdownAssetLookup = HashMap<String, MarkdownImageAsset>;
 #[derive(Default)]
 pub(crate) struct MarkdownPreviewCache {
     key: Option<MarkdownPreviewKey>,
-    document: RenderedMarkdown,
+    document: Arc<RenderedMarkdown>,
     #[cfg(test)]
     builds: usize,
 }
@@ -168,6 +168,7 @@ struct MarkdownLayoutCache {
 #[derive(Default)]
 pub(crate) struct RenderedMarkdown {
     pub(crate) blocks: Vec<RenderedBlock>,
+    pub(crate) image_urls: Vec<String>,
     layout_cache: std::sync::Mutex<MarkdownLayoutCache>,
 }
 
@@ -259,7 +260,7 @@ impl MarkdownPreviewCache {
         palette: &Palette,
         document: RenderedMarkdown,
     ) {
-        self.document = document;
+        self.document = Arc::new(document);
         self.key = Some(MarkdownPreviewKey {
             text: text.to_owned(),
             colours: SyntaxColours::from(palette),
@@ -272,7 +273,7 @@ impl MarkdownPreviewCache {
 
     #[allow(dead_code)]
     pub(crate) fn cached_document(&self) -> Option<&RenderedMarkdown> {
-        self.key.as_ref().map(|_| &self.document)
+        self.key.as_ref().map(|_| self.document.as_ref())
     }
 
     pub(crate) fn document_for(&mut self, text: &str, palette: &Palette) -> &RenderedMarkdown {
@@ -282,7 +283,7 @@ impl MarkdownPreviewCache {
             .as_ref()
             .is_some_and(|key| key.text == text && key.colours == colours);
         if !cache_hit {
-            self.document = render_markdown(text, palette);
+            self.document = Arc::new(render_markdown(text, palette));
             self.key = Some(MarkdownPreviewKey {
                 text: text.to_owned(),
                 colours,
@@ -293,6 +294,15 @@ impl MarkdownPreviewCache {
             }
         }
         &self.document
+    }
+
+    pub(crate) fn document_arc_for(
+        &mut self,
+        text: &str,
+        palette: &Palette,
+    ) -> Arc<RenderedMarkdown> {
+        let _ = self.document_for(text, palette);
+        Arc::clone(&self.document)
     }
 
     #[cfg(test)]
@@ -382,17 +392,16 @@ pub(crate) fn render_markdown(text: &str, palette: &Palette) -> RenderedMarkdown
             },
         })
         .collect();
-    RenderedMarkdown {
+    let mut doc = RenderedMarkdown {
         blocks,
+        image_urls: Vec::new(),
         layout_cache: std::sync::Mutex::default(),
-    }
+    };
+    doc.image_urls = extract_markdown_image_urls(&doc.blocks);
+    doc
 }
 
-/// Collect unique image URLs/paths referenced in a rendered Markdown document so
-/// background workers can resolve and decode relative assets without any I/O in
-/// `src/ui/markdown_view.rs`.
-#[allow(dead_code)]
-pub(crate) fn collect_markdown_image_urls(document: &RenderedMarkdown) -> Vec<String> {
+fn extract_markdown_image_urls(blocks: &[RenderedBlock]) -> Vec<String> {
     let mut urls = Vec::new();
     let mut push_spans = |spans: &[MarkdownSpan]| {
         for span in spans {
@@ -403,7 +412,7 @@ pub(crate) fn collect_markdown_image_urls(document: &RenderedMarkdown) -> Vec<St
             }
         }
     };
-    for block in &document.blocks {
+    for block in blocks {
         match block {
             RenderedBlock::Heading { spans, .. }
             | RenderedBlock::Paragraph(spans)
@@ -430,6 +439,14 @@ pub(crate) fn collect_markdown_image_urls(document: &RenderedMarkdown) -> Vec<St
         }
     }
     urls
+}
+
+/// Collect unique image URLs/paths referenced in a rendered Markdown document so
+/// background workers can resolve and decode relative assets without any I/O in
+/// `src/ui/markdown_view.rs`.
+#[allow(dead_code)]
+pub(crate) fn collect_markdown_image_urls(document: &RenderedMarkdown) -> Vec<String> {
+    document.image_urls.clone()
 }
 
 fn estimated_block_height(block: &RenderedBlock) -> f32 {
@@ -1013,7 +1030,7 @@ fn markdown_line_cached(
                             let _ = resp.on_hover_text(url);
                         }
                     }
-                    if clicked || middle_clicked {
+                    if (clicked || middle_clicked) && crate::markdown::is_safe_markdown_url(url) {
                         let new_tab = middle_clicked || ui.input(|i| i.modifiers.any());
                         ui.ctx().open_url(egui::OpenUrl {
                             url: url.clone(),
@@ -1220,16 +1237,35 @@ pub(crate) fn markdown_line_with_assets(
             for span in spans {
                 match span {
                     MarkdownSpan::Link { text, url } => {
-                        ui.hyperlink_to(
-                            RichText::new(text).size(ink.size).color(palette.link),
-                            url,
-                        );
+                        if crate::markdown::is_safe_markdown_url(url) {
+                            ui.hyperlink_to(
+                                RichText::new(text).size(ink.size).color(palette.link),
+                                url,
+                            );
+                        } else {
+                            ui.label(RichText::new(text).size(ink.size).color(palette.text));
+                        }
                     }
                     MarkdownSpan::Image { alt, url } => {
                         paint_inline_image(ui, alt, url, palette, assets);
                     }
                     MarkdownSpan::MathInline(expr) => {
-                        let doc = parse_latex(expr, false);
+                        thread_local! {
+                            static INLINE_MATH_CACHE: std::cell::RefCell<HashMap<String, Arc<LatexDocument>>> =
+                                std::cell::RefCell::new(HashMap::new());
+                        }
+                        let doc = INLINE_MATH_CACHE.with(|cache| {
+                            let mut cache = cache.borrow_mut();
+                            if let Some(existing) = cache.get(expr) {
+                                return Arc::clone(existing);
+                            }
+                            let parsed = Arc::new(parse_latex(expr, false));
+                            if cache.len() >= 512 {
+                                cache.clear();
+                            }
+                            cache.insert(expr.clone(), Arc::clone(&parsed));
+                            parsed
+                        });
                         crate::viewer::latex::paint_latex_inline(ui, &doc, palette, ink.size);
                     }
                     other => {

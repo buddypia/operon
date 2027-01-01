@@ -1186,6 +1186,15 @@ impl PtyTerminalManager {
         self.read_engine(session_id, TerminalEngine::content_line_count)
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn for_each_plain_line(
+        &self,
+        session_id: Uuid,
+        visit: impl FnMut(&str),
+    ) -> Option<()> {
+        self.read_engine(session_id, |engine| engine.for_each_plain_line(visit))
+    }
+
     pub(crate) fn plain_lines(&self, session_id: Uuid) -> Option<Vec<String>> {
         self.read_engine(session_id, TerminalEngine::plain_lines)
     }

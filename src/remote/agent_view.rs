@@ -80,7 +80,11 @@ pub(crate) fn redact_remote_secrets(input: &str) -> String {
     if input.is_empty() {
         return String::new();
     }
-    let without_pem = redact_pem_blocks(input);
+    let without_pem: std::borrow::Cow<'_, str> = if input.contains("-----BEGIN ") {
+        std::borrow::Cow::Owned(redact_pem_blocks(input))
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    };
     let mut out = String::with_capacity(without_pem.len());
     for (idx, line) in without_pem.split('\n').enumerate() {
         if idx > 0 {
@@ -126,60 +130,254 @@ fn redact_pem_blocks(input: &str) -> String {
     out
 }
 
-fn redact_line(line: &str) -> String {
-    let after_env = redact_env_assignment_in_line(line);
-    redact_inline_tokens(&after_env)
+fn line_may_contain_secret(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    if bytes.iter().any(|&b| b == b'=' || b == b':') {
+        return true;
+    }
+    const NEEDLES: &[&str] = &[
+        "eyJ",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "SG.",
+        "sk-",
+        "sk_",
+        "rk_",
+        "whsec_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xox",
+        "xapp-",
+        "gsk_",
+        "pplx-",
+        "xai-",
+        "dop_v1_",
+        "sbp_",
+        "ya29.",
+        "GOCSPX-",
+        "npm_",
+        "hf_",
+        "pypi-",
+        "shpat_",
+        "shpss_",
+        "lin_api_",
+        "PMAK-",
+        "AGE-SECRET-KEY-1",
+    ];
+    NEEDLES.iter().any(|n| line.contains(n))
+        || line.contains("bearer")
+        || line.contains("Bearer")
+        || line.contains("BEARER")
+        || line.contains("basic")
+        || line.contains("Basic")
+        || line.contains("BASIC")
 }
 
-fn redact_env_assignment_in_line(line: &str) -> String {
-    // Handle optional leading `export ` or whitespace; skip ANSI prefixes.
+fn redact_line(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line_may_contain_secret(line) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let after_env = redact_env_assignments_in_line(line);
+    let after_kv = redact_structured_kv_in_line(&after_env);
+    let after_inline = redact_inline_tokens(&after_kv);
+    if after_inline == line {
+        std::borrow::Cow::Borrowed(line)
+    } else {
+        std::borrow::Cow::Owned(after_inline)
+    }
+}
+
+fn redact_env_assignments_in_line(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('=') {
+        return std::borrow::Cow::Borrowed(line);
+    }
     let bytes = line.as_bytes();
-    let mut i = 0;
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == 0x1b {
             i = skip_ansi_sequence(bytes, i);
             continue;
         }
-        if bytes[i].is_ascii_whitespace() {
-            i += 1;
+        if bytes[i] == b'=' {
+            // Walk backward to find the identifier before `=`.
+            let mut k_end = i;
+            while k_end > 0 && bytes[k_end - 1] == b' ' {
+                k_end -= 1;
+            }
+            let mut k_start = k_end;
+            while k_start > 0
+                && (bytes[k_start - 1].is_ascii_alphanumeric()
+                    || bytes[k_start - 1] == b'_'
+                    || bytes[k_start - 1] == b'-')
+            {
+                k_start -= 1;
+            }
+            let key = &line[k_start..k_end];
+            let valid_boundary = k_start == 0 || !is_word_byte(bytes[k_start - 1]);
+            if valid_boundary && is_sensitive_env_key(key) {
+                let mut val_start = i + 1;
+                while val_start < bytes.len() && bytes[val_start] == b' ' {
+                    val_start += 1;
+                }
+                if val_start < bytes.len() {
+                    let (quote, inner, consumed_len) = extract_env_value_span(&line[val_start..]);
+                    if looks_like_secret_value(inner) {
+                        let buf = out.get_or_insert_with(|| String::with_capacity(line.len()));
+                        buf.push_str(&line[last_copied..val_start]);
+                        if let Some(q) = quote {
+                            buf.push(q);
+                            buf.push_str(REDACTED);
+                            buf.push(q);
+                        } else {
+                            buf.push_str(REDACTED);
+                        }
+                        last_copied = val_start + consumed_len;
+                        i = last_copied;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&line[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(line),
+    }
+}
+
+fn redact_structured_kv_in_line(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains(':') {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i = skip_ansi_sequence(bytes, i);
             continue;
         }
-        break;
+        if bytes[i] == b':' {
+            // Skip `://` URL schemes.
+            if line[i..].starts_with("://") {
+                i += 3;
+                continue;
+            }
+            let mut k_end = i;
+            while k_end > 0 && bytes[k_end - 1].is_ascii_whitespace() {
+                k_end -= 1;
+            }
+            let key_quoted = k_end > 0 && matches!(bytes[k_end - 1], b'"' | b'\'');
+            if key_quoted {
+                k_end -= 1;
+            }
+            let mut k_start = k_end;
+            while k_start > 0
+                && (bytes[k_start - 1].is_ascii_alphanumeric()
+                    || bytes[k_start - 1] == b'_'
+                    || bytes[k_start - 1] == b'-')
+            {
+                k_start -= 1;
+            }
+            let key = &line[k_start..k_end];
+            let lower_key = key.to_ascii_lowercase();
+            let is_http_secret_header = matches!(
+                lower_key.as_str(),
+                "authorization"
+                    | "proxy-authorization"
+                    | "x-api-key"
+                    | "x-operon-relay-token"
+                    | "cookie"
+                    | "set-cookie"
+            );
+            let is_sensitive_kv = is_http_secret_header || is_sensitive_env_key(key);
+            if is_sensitive_kv {
+                let mut val_start = i + 1;
+                while val_start < bytes.len() && bytes[val_start].is_ascii_whitespace() {
+                    val_start += 1;
+                }
+                if val_start < bytes.len() {
+                    let tail = &line[val_start..];
+                    if is_http_secret_header {
+                        // For `Authorization: Basic <val>` or `Token <val>`, preserve the scheme word.
+                        let (prefix_len, secret_rest) =
+                            if lower_key == "authorization" || lower_key == "proxy-authorization" {
+                                if let Some(sp) = tail.find(' ') {
+                                    let scheme = &tail[..sp];
+                                    if scheme.eq_ignore_ascii_case("basic")
+                                        || scheme.eq_ignore_ascii_case("bearer")
+                                        || scheme.eq_ignore_ascii_case("token")
+                                        || scheme.eq_ignore_ascii_case("digest")
+                                    {
+                                        (sp + 1, &tail[sp + 1..])
+                                    } else {
+                                        (0, tail)
+                                    }
+                                } else {
+                                    (0, tail)
+                                }
+                            } else {
+                                (0, tail)
+                            };
+                        let val_end_rel = secret_rest
+                            .find(|c: char| {
+                                c == '\x1b' || c == '"' || c == '\'' || c == '\r' || c == '\n'
+                            })
+                            .unwrap_or(secret_rest.len());
+                        let secret_val = secret_rest[..val_end_rel].trim_end();
+                        if !secret_val.is_empty() && secret_val != REDACTED {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(line.len()));
+                            buf.push_str(&line[last_copied..val_start + prefix_len]);
+                            buf.push_str(REDACTED);
+                            last_copied = val_start + prefix_len + secret_val.len();
+                            i = last_copied;
+                            continue;
+                        }
+                    } else {
+                        let (quote, inner, consumed_len) = extract_env_value_span(tail);
+                        let trimmed_inner = inner.trim_end_matches([',', '}', ']']);
+                        let trim_diff = inner.len() - trimmed_inner.len();
+                        if looks_like_secret_value(trimmed_inner) {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(line.len()));
+                            buf.push_str(&line[last_copied..val_start]);
+                            if let Some(q) = quote {
+                                buf.push(q);
+                                buf.push_str(REDACTED);
+                                buf.push(q);
+                                last_copied = val_start + consumed_len;
+                            } else {
+                                buf.push_str(REDACTED);
+                                last_copied = val_start + consumed_len - trim_diff;
+                            }
+                            i = last_copied;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
     }
-    let trimmed_start = &line[i..];
-    let after_export = trimmed_start
-        .strip_prefix("export ")
-        .map(|s| s.trim_start())
-        .unwrap_or(trimmed_start);
-    let offset = line.len() - after_export.len();
-    let Some(eq_rel) = after_export.find('=') else {
-        return line.to_owned();
-    };
-    let key = after_export[..eq_rel].trim();
-    if !is_sensitive_env_key(key) {
-        return line.to_owned();
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&line[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(line),
     }
-    let val_start = offset + eq_rel + 1;
-    let raw_val = &line[val_start..];
-    let val_trimmed = raw_val.trim();
-    if val_trimmed.is_empty() {
-        return line.to_owned();
-    }
-    let (quote, inner, suffix) = extract_env_value(val_trimmed);
-    if !looks_like_secret_value(inner) {
-        return line.to_owned();
-    }
-    let mut result = String::with_capacity(line.len());
-    result.push_str(&line[..val_start]);
-    if let Some(q) = quote {
-        result.push(q);
-        result.push_str(REDACTED);
-        result.push(q);
-    } else {
-        result.push_str(REDACTED);
-    }
-    result.push_str(suffix);
-    result
 }
 
 fn is_sensitive_env_key(key: &str) -> bool {
@@ -197,11 +395,16 @@ fn is_sensitive_env_key(key: &str) -> bool {
         "_SECRET_KEY",
         "_ACCESS_KEY",
         "_PRIVATE_KEY",
+        "_SIGNING_KEY",
+        "_ENCRYPTION_KEY",
+        "_SERVICE_ROLE_KEY",
         "_TOKEN",
         "_PASSWORD",
         "_PASSWD",
+        "_PASS",
         "_AUTH_TOKEN",
         "_CLIENT_SECRET",
+        "_DEPLOY_TOKEN",
     ];
     const EXACT: &[&str] = &[
         "API_KEY",
@@ -210,27 +413,49 @@ fn is_sensitive_env_key(key: &str) -> bool {
         "TOKEN",
         "PASSWORD",
         "PASSWD",
+        "PGPASSWORD",
+        "DB_PASS",
+        "MYSQL_PWD",
         "ACCESS_TOKEN",
         "REFRESH_TOKEN",
         "AUTH_TOKEN",
+        "HOST_TOKEN",
+        "SIGNING_KEY",
+        "SIGNING_KEY_B64",
+        "RELAY_DEPLOY_TOKEN",
+        "PRIVATE_KEY",
+        "ENCRYPTION_KEY",
+        "SERVICE_ROLE_KEY",
+        "CLIENT_SECRET",
     ];
     EXACT.contains(&upper.as_str()) || SUFFIXES.iter().any(|suffix| upper.ends_with(suffix))
 }
 
-fn extract_env_value(val: &str) -> (Option<char>, &str, &str) {
+fn extract_env_value_span(val: &str) -> (Option<char>, &str, usize) {
     let mut chars = val.chars();
     if let Some(first @ ('"' | '\'')) = chars.next() {
         let rest = chars.as_str();
-        if let Some(end) = rest.find(first) {
-            return (Some(first), &rest[..end], &rest[end + 1..]);
+        let bytes = rest.as_bytes();
+        let mut j = 0;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' {
+                j = (j + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[j] == first as u8 {
+                return (Some(first), &rest[..j], 1 + j + 1);
+            }
+            j += 1;
         }
-        return (Some(first), rest, "");
+        return (Some(first), rest, val.len());
     }
-    // Unquoted: stop at whitespace or ANSI ESC.
+    // Unquoted: stop at whitespace, shell/JSON delimiters, or ANSI ESC.
     let end = val
-        .find(|c: char| c.is_whitespace() || c == '\x1b')
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '\x1b' | ';' | '&' | '|' | ',' | '}' | ']')
+        })
         .unwrap_or(val.len());
-    (None, &val[..end], &val[end..])
+    (None, &val[..end], end)
 }
 
 fn looks_like_secret_value(val: &str) -> bool {
@@ -266,10 +491,10 @@ fn redact_inline_tokens(line: &str) -> String {
             continue;
         }
 
-        // Check `Bearer <token>` (case-insensitive).
+        // Check `Bearer <token>` / `Basic <token>` (case-insensitive).
         if let Some(after_bearer) = match_bearer_prefix(line, i) {
             let tok_end = scan_token_end(bytes, after_bearer);
-            if tok_end.saturating_sub(after_bearer) >= 16 {
+            if tok_end.saturating_sub(after_bearer) >= 12 {
                 out.push_str(&line[i..after_bearer]);
                 out.push_str(REDACTED);
                 i = tok_end;
@@ -280,6 +505,12 @@ fn redact_inline_tokens(line: &str) -> String {
         // Token boundary: only match prefixed keys, JWTs, or URLs at start of line or after non-alnum.
         let at_boundary = i == 0 || !is_word_byte(bytes[i - 1]);
         if at_boundary {
+            if let Some((pass_start, pass_end)) = match_webhook_secret_span(line, i) {
+                out.push_str(&line[i..pass_start]);
+                out.push_str(REDACTED);
+                i = pass_end;
+                continue;
+            }
             if let Some((pass_start, pass_end)) = match_url_credential_span(line, i) {
                 out.push_str(&line[i..pass_start]);
                 out.push_str(REDACTED);
@@ -303,6 +534,26 @@ fn redact_inline_tokens(line: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+fn match_webhook_secret_span(line: &str, i: usize) -> Option<(usize, usize)> {
+    const PREFIXES: &[&str] = &[
+        "https://hooks.slack.com/services/",
+        "https://discord.com/api/webhooks/",
+        "https://discordapp.com/api/webhooks/",
+    ];
+    let rest = &line[i..];
+    let prefix = PREFIXES.iter().find(|p| {
+        rest.get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    })?;
+    let start = i + prefix.len();
+    let end = scan_token_end(line.as_bytes(), start);
+    if end.saturating_sub(start) >= 8 {
+        Some((start, end))
+    } else {
+        None
+    }
 }
 
 fn skip_ansi_sequence(bytes: &[u8], start: usize) -> usize {

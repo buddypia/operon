@@ -42,7 +42,8 @@ const MAX_REVOKED_JTI_TTL_SEC = 604_800;
 const AUTH_RATE_WINDOW_SEC = 15 * 60;
 const AUTH_RATE_LOCKOUT_SEC = 15 * 60;
 const AUTH_IP_MAX_FAILS = 5;
-const AUTH_GLOBAL_MAX_FAILS = 20;
+const AUTH_GLOBAL_MAX_FAILS = 200;
+const AUTH_GLOBAL_COOLDOWN_SEC = 60;
 
 interface RateBucket {
   fails: number;
@@ -544,10 +545,15 @@ export class ChannelRelay {
     };
 
     let mutated = false;
-    for (const [allowHash, subscription] of entries) {
-      const outcome = await sendPushTickle(subscription, vapidConfig).catch(() => "error");
-      if (outcome === "gone") {
-        delete subs[allowHash];
+    const outcomes = await Promise.allSettled(
+      entries.map(async ([allowHash, subscription]) => {
+        const outcome = await sendPushTickle(subscription, vapidConfig);
+        return { allowHash, outcome };
+      }),
+    );
+    for (const res of outcomes) {
+      if (res.status === "fulfilled" && res.value.outcome === "gone") {
+        delete subs[res.value.allowHash];
         mutated = true;
       }
     }
@@ -572,6 +578,18 @@ export class ChannelRelay {
     return existing;
   }
 
+  private revokedJtisCache: Record<string, number> | null = null;
+
+  private async loadRevokedJtis(): Promise<Record<string, number>> {
+    if (this.revokedJtisCache !== null) {
+      return this.revokedJtisCache;
+    }
+    const stored =
+      (await this.ctx.storage.get<Record<string, number>>(STORAGE_REVOKED_JTIS)) ?? {};
+    this.revokedJtisCache = stored;
+    return stored;
+  }
+
   private async handleAuthSession(request: Request, pathname: string): Promise<Response> {
     let body: { jti?: unknown; expiresAt?: unknown };
     try {
@@ -584,8 +602,7 @@ export class ChannelRelay {
       return jsonResponse({ error: "Invalid session id" }, 400);
     }
     const nowSec = this.nowSecFn();
-    const existing =
-      (await this.ctx.storage.get<Record<string, number>>(STORAGE_REVOKED_JTIS)) ?? {};
+    const existing = await this.loadRevokedJtis();
 
     if (pathname === "/auth/session-check") {
       const exp = existing[jti];
@@ -614,6 +631,7 @@ export class ChannelRelay {
           delete pruned[dropKey];
         }
       }
+      this.revokedJtisCache = pruned;
       await this.ctx.storage.put(STORAGE_REVOKED_JTIS, pruned);
       return jsonResponse({ ok: true });
     }
@@ -663,7 +681,7 @@ export class ChannelRelay {
       }
       globalBucket.fails += 1;
       if (globalBucket.fails >= AUTH_GLOBAL_MAX_FAILS) {
-        globalBucket.lockedUntil = nowSec + AUTH_RATE_LOCKOUT_SEC;
+        globalBucket.lockedUntil = nowSec + AUTH_GLOBAL_COOLDOWN_SEC;
       }
 
       // Prune stale IP buckets so Durable Object storage remains bounded.

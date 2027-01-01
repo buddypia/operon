@@ -1390,10 +1390,18 @@ fn walk_svg_node(
             });
         }
         "polyline" | "polygon" => {
-            let points = node
+            if *segs_budget >= MAX_SVG_PATH_SEGMENTS {
+                return;
+            }
+            let remaining = MAX_SVG_PATH_SEGMENTS.saturating_sub(*segs_budget);
+            let mut points = node
                 .attribute("points")
                 .map(parse_points_list)
                 .unwrap_or_default();
+            if points.len() > remaining {
+                points.truncate(remaining);
+            }
+            *segs_budget = segs_budget.saturating_add(points.len());
             if points.len() >= 2 {
                 items.push(SvgDrawItem {
                     shape: SvgShape::Polyline {

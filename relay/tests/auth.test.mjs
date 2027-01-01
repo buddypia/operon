@@ -590,3 +590,77 @@ test("11. The sign-in and locked pages speak the request's language, Japanese by
     assert.ok(html.includes(heading), header);
   }
 });
+
+test("12. Change 453: COOP/CORP headers, ignore X-Forwarded-For, and global limit 200 avoids locking other IPs", async () => {
+  const password = "correct-horse-battery-staple-99";
+  const passwordHash = await hashPasswordPbkdf2(password, 100_000);
+  const sessionSecret = "secret-key-material-at-least-32-bytes-long";
+  const harness = createWorkerTestHarness({
+    SITE_AUTH_PASSWORD_HASH: passwordHash,
+    SITE_AUTH_SESSION_SECRET: sessionSecret,
+  });
+
+  const statusRes = await harness.fetch(new Request("https://relay.test/api/auth/status"));
+  assert.equal(statusRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+  assert.equal(statusRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+
+  // Spoofed X-Forwarded-For does not escape per-IP lockout keyed strictly on CF-Connecting-IP.
+  for (let i = 0; i < 5; i += 1) {
+    const res = await harness.fetch(
+      new Request("https://relay.test/api/auth/login", {
+        method: "POST",
+        headers: {
+          Origin: "https://relay.test",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.10",
+          "X-Forwarded-For": `203.0.113.${i + 1}`,
+        },
+        body: JSON.stringify({ password: "wrong-password" }),
+      }),
+    );
+    assert.equal(res.status, i < 4 ? 401 : 429);
+  }
+  const lockedSameCfIp = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: "https://relay.test",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.10",
+        "X-Forwarded-For": "203.0.113.250",
+      },
+      body: JSON.stringify({ password }),
+    }),
+  );
+  assert.equal(lockedSameCfIp.status, 429);
+
+  // 20 total failures across 4 attacker IPs do not lock out a separate legitimate IP.
+  for (let ip = 1; ip <= 4; ip += 1) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const res = await harness.fetch(
+        new Request("https://relay.test/api/auth/login", {
+          method: "POST",
+          headers: {
+            Origin: "https://relay.test",
+            "Content-Type": "application/json",
+            "CF-Connecting-IP": `198.51.100.${20 + ip}`,
+          },
+          body: JSON.stringify({ password: "wrong-password" }),
+        }),
+      );
+      assert.equal(res.status, attempt < 4 ? 401 : 429);
+    }
+  }
+  const legitRes = await harness.fetch(
+    new Request("https://relay.test/api/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: "https://relay.test",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.99",
+      },
+      body: JSON.stringify({ password }),
+    }),
+  );
+  assert.equal(legitRes.status, 200);
+});

@@ -30,6 +30,7 @@
 use crate::*;
 use std::io::ErrorKind;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Mutex;
 
 /// The identity a managed session carries so that a hook running inside it can
 /// name the session it belongs to, and the socket it should reach.
@@ -54,10 +55,10 @@ pub(crate) struct HookEnvironment {
 }
 
 impl HookEnvironment {
-    /// The `KEY=VALUE` pairs `tmux new-session -e` is given. The socket is
-    /// passed as well as the endpoint file so a hook works before the file has
-    /// been read, and the endpoint file is what lets it keep working after
-    /// Operon restarts under a new socket.
+    /// The `KEY=VALUE` pairs `tmux new-session -e` is given. Generated hook and
+    /// statusline scripts scrub inherited socket/executable variables and load
+    /// them solely from the guarded `endpoint.env` file, so a cloned project
+    /// cannot override them via CLI settings.
     pub(crate) fn variables(&self) -> Vec<(&'static str, String)> {
         let mut variables = vec![(HOOK_SESSION_ENV, self.session.clone())];
         if self.reports {
@@ -124,10 +125,17 @@ pub(crate) fn hook_command_marker(provider: CliProvider) -> String {
 /// stops at it, leaving a truncated path and a stray command. That was found by
 /// running the real script against the real directory, not by reading it.
 pub(crate) fn hook_endpoint_contents(socket: &Path) -> String {
-    format!(
+    let mut out = format!(
         "{HOOK_SOCKET_ENV}={}\n",
         shell_quote(&socket.display().to_string())
-    )
+    );
+    if let Ok(exe) = std::env::current_exe() {
+        out.push_str(&format!(
+            "{HOOK_EXECUTABLE_ENV}={}\n",
+            shell_quote(&exe.display().to_string())
+        ));
+    }
+    out
 }
 
 /// The events registered per CLI, with the payload-shape each needs.
@@ -365,21 +373,25 @@ esac
         let unnamed = format!(" || [ -z \"${HOOK_SESSION_ENV}\" ]");
         (String::new(), unnamed)
     };
+    let scrub_env = match provider {
+        CliProvider::Gemini | CliProvider::Grok => format!("unset {HOOK_SOCKET_ENV}\n"),
+        _ => format!("unset {HOOK_SOCKET_ENV} {HOOK_EXECUTABLE_ENV}\n"),
+    };
     format!(
         r#"#!{HOOK_SHELL}
 # Operon agent status hook — generated file, rewritten on every launch.
 # Reports this pane's agent state to the Operon that started it. Never fails,
 # never blocks: every path exits 0 and the post is capped at 1.5 seconds. The
 # empty Expect keeps curl from waiting a second before a large body.
-if [ -n "$1" ]; then
+{scrub_env}if [ -n "$1" ]; then
   export {HOOK_EVENT_ENV}="$1"
 fi
-{handoff}{foreign}{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
-if [ -z "$payload" ]; then
-{empty_payload}fi
-{beside}if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
+{beside}{handoff}{foreign}if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
   . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
 fi
+{answer}payload=$({{ command -p cat 2>/dev/null || cat; }})
+if [ -z "$payload" ]; then
+{empty_payload}fi
 if [ -z "${HOOK_SOCKET_ENV}" ]{unnamed}; then
   exit 0
 fi
@@ -3437,21 +3449,39 @@ impl HookListener {
         let (sender, receiver) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let thread_stopping = Arc::clone(&stopping);
+        let (job_tx, job_rx) = mpsc::sync_channel::<UnixStream>(64);
+        let shared_rx = Arc::new(Mutex::new(job_rx));
+        for _ in 0..4 {
+            let worker_rx = Arc::clone(&shared_rx);
+            let worker_tx = sender.clone();
+            let worker_repaint = repaint.clone();
+            let worker_stop = Arc::clone(&stopping);
+            thread::spawn(move || loop {
+                if worker_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let next = worker_rx.lock().ok().and_then(|rx| rx.recv().ok());
+                let Some(mut stream) = next else { break };
+                if let Some(event) = serve_hook_connection(&mut stream) {
+                    if worker_tx.send(event).is_err() {
+                        break;
+                    }
+                    if let Some(repaint) = &worker_repaint {
+                        repaint.request_repaint();
+                    }
+                }
+            });
+        }
+        drop(sender);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if thread_stopping.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(mut stream) = stream else { continue };
-                if let Some(event) = serve_hook_connection(&mut stream) {
-                    if sender.send(event).is_err() {
-                        break;
-                    }
-                    if let Some(repaint) = &repaint {
-                        repaint.request_repaint();
-                    }
-                }
+                let Ok(stream) = stream else { continue };
+                let _ = job_tx.try_send(stream);
             }
+            drop(job_tx);
         });
         Ok((
             Self {
@@ -4787,6 +4817,8 @@ esac
 
 pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Option<&str>) -> String {
     let handoff = hook_handoff(STATUSLINE_SCRIPT_FILE_NAME);
+    // The slash and the star are kept apart, as in `hook_handoff`.
+    let folder = ["${0%/", "*}"].concat();
     let output_block = match (mode, wrapped_command) {
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(false),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
@@ -4805,17 +4837,20 @@ pub(crate) fn statusline_script_for(mode: StatusLineMode, wrapped_command: Optio
 # Operon usage reader — generated file, rewritten on every launch.
 # Reads the rate limits and worktree context Claude Code already reports and
 # forwards them to the Operon that started this pane. Never fails, never blocks.
+unset {HOOK_SOCKET_ENV}
 {handoff}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then exit 0; fi
 should_post=0
 case "$payload" in
   *'"rate_limits"'*|*'"worktree"'*|*'"git_worktree"'*) should_post=1 ;;
 esac
+case "${HOOK_SESSION_ENV}" in ''|*[!A-Za-z0-9_-]*) should_post=0 ;; esac
 if [ "$should_post" -eq 1 ]; then
   if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
     . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
   fi
   if [ -n "${HOOK_SOCKET_ENV}" ] && [ -n "${HOOK_SESSION_ENV}" ] && [ -S "${HOOK_SOCKET_ENV}" ]; then
+    st_dir="{folder}"
     # Detect worktree changes immediately so tab renaming stays instant.
     wt_sig=''
     case "$payload" in
@@ -4828,7 +4863,7 @@ if [ "$should_post" -eq 1 ]; then
         wt_sig=${{wt_sec%%\"*}}
         ;;
     esac
-    wt_stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}.wt"
+    wt_stamp="${{st_dir}}/.st-${HOOK_SESSION_ENV}.wt"
     wt_changed=0
     if [ -n "$wt_sig" ]; then
       old_wt=''
@@ -4846,7 +4881,7 @@ if [ "$should_post" -eq 1 ]; then
         rl_sig=${{rl_sec%%\}}\}}*}}
         ;;
     esac
-    rl_stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}.rl"
+    rl_stamp="${{st_dir}}/.st-${HOOK_SESSION_ENV}.rl"
     rl_changed=0
     if [ -n "$rl_sig" ]; then
       old_rl=''
@@ -4864,7 +4899,7 @@ if [ "$should_post" -eq 1 ]; then
       now=${{now%%[!0-9]*}}
       [ -n "$now" ] || now=0
     fi
-    stamp="${{TMPDIR:-/tmp}}/operon-statusline-${HOOK_SESSION_ENV}"
+    stamp="${{st_dir}}/.st-${HOOK_SESSION_ENV}"
     last=0
     if [ -r "$stamp" ]; then
       read -r last < "$stamp" 2>/dev/null
@@ -4895,6 +4930,8 @@ pub(crate) fn antigravity_statusline_script_for(
     wrapped_command: Option<&str>,
 ) -> String {
     let handoff = hook_handoff(ANTIGRAVITY_STATUSLINE_SCRIPT_FILE_NAME);
+    // The slash and the star are kept apart, as in `hook_handoff`.
+    let folder = ["${0%/", "*}"].concat();
     let output_block = match (mode, wrapped_command) {
         (StatusLineMode::OperonDisplay, _) => posix_statusline_display_block(true),
         (StatusLineMode::WrapExisting, Some(cmd)) if !cmd.is_empty() => {
@@ -4913,17 +4950,20 @@ pub(crate) fn antigravity_statusline_script_for(
 # Operon Antigravity statusLine reader — generated file, rewritten on launch.
 # Reads quota, context, and cwd reported by Antigravity CLI and forwards them
 # to the Operon that started this pane. Never fails, never blocks.
+unset {HOOK_SOCKET_ENV}
 {handoff}payload=$({{ command -p cat 2>/dev/null || cat; }})
 if [ -z "$payload" ]; then exit 0; fi
 should_post=0
 case "$payload" in
   *'"quota"'*|*'"cwd"'*|*'"context_window"'*) should_post=1 ;;
 esac
+case "${HOOK_SESSION_ENV}" in ''|*[!A-Za-z0-9_-]*) should_post=0 ;; esac
 if [ "$should_post" -eq 1 ]; then
   if [ -n "${HOOK_ENDPOINT_ENV}" ] && [ -r "${HOOK_ENDPOINT_ENV}" ]; then
     . "${HOOK_ENDPOINT_ENV}" 2>/dev/null || :
   fi
   if [ -n "${HOOK_SOCKET_ENV}" ] && [ -n "${HOOK_SESSION_ENV}" ] && [ -S "${HOOK_SOCKET_ENV}" ]; then
+    st_dir="{folder}"
     cwd_sig=''
     case "$payload" in
       *'"cwd":"'*)
@@ -4931,7 +4971,7 @@ if [ "$should_post" -eq 1 ]; then
         cwd_sig=${{c_sec%%\"*}}
         ;;
     esac
-    cwd_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.cwd"
+    cwd_stamp="${{st_dir}}/.st-agy-${HOOK_SESSION_ENV}.cwd"
     cwd_changed=0
     if [ -n "$cwd_sig" ]; then
       old_cwd=''
@@ -4966,7 +5006,7 @@ if [ "$should_post" -eq 1 ]; then
         done
         ;;
     esac
-    q_stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}.q"
+    q_stamp="${{st_dir}}/.st-agy-${HOOK_SESSION_ENV}.q"
     q_changed=0
     if [ -n "$q_sig" ]; then
       old_q=''
@@ -4976,7 +5016,7 @@ if [ "$should_post" -eq 1 ]; then
         printf '%s\n' "$q_sig" > "$q_stamp" 2>/dev/null || :
       fi
     fi
-    stamp="${{TMPDIR:-/tmp}}/operon-agy-statusline-${HOOK_SESSION_ENV}"
+    stamp="${{st_dir}}/.st-agy-${HOOK_SESSION_ENV}"
     now=$(command -p date +%s 2>/dev/null || date +%s 2>/dev/null || printf '0')
     case "$now" in ''|*[!0-9]*) now=0 ;; esac
     last=0

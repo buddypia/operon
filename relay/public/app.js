@@ -135,6 +135,8 @@ const state = {
   activeFileLoad: null,
   activeBlobUrls: new Set(),
   reqCounter: 0,
+  sendChain: Promise.resolve(),
+  recvChain: Promise.resolve(),
   reconnectTimer: null,
   watch: null,
   destroyed: false,
@@ -352,10 +354,20 @@ function renderSessions() {
   }
 }
 
-async function sendEncryptedCommand(cmd) {
-  if (!macIsThere()) return;
-  const env = await state.session.encryptJson(cmd);
-  state.ws.send(JSON.stringify(env));
+function sendEncryptedCommand(cmd) {
+  if (!macIsThere()) return Promise.resolve();
+  const ws = state.ws;
+  const session = state.session;
+  const run = async () => {
+    if (state.ws !== ws || state.session !== session || !macIsThere()) return;
+    const env = await session.encryptJson(cmd);
+    if (state.ws === ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(env));
+    }
+  };
+  const next = state.sendChain.then(run, run);
+  state.sendChain = next.catch(() => {});
+  return next;
 }
 
 function hasSelectionIn(el) {
@@ -1064,6 +1076,8 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
   const wsUrl = `${wsBase}/ws/client/${hostRecord.channelId}?${query}`;
   const ws = new WebSocket(wsUrl);
   state.ws = ws;
+  state.sendChain = Promise.resolve();
+  state.recvChain = Promise.resolve();
   state.watch = new ConnectionWatch(Date.now());
 
   ws.addEventListener("open", async () => {
@@ -1086,37 +1100,42 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
     }
   });
 
-  ws.addEventListener("message", async (event) => {
-    let msg;
-    try {
-      msg = JSON.parse(String(event.data));
-    } catch {
-      return;
-    }
-    try {
-      if (msg.type === "relay_error") {
-        setStatus("error", t(msg.code === "HOST_OFFLINE" ? "hostOffline" : "relayError"));
+  ws.addEventListener("message", (event) => {
+    const raw = String(event.data);
+    const run = async () => {
+      if (state.ws !== ws) return;
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
         return;
       }
-      if (msg.type === "server_hello" && state.handshake && !state.session) {
-        const { finishEnv, session } = await state.handshake.finish(msg);
-        state.session = session;
-        state.handshake = null;
-        if (mode === "pair") {
-          await savePairedHost(hostRecord);
+      try {
+        if (msg.type === "relay_error") {
+          setStatus("error", t(msg.code === "HOST_OFFLINE" ? "hostOffline" : "relayError"));
+          return;
         }
-        ws.send(JSON.stringify(finishEnv));
-        return;
+        if (msg.type === "server_hello" && state.handshake && !state.session) {
+          const { finishEnv, session } = await state.handshake.finish(msg);
+          state.session = session;
+          state.handshake = null;
+          if (mode === "pair") {
+            await savePairedHost(hostRecord);
+          }
+          ws.send(JSON.stringify(finishEnv));
+          return;
+        }
+        if (msg.type === "enc" && state.session) {
+          const ev = await state.session.decryptJson(msg);
+          if (state.ws === ws) state.watch.heardFromMac(Date.now());
+          await handleRemoteEvent(ev);
+        }
+      } catch {
+        setStatus("error", t("e2eeFailed"));
+        ws.close(1008);
       }
-      if (msg.type === "enc" && state.session) {
-        const ev = await state.session.decryptJson(msg);
-        if (state.ws === ws) state.watch.heardFromMac(Date.now());
-        await handleRemoteEvent(ev);
-      }
-    } catch {
-      setStatus("error", t("e2eeFailed"));
-      ws.close(1008);
-    }
+    };
+    state.recvChain = state.recvChain.then(run, run).catch(() => {});
   });
 
   ws.addEventListener("close", (ev) => {
@@ -1205,7 +1224,7 @@ async function connectionEnded(code, reason) {
 }
 
 async function beginPairingFromUri(uri, deviceName) {
-  const payload = parsePairingUri(uri);
+  const payload = parsePairingUri(uri, location.origin);
   const pairingCode32 = fromBase64Url(payload.pc);
   if (pairingCode32.length !== 32) {
     throw new Error("Invalid pairing code length");
@@ -1213,6 +1232,23 @@ async function beginPairingFromUri(uri, deviceName) {
   const hostPub = fromBase64Url(payload.hp);
   if (hostPub.length !== 65 || hostPub[0] !== 0x04) {
     throw new Error("Invalid host public key in pairing link");
+  }
+  const existingHost = await loadPairedHost();
+  if (
+    existingHost &&
+    existingHost.channelId &&
+    (existingHost.channelId !== payload.ch || existingHost.hostPubB64 !== payload.hp)
+  ) {
+    const label = payload.hn || "Operon Mac";
+    const confirmed = window.confirm(
+      t("replacePairingConfirm", {
+        current: existingHost.hostName || "Operon Mac",
+        next: label,
+      }),
+    );
+    if (!confirmed) {
+      return false;
+    }
   }
   const hostRecord = {
     relayOrigin: payload.relay,
@@ -1230,6 +1266,7 @@ async function beginPairingFromUri(uri, deviceName) {
     pairingCode32,
     deviceName: hostRecord.deviceName,
   });
+  return true;
 }
 
 function renderSettingsInfo() {
@@ -1509,8 +1546,8 @@ async function boot() {
 
   if (fragmentUri) {
     try {
-      await beginPairingFromUri(fragmentUri, ui.deviceNameInput.value.trim());
-      return;
+      const started = await beginPairingFromUri(fragmentUri, ui.deviceNameInput.value.trim());
+      if (started) return;
     } catch {
       showUnpaired(t("badPairLink"));
       return;

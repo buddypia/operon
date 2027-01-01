@@ -19,6 +19,38 @@ pub(crate) struct FrameWebViewRequest {
     pub(crate) rect: egui::Rect,
     pub(crate) target: WebViewTarget,
     pub(crate) zoom: f64,
+    pub(crate) local_preview: bool,
+}
+
+fn decode_file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.trim().strip_prefix("file://").or_else(|| {
+        url.trim()
+            .get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("file://"))
+            .map(|_| &url.trim()[7..])
+    })?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') {
+        return None;
+    }
+    let bytes = path_part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    Some(PathBuf::from(decoded))
 }
 
 fn webview_target_signature(target: &WebViewTarget) -> String {
@@ -77,6 +109,7 @@ impl OperonApp {
                         rect,
                         target,
                         zoom: f64::from(tab.zoom),
+                        local_preview: false,
                     });
                 }
             }
@@ -221,7 +254,29 @@ impl OperonApp {
                     }
                 }
                 BrowserViewAction::OpenExternal(url) => {
-                    self.request_system_action(tr("ブラウザで開く"), move || open_url(&url));
+                    if let Some(path) = decode_file_url_path(&url) {
+                        let is_html =
+                            path.extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| {
+                                    ext.eq_ignore_ascii_case("html")
+                                        || ext.eq_ignore_ascii_case("htm")
+                                        || ext.eq_ignore_ascii_case("xhtml")
+                                });
+                        if is_html {
+                            self.request_system_action(tr("ブラウザで開く"), move || {
+                                open_html_in_browser(&path)
+                            });
+                        } else {
+                            self.request_system_action(tr("Finder で表示"), move || {
+                                reveal_path(&path)
+                            });
+                        }
+                    } else {
+                        self.request_system_action(tr("ブラウザで開く"), move || {
+                            open_url(&url)
+                        });
+                    }
                 }
             }
         }
@@ -382,15 +437,38 @@ impl OperonApp {
         } else {
             WebViewTarget::File(path.to_path_buf())
         };
+        let source_hash = match &target {
+            WebViewTarget::Html { hash, .. } => *hash,
+            _ => super::file_viewer::hash_text_content(source),
+        };
         self.frame_webview_request = Some(FrameWebViewRequest {
             tab_id,
             rect,
             target,
             zoom: 1.0,
+            local_preview: true,
         });
 
         if !self.last_native_webview_active {
-            let (title, summary, links) = crate::viewer::browser::extract_html_text_summary(source);
+            type HtmlSummary = (Option<String>, String, Vec<(String, String)>);
+            thread_local! {
+                static HTML_SUMMARY_CACHE: std::cell::RefCell<HashMap<Uuid, (u64, HtmlSummary)>> =
+                    std::cell::RefCell::new(HashMap::new());
+            }
+            let (title, summary, links) = HTML_SUMMARY_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if let Some((cached_hash, cached)) = cache.get(&tab_id) {
+                    if *cached_hash == source_hash {
+                        return cached.clone();
+                    }
+                }
+                let computed = crate::viewer::browser::extract_html_text_summary(source);
+                if cache.len() >= 16 {
+                    cache.clear();
+                }
+                cache.insert(tab_id, (source_hash, computed.clone()));
+                computed
+            });
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("html-doc-fallback", tab_id))
@@ -485,6 +563,7 @@ impl OperonApp {
                 if self.last_visible_webview_tab != Some(req.tab_id) {
                     sys::webview_hide_all();
                 }
+                sys::webview_set_local_preview(req.tab_id, req.local_preview);
                 let target_sig = webview_target_signature(&req.target);
                 let needs_load = self
                     .webview_loaded_targets
