@@ -502,7 +502,7 @@ impl OperonApp {
             PaletteKind::Action("Send to idle agents") => self.open_broadcast_sheet(),
             PaletteKind::Action("Stop unused sessions") => self.open_idle_stop_sheet(),
             PaletteKind::Action(_) => {}
-            PaletteKind::Session(session_id) => self.open_session_in_terminal(*session_id),
+            PaletteKind::Session(session_id) => self.go_to_session(*session_id),
             PaletteKind::Project(project_id) => self.open_project_detail(*project_id),
             PaletteKind::File {
                 project,
@@ -1004,7 +1004,7 @@ impl OperonApp {
                 SessionVerbAction::ResumeNative => self.resume_managed_native_session(session.id),
             }
         } else if open_requested || row.response.clicked() {
-            self.open_session_in_terminal(session.id);
+            self.go_to_session(session.id);
         }
     }
 
@@ -4459,7 +4459,7 @@ impl OperonApp {
             }
             ui.horizontal(|ui| {
                 if icon_button(ui, palette, ICON_SHOW, tr("ターミナルを表示")).clicked() {
-                    self.open_session_in_terminal(session.id);
+                    self.go_to_session(session.id);
                 }
                 if matches!(
                     session.status,
@@ -5841,7 +5841,7 @@ impl OperonApp {
                         self.mark_session_unread(candidate.id);
                     }
                     if select_requested {
-                        self.open_session_in_terminal(candidate.id);
+                        self.go_to_session(candidate.id);
                     }
                     if let Some(target) = requested_handoff {
                         self.handoff_managed_session(candidate.id, &target);
@@ -5916,7 +5916,7 @@ impl OperonApp {
                 self.pending_history_open = None;
             } else if now >= deadline {
                 self.pending_history_open = None;
-                self.open_session_in_terminal(session);
+                self.go_to_session(session);
             } else {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f64(deadline - now));
@@ -7300,6 +7300,7 @@ impl OperonApp {
             if let Some(tab) = chosen {
                 self.workspace.select(*group, &tab);
                 self.go_to_workspace_tab(&tab);
+                self.reveal_tab_in_column(&tab);
             }
             if let Some(tab) = close {
                 self.close_workspace_tab(&tab);
@@ -7563,6 +7564,9 @@ impl OperonApp {
                     }
                 }
                 let mut targets = ProjectTargets::new(filtering);
+                // How far down the column reaches for the row brought to its
+                // top to get there (change 461).
+                let mut reveal_floor = f32::NEG_INFINITY;
                 // The rows a dragged session can land among: its project's,
                 // of its own pin state.
                 let mut session_targets = ColumnTargets::default();
@@ -8025,7 +8029,7 @@ impl OperonApp {
                                 if dragged_session == Some((project_id, pinned)) {
                                     session_targets.push(id, row.rect);
                                 }
-                                self.reveal_here(ui, row.rect, id);
+                                self.reveal_row(ui, row.rect, id, &mut reveal_floor);
                                 let mut rename = row.double_clicked();
                                 let mut toggle_pin = false;
                                 // The tab's × on the row under the pointer,
@@ -8142,7 +8146,7 @@ impl OperonApp {
                 // does (change 319); the rows keep their own menus. A full
                 // column keeps some too, to drop below its last row.
                 let mut rest = ui.available_rect_before_wrap();
-                rest.max.y = rest.max.y.max(rest.min.y + COLUMN_TAIL_H);
+                rest.max.y = rest.max.y.max(rest.min.y + COLUMN_TAIL_H).max(reveal_floor);
                 ui.allocate_rect(rest, egui::Sense::click())
                     .context_menu(|ui| {
                         if let Some(choice) = Self::ui_column_add_items(ui, palette) {

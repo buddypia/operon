@@ -130,10 +130,31 @@ impl OperonApp {
         self.reveal_here(ui, heading, project);
     }
 
-    /// Scrolls the column to `rect` when it is what a crumb step asked for.
+    /// Scrolls the column to the heading `rect` when it is what was asked for.
     pub(crate) fn reveal_here(&self, ui: &egui::Ui, rect: egui::Rect, id: Uuid) {
         if self.column_reveal == Some(id) {
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+    }
+
+    /// Scrolls the column until the session row `rect` is at its top, when it
+    /// is the row asked for (change 461). A row near the column's end gets
+    /// there only with room below it, so `floor` is moved a whole view down
+    /// from it, and kept there until another row is asked for: taking the room
+    /// back would scroll the column by itself.
+    pub(crate) fn reveal_row(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        session: Uuid,
+        floor: &mut f32,
+    ) {
+        if self.column_reveal == Some(session) {
+            ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+            self.column_top_session = Some(session);
+        }
+        if self.column_top_session == Some(session) {
+            *floor = rect.top() + ui.clip_rect().height();
         }
     }
 
@@ -154,8 +175,10 @@ impl OperonApp {
             (session.project_id, project_name),
             (session.id, title),
         );
-        if let Some(step) = session_crumb_row(ui, palette, &crumb) {
-            self.reveal_in_column(step);
+        match session_crumb_row(ui, palette, &crumb) {
+            Some(CrumbStep::Session { session, .. }) => self.reveal_session_in_column(session),
+            Some(step) => self.reveal_in_column(step),
+            None => {}
         }
     }
 
