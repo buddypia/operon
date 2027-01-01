@@ -1091,6 +1091,7 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
         mode,
         pairingCode32,
         deviceName,
+        resumeKey: mode === "session" ? (hostRecord.resumeKey ?? null) : null,
       });
       state.handshake = hs;
       ws.send(JSON.stringify(hs.hello));
@@ -1116,10 +1117,11 @@ async function connectToHost({ hostRecord, mode, pairingCode32 = null, deviceNam
           return;
         }
         if (msg.type === "server_hello" && state.handshake && !state.session) {
-          const { finishEnv, session } = await state.handshake.finish(msg);
+          const { finishEnv, session, resumeKey } = await state.handshake.finish(msg);
           state.session = session;
           state.handshake = null;
           if (mode === "pair") {
+            hostRecord.resumeKey = resumeKey;
             await savePairedHost(hostRecord);
           }
           ws.send(JSON.stringify(finishEnv));

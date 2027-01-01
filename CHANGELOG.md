@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Remote access: a phone that reconnects now mixes a secret from its pairing into the encryption keys (change 459), so traffic someone records today stays closed even if they can break the P-256 key exchange later. It takes effect once both the Mac and the phone run this version and the phone has scanned a new QR code; until then a paired phone keeps connecting as before. A phone that is already paired, or that you revoked, can now pair again with a new QR code; another device cannot take its place. If you host a relay, redeploy it, and rebuild the iPhone app.
 - Hardened remote access (change 424). Signing out now revokes the session, the relay accepts only known Web Push services and tightens its origin, size and header checks, the Mac refuses to add system or credential folders from a remote device and redacts more kinds of secrets, and the iPhone app no longer follows redirects and keeps its app-lock setting in the Keychain. If you host a relay, redeploy it, and rebuild the iPhone app.
 
 ### Added

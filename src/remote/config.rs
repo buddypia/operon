@@ -1,4 +1,6 @@
+use crate::remote::crypto::{decode_b64url, encode_b64url};
 use crate::*;
+use p256::elliptic_curve::zeroize::Zeroize;
 use std::fmt;
 
 const REMOTE_DIR_NAME: &str = "remote";
@@ -55,6 +57,37 @@ impl RemotePermissionMode {
     }
 }
 
+/// The secret one paired device shares with this Mac (change 459), in base64url.
+/// Settings and bridge events print their devices, so it never prints itself.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ResumeSecret(String);
+
+impl ResumeSecret {
+    pub(crate) fn from_bytes(secret: &[u8; 32]) -> Self {
+        Self(encode_b64url(secret))
+    }
+
+    pub(crate) fn to_bytes(&self) -> Result<[u8; 32]> {
+        let mut raw = decode_b64url(&self.0)?;
+        let secret = <[u8; 32]>::try_from(raw.as_slice());
+        raw.zeroize();
+        secret.map_err(|_| anyhow!("resume secret must be 32 bytes"))
+    }
+}
+
+impl fmt::Debug for ResumeSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for ResumeSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PairedDevice {
     pub(crate) client_id: Uuid,
@@ -65,6 +98,10 @@ pub(crate) struct PairedDevice {
     pub(crate) last_seen_at: Option<u64>,
     #[serde(default)]
     pub(crate) revoked: bool,
+    /// None for a device paired before change 459: it keeps connecting with the
+    /// older keys until it scans a new QR code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resume_secret: Option<ResumeSecret>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +188,6 @@ impl fmt::Debug for HostIdentity {
 
 impl Drop for HostIdentity {
     fn drop(&mut self) {
-        use p256::elliptic_curve::zeroize::Zeroize;
         self.host_token.zeroize();
         self.signing_key_b64.zeroize();
     }

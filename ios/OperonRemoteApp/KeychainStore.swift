@@ -17,6 +17,9 @@ struct PairedHostRecord: Codable, Equatable {
     var hostId: String?
     var hostName: String
     var deviceName: String
+    /// The secret this phone shares with the Mac since pairing. Nil when it
+    /// paired with an app or a Mac from before there was one.
+    var resumeSecretB64: String?
 }
 
 struct OwnerSessionRecord: Codable, Equatable {

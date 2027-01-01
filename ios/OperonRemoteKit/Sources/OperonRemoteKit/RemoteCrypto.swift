@@ -10,6 +10,8 @@ public enum RemoteCryptoConstants {
     public static let pairProofPrefix = Data("operon-pair-proof-v1\0".utf8)
     public static let hkdfInfoH2C = Data("operon-h2c-v1".utf8)
     public static let hkdfInfoC2H = Data("operon-c2h-v1".utf8)
+    public static let hkdfInfoResume = Data("operon-resume-v1".utf8)
+    public static let resumeMixPrefix = Data("operon-resume-mix-v1\0".utf8)
 }
 
 public enum RemoteCryptoError: Error, LocalizedError, Equatable {
@@ -75,6 +77,8 @@ public struct ClientHelloMsg: Codable, Equatable, Sendable {
     public let client_nonce: String
     public let mode: HandshakeMode
     public let device_name: String?
+    /// Pairing: this phone can keep a resume secret. Session: it holds one.
+    public var resume: Bool?
 }
 
 public struct ServerHelloMsg: Codable, Equatable, Sendable {
@@ -82,12 +86,17 @@ public struct ServerHelloMsg: Codable, Equatable, Sendable {
     public let host_eph_pub: String
     public let host_nonce: String
     public let host_sig: String
+    /// Pairing only: the Mac keeps the secret this phone offered to keep.
+    public var resume: Bool?
 }
 
 public struct ClientFinishPayload: Codable, Equatable, Sendable {
     public let client_sig: String
     public let pair_proof: String?
     public let device_name: String?
+    /// Pairing only. Encrypted, so the Mac learns here if a relay changed
+    /// either hello.
+    public var resume: Bool?
 }
 
 public struct EncryptedEnvelope: Codable, Equatable, Sendable {
@@ -255,14 +264,40 @@ public enum RemoteCrypto {
         return Data(mac.finalize())
     }
 
+    /// The secret a pairing leaves on both sides. It depends on the pairing
+    /// code, which only the QR code carries, so breaking the P-256 exchange
+    /// later does not open a recorded reconnect.
+    public static func deriveResumeSecret(t1: Data, sharedSecret32: Data, pairingCode32: Data) -> Data {
+        var ikm = Data(sharedSecret32)
+        ikm.append(pairingCode32)
+        defer { ikm.resetBytes(in: 0..<ikm.count) }
+        let secret = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: ikm),
+            salt: t1,
+            info: RemoteCryptoConstants.hkdfInfoResume,
+            outputByteCount: 32
+        )
+        return secret.withUnsafeBytes { Data($0) }
+    }
+
+    /// What the resume secret adds to one session's keys.
+    public static func computeResumeMix(resumeSecret32: Data, t1: Data) -> Data {
+        var mac = HMAC<SHA256>(key: SymmetricKey(data: resumeSecret32))
+        mac.update(data: RemoteCryptoConstants.resumeMixPrefix)
+        mac.update(data: t1)
+        return Data(mac.finalize())
+    }
+
+    /// `mixedIn32` is the pairing code when pairing, and the resume mix when a
+    /// session has one.
     public static func deriveSessionKeys(
         t1: Data,
         sharedSecret32: Data,
-        pairingCode32: Data? = nil
+        mixedIn32: Data? = nil
     ) -> (kH2c: Data, kC2h: Data) {
         var ikm = Data(sharedSecret32)
-        if let code = pairingCode32 {
-            ikm.append(code)
+        if let mixedIn32 {
+            ikm.append(mixedIn32)
         }
         defer {
             if !ikm.isEmpty {
@@ -432,6 +467,7 @@ public struct ClientHandshake {
     public let clientPub65: Data
     public let mode: HandshakeMode
     public let pairingCode32: Data?
+    private let resumeSecret32: Data?
     public let deviceName: String
     private let ephemeralKey: P256.KeyAgreement.PrivateKey
     public let clientEphPub65: Data
@@ -445,6 +481,7 @@ public struct ClientHandshake {
         clientPrivateKey: P256.Signing.PrivateKey,
         mode: HandshakeMode,
         pairingCode32: Data? = nil,
+        resumeSecret32: Data? = nil,
         deviceName: String = "iPhone",
         ephemeralKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
         clientNonce32: Data? = nil
@@ -463,6 +500,9 @@ public struct ClientHandshake {
         guard nonce32.count == 32 else {
             throw RemoteCryptoError.invalidKeyLength("Client nonce must be 32 bytes")
         }
+        guard resumeSecret32 == nil || resumeSecret32?.count == 32 else {
+            throw RemoteCryptoError.invalidKeyLength("Resume secret must be 32 bytes")
+        }
         let hello = ClientHelloMsg(
             type: "hello",
             v: RemoteCryptoConstants.protocolVersion,
@@ -471,7 +511,8 @@ public struct ClientHandshake {
             client_eph_pub: clientEphPub65.base64UrlEncodedString(),
             client_nonce: nonce32.base64UrlEncodedString(),
             mode: mode,
-            device_name: deviceName
+            device_name: deviceName,
+            resume: mode == .pair || resumeSecret32 != nil ? true : nil
         )
         return ClientHandshake(
             channelId: normalizedChannelId,
@@ -481,6 +522,7 @@ public struct ClientHandshake {
             clientPub65: clientPub65,
             mode: mode,
             pairingCode32: pairingCode32,
+            resumeSecret32: mode == .session ? resumeSecret32 : nil,
             deviceName: deviceName,
             ephemeralKey: ephemeralKey,
             clientEphPub65: clientEphPub65,
@@ -489,7 +531,11 @@ public struct ClientHandshake {
         )
     }
 
-    public func finish(_ serverHello: ServerHelloMsg) throws -> (finishEnvelope: EncryptedEnvelope, session: E2eeSession) {
+    /// `resumeSecret` is what a pairing leaves to keep, or nil when the Mac is
+    /// too old to keep its half.
+    public func finish(
+        _ serverHello: ServerHelloMsg
+    ) throws -> (finishEnvelope: EncryptedEnvelope, session: E2eeSession, resumeSecret: Data?) {
         guard serverHello.type == "server_hello" else {
             throw RemoteCryptoError.unexpectedServerHello
         }
@@ -523,10 +569,11 @@ public struct ClientHandshake {
         let peerEphPub = try P256.KeyAgreement.PublicKey(x963Representation: hostEphPub65)
         let sharedSecret = try ephemeralKey.sharedSecretFromKeyAgreement(with: peerEphPub)
         var sharedSecret32 = sharedSecret.withUnsafeBytes { Data($0) }
+        let resumeMix = resumeSecret32.map { RemoteCrypto.computeResumeMix(resumeSecret32: $0, t1: t1) }
         var (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
             t1: t1,
             sharedSecret32: sharedSecret32,
-            pairingCode32: mode == .pair ? pairingCode32 : nil
+            mixedIn32: mode == .pair ? pairingCode32 : resumeMix
         )
         defer {
             if !sharedSecret32.isEmpty { sharedSecret32.resetBytes(in: 0..<sharedSecret32.count) }
@@ -543,12 +590,19 @@ public struct ClientHandshake {
             nil
         }
 
+        let newResumeSecret: Data? = if mode == .pair, serverHello.resume == true, let code = pairingCode32 {
+            RemoteCrypto.deriveResumeSecret(t1: t1, sharedSecret32: sharedSecret32, pairingCode32: code)
+        } else {
+            nil
+        }
+
         let finishPayload = ClientFinishPayload(
             client_sig: clientSig.base64UrlEncodedString(),
             pair_proof: pairProofB64,
-            device_name: deviceName
+            device_name: deviceName,
+            resume: mode == .pair ? newResumeSecret != nil : nil
         )
         let finishEnvelope = try session.encryptJSON(finishPayload)
-        return (finishEnvelope, session)
+        return (finishEnvelope, session, newResumeSecret)
     }
 }

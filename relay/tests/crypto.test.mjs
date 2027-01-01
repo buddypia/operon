@@ -6,7 +6,9 @@ import {
   clientAllowHash,
   computeClientFinishMessage,
   computePairProof,
+  computeResumeMix,
   computeTranscriptT1,
+  deriveResumeKey,
   deriveSessionKeys,
   fromBase64Url,
   generateClientIdentityKeypair,
@@ -206,6 +208,105 @@ test("3-flight handshake with Web Crypto rejects replay, tampering, and swapped 
   const raw = fromBase64Url(msg2.ct);
   raw[0] ^= 0xff;
   await assert.rejects(() => clientSession.decryptJson({ ...msg2, ct: toBase64Url(raw) }));
+});
+
+// The numbers of change 459, as in src/tests.rs and RemoteCryptoTests.swift.
+test("resume vectors match the Mac, and the key cannot be read back", async () => {
+  const pairT1 = hexDecode("2462eafcbfe7930e4db9a17d4a4d9b2f4482892c93505850ab47a6d22ff0b52d");
+  const sessionT1 = hexDecode("064f313d4d082a690244a1bcea0b73ac21fd4dfdd5104f5d71c023747a37369a");
+  const shared = hexDecode("5238f9f956812e75918895390fa057a2063aa66d4d5eefbe6ecdcf78342d2922");
+
+  const key = await deriveResumeKey(pairT1, shared, new Uint8Array(32).fill(0x77));
+  assert.equal(key.extractable, false);
+  await assert.rejects(() => crypto.subtle.exportKey("raw", key));
+
+  const mix = await computeResumeMix(key, sessionT1);
+  assert.equal(
+    hexEncode(mix),
+    "fa75002878bf27acf636e620f2d3dfd70fe0d1e2bf542f041cec7e0e3fd46b16",
+  );
+  const { kH2c, kC2h } = await deriveSessionKeys(sessionT1, shared, mix);
+  assert.equal(
+    hexEncode(kH2c),
+    "b4ea3aa481988edd65e6424a277975bf68478453432e2883e0cc21e836c67025",
+  );
+  assert.equal(
+    hexEncode(kC2h),
+    "6674272849f93f50ee0b1f9ec6e645a57f43e7bdb18face7995f574f52ba768a",
+  );
+});
+
+/** The Mac's half of one handshake: what the page keeps, and what its encrypted finish said. */
+async function connectOnce({ mode, code = null, resumeKey = null, macAnswers }) {
+  const channelId = "ab".repeat(32);
+  const host = await generateClientIdentityKeypair(true);
+  const client = await generateClientIdentityKeypair(false);
+  const hs = await startClientHandshake({
+    channelId,
+    hostPub65: host.publicKeyBytes,
+    clientId: crypto.randomUUID(),
+    clientPrivateKey: client.privateKey,
+    clientPub65: client.publicKeyBytes,
+    mode,
+    pairingCode32: code,
+    resumeKey,
+  });
+  const ecdh = { name: "ECDH", namedCurve: "P-256" };
+  const hostEph = await crypto.subtle.generateKey(ecdh, false, ["deriveBits"]);
+  const hostEphPub65 = new Uint8Array(await crypto.subtle.exportKey("raw", hostEph.publicKey));
+  const hostNonce32 = crypto.getRandomValues(new Uint8Array(32));
+  const clientEphPub65 = fromBase64Url(hs.hello.client_eph_pub);
+  const t1 = await computeTranscriptT1({
+    channelId,
+    hostPub65: host.publicKeyBytes,
+    clientId: hs.hello.client_id,
+    clientPub65: client.publicKeyBytes,
+    clientEphPub65,
+    clientNonce32: fromBase64Url(hs.hello.client_nonce),
+    hostEphPub65,
+    hostNonce32,
+    mode,
+  });
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, host.privateKey, t1);
+  const result = await hs.finish({
+    type: "server_hello",
+    host_eph_pub: toBase64Url(hostEphPub65),
+    host_nonce: toBase64Url(hostNonce32),
+    host_sig: toBase64Url(new Uint8Array(sig)),
+    ...(macAnswers ? { resume: true } : {}),
+  });
+  const peer = await crypto.subtle.importKey("raw", clientEphPub65, ecdh, false, []);
+  const shared = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: "ECDH", public: peer }, hostEph.privateKey, 256),
+  );
+  const mixedIn = code ?? (resumeKey ? await computeResumeMix(resumeKey, t1) : null);
+  const keys = await deriveSessionKeys(t1, shared, mixedIn);
+  const mac = await E2eeSession.createHost({ channelId, ...keys });
+  return { hello: hs.hello, finish: await mac.decryptJson(result.finishEnv), kept: result.resumeKey };
+}
+
+test("a pairing leaves a resume key that the next session uses", async () => {
+  const code = crypto.getRandomValues(new Uint8Array(32));
+  const paired = await connectOnce({ mode: "pair", code, macAnswers: true });
+  assert.equal(paired.hello.resume, true);
+  assert.equal(paired.finish.resume, true);
+  assert.ok(paired.kept);
+
+  const session = await connectOnce({ mode: "session", resumeKey: paired.kept });
+  assert.equal(session.hello.resume, true);
+  assert.equal("resume" in session.finish, false);
+  assert.equal(session.kept, null);
+});
+
+test("an older Mac leaves no resume key, and a session without one says nothing new", async () => {
+  const code = crypto.getRandomValues(new Uint8Array(32));
+  const paired = await connectOnce({ mode: "pair", code, macAnswers: false });
+  assert.equal(paired.kept, null);
+  assert.equal(paired.finish.resume, false);
+
+  const session = await connectOnce({ mode: "session" });
+  assert.equal("resume" in session.hello, false);
+  assert.equal("resume" in session.finish, false);
 });
 
 test("parsePairingUri accepts fragment URI and rejects non-fragment/insecure relay", () => {

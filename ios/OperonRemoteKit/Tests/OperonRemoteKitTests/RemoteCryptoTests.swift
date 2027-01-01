@@ -87,7 +87,7 @@ final class RemoteCryptoTests: XCTestCase {
         let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
             t1: t1,
             sharedSecret32: sharedBytes,
-            pairingCode32: pairingCode
+            mixedIn32: pairingCode
         )
         XCTAssertEqual(
             kH2c.hexEncodedString(),
@@ -108,6 +108,134 @@ final class RemoteCryptoTests: XCTestCase {
         )
         let decrypted = try clientSession.decryptData(env)
         XCTAssertEqual(String(data: decrypted, encoding: .utf8), "operon-vector-v1")
+    }
+
+    /// The numbers of change 459, as in src/tests.rs and crypto.test.mjs.
+    func testResumeVectorsMatchTheMac() throws {
+        let hostEphSk = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x33, count: 32))
+        let clientEphSk = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x44, count: 32))
+        let hostSignSk = try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x11, count: 32))
+        let clientSignSk = try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x22, count: 32))
+        func transcript(_ mode: HandshakeMode) -> Data {
+            RemoteCrypto.computeTranscriptT1(
+                channelId: String(repeating: "0123456789abcdef", count: 4),
+                hostPub65: hostSignSk.publicKey.x963Representation,
+                clientId: "00112233-4455-6677-8899-aabbccddeeff",
+                clientPub65: clientSignSk.publicKey.x963Representation,
+                clientEphPub65: clientEphSk.publicKey.x963Representation,
+                clientNonce32: Data(repeating: 0x66, count: 32),
+                hostEphPub65: hostEphSk.publicKey.x963Representation,
+                hostNonce32: Data(repeating: 0x55, count: 32),
+                mode: mode
+            )
+        }
+        let shared = try clientEphSk.sharedSecretFromKeyAgreement(with: hostEphSk.publicKey)
+            .withUnsafeBytes { Data($0) }
+
+        let secret = RemoteCrypto.deriveResumeSecret(
+            t1: transcript(.pair),
+            sharedSecret32: shared,
+            pairingCode32: Data(repeating: 0x77, count: 32)
+        )
+        XCTAssertEqual(
+            secret.hexEncodedString(),
+            "3f558fc2b608b26ee005b84b8f147c057d5d37ccfd481e4f93d3c25becb9e098"
+        )
+        let mix = RemoteCrypto.computeResumeMix(resumeSecret32: secret, t1: transcript(.session))
+        XCTAssertEqual(
+            mix.hexEncodedString(),
+            "fa75002878bf27acf636e620f2d3dfd70fe0d1e2bf542f041cec7e0e3fd46b16"
+        )
+        let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
+            t1: transcript(.session),
+            sharedSecret32: shared,
+            mixedIn32: mix
+        )
+        XCTAssertEqual(
+            kH2c.hexEncodedString(),
+            "b4ea3aa481988edd65e6424a277975bf68478453432e2883e0cc21e836c67025"
+        )
+        XCTAssertEqual(
+            kC2h.hexEncodedString(),
+            "6674272849f93f50ee0b1f9ec6e645a57f43e7bdb18face7995f574f52ba768a"
+        )
+    }
+
+    /// The Mac's half of one handshake: what the phone keeps, and what its
+    /// encrypted finish said.
+    private func connect(
+        mode: HandshakeMode,
+        code: Data? = nil,
+        held: Data? = nil,
+        macAnswers: Bool? = nil
+    ) throws -> (hello: ClientHelloMsg, finish: ClientFinishPayload, kept: Data?) {
+        let channelId = String(repeating: "ab", count: 32)
+        let hostSignSk = P256.Signing.PrivateKey()
+        let hostEphSk = P256.KeyAgreement.PrivateKey()
+        let hostNonce = RemoteCrypto.randomBytes(32)
+        let handshake = try ClientHandshake.start(
+            channelId: channelId,
+            hostPub65: hostSignSk.publicKey.x963Representation,
+            clientId: UUID().uuidString,
+            clientPrivateKey: P256.Signing.PrivateKey(),
+            mode: mode,
+            pairingCode32: code,
+            resumeSecret32: held
+        )
+        let t1 = RemoteCrypto.computeTranscriptT1(
+            channelId: channelId,
+            hostPub65: hostSignSk.publicKey.x963Representation,
+            clientId: handshake.clientId,
+            clientPub65: handshake.clientPub65,
+            clientEphPub65: handshake.clientEphPub65,
+            clientNonce32: handshake.clientNonce32,
+            hostEphPub65: hostEphSk.publicKey.x963Representation,
+            hostNonce32: hostNonce,
+            mode: mode
+        )
+        let (envelope, _, kept) = try handshake.finish(ServerHelloMsg(
+            type: "server_hello",
+            host_eph_pub: hostEphSk.publicKey.x963Representation.base64UrlEncodedString(),
+            host_nonce: hostNonce.base64UrlEncodedString(),
+            host_sig: try hostSignSk.signature(for: t1).rawRepresentation.base64UrlEncodedString(),
+            resume: macAnswers
+        ))
+        let shared = try hostEphSk.sharedSecretFromKeyAgreement(
+            with: P256.KeyAgreement.PublicKey(x963Representation: handshake.clientEphPub65)
+        ).withUnsafeBytes { Data($0) }
+        let mixedIn = code ?? held.map { RemoteCrypto.computeResumeMix(resumeSecret32: $0, t1: t1) }
+        let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(t1: t1, sharedSecret32: shared, mixedIn32: mixedIn)
+        let mac = E2eeSession.createHost(channelId: channelId, kH2c: kH2c, kC2h: kC2h)
+        if let kept, let code {
+            XCTAssertEqual(
+                kept,
+                RemoteCrypto.deriveResumeSecret(t1: t1, sharedSecret32: shared, pairingCode32: code)
+            )
+        }
+        return (handshake.hello, try mac.decryptJSON(envelope, as: ClientFinishPayload.self), kept)
+    }
+
+    func testAPairingLeavesASecretThatTheNextSessionUses() throws {
+        let paired = try connect(mode: .pair, code: RemoteCrypto.randomBytes(32), macAnswers: true)
+        XCTAssertEqual(paired.hello.resume, true)
+        XCTAssertEqual(paired.finish.resume, true)
+        let secret = try XCTUnwrap(paired.kept)
+
+        let session = try connect(mode: .session, held: secret)
+        XCTAssertEqual(session.hello.resume, true)
+        XCTAssertNil(session.finish.resume)
+        XCTAssertNil(session.kept)
+    }
+
+    func testAnOlderMacLeavesNoSecretAndNothingNewOnTheWire() throws {
+        let paired = try connect(mode: .pair, code: RemoteCrypto.randomBytes(32))
+        XCTAssertNil(paired.kept)
+        XCTAssertEqual(paired.finish.resume, false)
+
+        let session = try connect(mode: .session)
+        let wire = String(decoding: try JSONEncoder().encode(session.hello), as: UTF8.self)
+        XCTAssertFalse(wire.contains("resume"), wire)
+        XCTAssertThrowsError(try connect(mode: .session, held: Data([1, 2, 3])))
     }
 
     func testThreeFlightHandshakeRoundtripAndReplayTamperGuards() throws {
@@ -148,7 +276,7 @@ final class RemoteCryptoTests: XCTestCase {
             host_sig: hostSig.base64UrlEncodedString()
         )
 
-        let (finishEnv, clientSession) = try handshake.finish(serverHello)
+        let (finishEnv, clientSession, _) = try handshake.finish(serverHello)
 
         let shared = try hostEphSk.sharedSecretFromKeyAgreement(
             with: try P256.KeyAgreement.PublicKey(x963Representation: handshake.clientEphPub65)
@@ -156,7 +284,7 @@ final class RemoteCryptoTests: XCTestCase {
         let (kH2c, kC2h) = RemoteCrypto.deriveSessionKeys(
             t1: t1,
             sharedSecret32: shared.withUnsafeBytes { Data($0) },
-            pairingCode32: pairingCode
+            mixedIn32: pairingCode
         )
         let hostSession = E2eeSession.createHost(channelId: channelId, kH2c: kH2c, kC2h: kC2h)
 

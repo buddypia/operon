@@ -91,15 +91,16 @@ Client generates ephemeral P-256 ECDH keypair `(client_eph_sk, client_eph_pub_65
   "client_eph_pub": "<base64url 65-byte client_eph_pub>",
   "client_nonce": "<base64url 32-byte client_nonce>",
   "mode": "pair",
-  "device_name": "<optional>"
+  "device_name": "<optional>",
+  "resume": true
 }
 ```
-(`mode` is `"pair"` or `"session"`).
+(`mode` is `"pair"` or `"session"`; `resume` is optional, see [Resume Secret](#resume-secret-change-459)).
 
 ### Flight 2: Host → Client (`server_hello`)
 Host checks authorization:
 - If `mode == "pair"`: an active single-use pairing offer must exist and not be expired.
-- If `mode == "session"`: `(client_id, client_pub)` must match an unrevoked paired device record.
+- If `mode == "session"`: `(client_id, client_pub)` must match an unrevoked paired device record, and `resume` must be `true` exactly when that record holds a resume secret.
 
 Host generates ephemeral P-256 ECDH keypair `(host_eph_sk, host_eph_pub_65)` and 32-byte `host_nonce`, computes transcript hash `t1`:
 
@@ -125,9 +126,11 @@ Host signs `t1` with its long-term P-256 signing key (`host_sign_sk`) yielding `
   "type": "server_hello",
   "host_eph_pub": "<base64url 65-byte host_eph_pub>",
   "host_nonce": "<base64url 32-byte host_nonce>",
-  "host_sig": "<base64url 64-byte ECDSA-P256(host_sign_sk, t1)>"
+  "host_sig": "<base64url 64-byte ECDSA-P256(host_sign_sk, t1)>",
+  "resume": true
 }
 ```
+(`resume` is present only in `"pair"` mode, when the client offered it and the host keeps its half).
 
 The host keeps at most `16` unfinished handshakes, each for `30` seconds.
 
@@ -146,22 +149,57 @@ And sends an ordinary client-to-host envelope (section 5) with `seq = 0`, whose 
 {
   "client_sig": "<base64url 64-byte client_sig>",
   "pair_proof": "<base64url 32-byte pair_proof (pair mode only, else null or absent)>",
-  "device_name": "<optional>"
+  "device_name": "<optional>",
+  "resume": true
 }
 ```
+(`resume` is present only in `"pair"` mode from a client that offered it: whether it saw the host agree).
 
 Host verifies `client_sig` against `client_pub` and `client_finish_msg`, and in `"pair"` mode verifies `pair_proof` in constant time against `pairing_code_32`, atomically consuming the single-use pairing code and registering `client_allow_hash` with the relay via `relay_policy`. It then sends `welcome`, `snapshot` and, when an open session is `waiting` or `blocked`, `waiting_inbox`. `device_name` is cut to 64 characters; the finish's replaces the hello's, and without either it is `"Mobile Device"`.
+
+A `client_id` that is already registered may pair again only with the same `client_pub`, through a valid pairing offer. The new record replaces the old one, also after a revocation. Under another `client_pub` the host refuses it.
 
 ### Directional Session Key Derivation
 
 ```text
 shared_secret = ECDH-P256(eph_sk, peer_eph_pub)   # 32-byte X coordinate
 ikm = shared_secret || pairing_code_32            # when mode == "pair"
-ikm = shared_secret                               # when mode == "session"
+ikm = shared_secret || resume_mix                 # when mode == "session", with a resume secret
+ikm = shared_secret                               # when mode == "session", without one
 
 k_h2c = HKDF-SHA256(ikm=ikm, salt=t1, info="operon-h2c-v1", len=32)
 k_c2h = HKDF-SHA256(ikm=ikm, salt=t1, info="operon-c2h-v1", len=32)
 ```
+
+### Resume Secret (change 459)
+
+A pairing leaves a 32-byte secret on both sides, and every later session of that device mixes it into its keys:
+
+```text
+resume_secret = HKDF-SHA256(ikm=shared_secret || pairing_code_32, salt=t1, info="operon-resume-v1", len=32)  # t1, shared_secret of the pairing
+resume_mix    = HMAC-SHA256(resume_secret, "operon-resume-mix-v1\0" || t1)                                    # t1 of the session
+```
+
+**What it is for.** The pairing code reaches the phone through the QR code, not through the relay. Someone who records the traffic and can one day break P-256 ECDH still lacks that input, so the recorded sessions stay closed, as the recorded pairing already did.
+
+**What it does not do.** Signatures stay ECDSA P-256. Whoever gets hold of the stored secret itself (on the Mac or on the phone) and can break the key exchange reads that device's sessions; the secret is fixed until the next pairing. It does not protect the connection to the relay, which is ordinary TLS.
+
+**Negotiation.** `resume` is optional everywhere and `v` stays `1`; a side that does not know the field ignores it.
+
+| Client | Host | Result |
+| --- | --- | --- |
+| offers `resume` when pairing | answers `resume` | both keep the secret; sessions need it from then on |
+| offers `resume` when pairing | older, no answer | no secret; sessions work as before |
+| older, no offer | any | no secret; sessions work as before |
+
+**No downgrade.** The two hello flags are not signed, so the host checks them against what it can trust:
+
+- Pairing: the encrypted client finish repeats what the client saw. The host refuses unless it is `true` when the hello offered `resume`, and absent when it did not.
+- Session: the host's own record decides. A hello without `resume` from a device that has a secret is refused, and so is one with `resume` from a device that has none; neither falls back.
+
+**Moving a device over.** A device paired before this change keeps connecting with the older keys. Scanning a new QR code gives it a secret. The same step repairs a pairing whose two sides no longer agree, for example after one of them was restored from a backup. It needs a Mac with this change: an older one cannot connect a device that holds a secret, and refuses to pair a registered `client_id` again.
+
+**Storage.** Mac: `resume_secret` of the device in `remote/settings.json` (mode `0600`), redacted in `Debug`. iPhone and iPad: the paired-host item in the Keychain. Web client: a non-extractable HMAC `CryptoKey` in IndexedDB.
 
 ---
 
@@ -292,6 +330,15 @@ All host (`src/tests.rs::remote_350_e2ee_cross_language_test_vectors`), WebCrypt
 - `k_h2c`: `"63b3102d2ec02398b06b9c6333d8a3a6db49215866eebca0fce860ee2e887851"`
 - `k_c2h`: `"f4c1f8ebc1edffd6b747c5ddd5cd10fe9984e4dd21f07de4145a11cd1a6224df"`
 
+### Resume Vectors (change 459)
+Same inputs, with `mode` `"session"` for the second transcript (`src/tests.rs::remote_459_resume_vectors_match_the_other_clients`):
+- `resume_secret` (from the `"pair"` values above): `"3f558fc2b608b26ee005b84b8f147c057d5d37ccfd481e4f93d3c25becb9e098"`
+- `t1` (`"session"`): `"064f313d4d082a690244a1bcea0b73ac21fd4dfdd5104f5d71c023747a37369a"`
+- `resume_mix`: `"fa75002878bf27acf636e620f2d3dfd70fe0d1e2bf542f041cec7e0e3fd46b16"`
+- `k_h2c`: `"b4ea3aa481988edd65e6424a277975bf68478453432e2883e0cc21e836c67025"`
+- `k_c2h`: `"6674272849f93f50ee0b1f9ec6e645a57f43e7bdb18face7995f574f52ba768a"`
+- `k_h2c` without a resume secret: `"094e7295fcb1bc50f8b5b32ab1891a90c7667e86a38ebdfd1d60e20ed6a5a6f2"`
+
 ### AEAD Vector (`dir = "h2c"`, `seq = 0`)
 - Plaintext (16 bytes UTF-8): `"operon-vector-v1"`
 - Nonce (12 bytes hex): `010000000000000000000000`
@@ -322,4 +369,4 @@ To protect personal self-hosted deployments from public access to the PWA or rel
 - **PWA & Crypto (`relay/public/crypto.js`, `relay/public/app.js`)**: `E2eeSession` assigns `seq` synchronously and serializes `_txChain`/`_rxChain` promises (preventing concurrent nonce reuse or out-of-order replay errors) while enforcing `Number.isSafeInteger` / `< Number.MAX_SAFE_INTEGER`. Handshake `ikm` buffers are zeroized after HKDF derivation. `parsePairingUri` enforces same-origin relay matching against `location.origin`, and replacing an existing pairing prompts for confirmation (`replacePairingConfirm`).
 - **Relay (`relay/src/`)**: Sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`, derives `clientIpHash` strictly from `CF-Connecting-IP`, raises `AUTH_GLOBAL_MAX_FAILS` to `200` with a `60s` cooldown so distributed noise does not lock out legitimate logins, caches `jti` revocation checks for 5s (invalidated on logout), caches VAPID signing keys with private-key buffer zeroization, and dispatches Web Push wakeups in parallel via `Promise.allSettled`.
 - **iOS (`ios/OperonRemoteKit/`, `ios/OperonRemoteApp/`)**: Enforces `UInt64.max` sequence overflow checks (`RemoteCryptoError.sequenceOverflow`), zeroes ephemeral secret buffers via `resetBytes(in:)`, applies `.completeFileProtection` to preview temp files, fails closed when content rule compilation yields `nil`, and purges preview temp files on appear/background/startup.
-- **Mac Host (`src/remote/`)**: Uses `Zeroize` + `Drop` + redacted `Debug` for `RemoteSettings`, `HostIdentity`, `PairingOffer` (with `consume()` zeroization), `E2eeSession` (with pre-expanded `Aes256Gcm`), and `PendingHostHandshake`. `is_blocked_remote_project_path_with_home` applies ASCII case folding for APFS and blocks sensitive user dotfiles (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`, `~/Library`). `open_regular_file_nofollow` opens remote files with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, checks `is_file()`, and re-validates canonical paths. `ClientFinish` verifies `pairing_code` in constant time and rejects duplicate `client_id` re-pairing; `SendPrompt` rejects plain terminals without `FullControl` and rejects control characters. `redact_remote_secrets` adds a fast path for clean text and covers multi-`KEY=VALUE` lines, JSON/YAML/TOML KV secrets, HTTP auth/cookie headers, and webhook URLs. Terminal polling uses shallow 250-line capture, `raw_capture_cache_hash` short-circuiting, a 2s waiting-inbox cache, and zero-allocation JSON length measurement.
+- **Mac Host (`src/remote/`)**: Uses `Zeroize` + `Drop` + redacted `Debug` for `RemoteSettings`, `HostIdentity`, `PairingOffer` (with `consume()` zeroization), `E2eeSession` (with pre-expanded `Aes256Gcm`), and `PendingHostHandshake`. `is_blocked_remote_project_path_with_home` applies ASCII case folding for APFS and blocks sensitive user dotfiles (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`, `~/Library`). `open_regular_file_nofollow` opens remote files with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, checks `is_file()`, and re-validates canonical paths. `ClientFinish` verifies `pairing_code` in constant time and rejects pairing a registered `client_id` under another key (narrowed by change 459); `SendPrompt` rejects plain terminals without `FullControl` and rejects control characters. `redact_remote_secrets` adds a fast path for clean text and covers multi-`KEY=VALUE` lines, JSON/YAML/TOML KV secrets, HTTP auth/cookie headers, and webhook URLs. Terminal polling uses shallow 250-line capture, `raw_capture_cache_hash` short-circuiting, a 2s waiting-inbox cache, and zero-allocation JSON length measurement.

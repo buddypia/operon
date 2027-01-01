@@ -969,15 +969,18 @@ fn handle_peer_frame(
             let client_id = pending.client_id;
             let client_pub_b64 = pending.client_pub_b64.clone();
             let pending_pair_code = pending.pairing_code().copied();
+            let resume_secret = pending.resume_secret().map(ResumeSecret::from_bytes);
             match pending.finish(&env) {
                 Ok((mut session, device_name)) => {
                     let now_secs = crate::now();
                     if mode == HandshakeMode::Pair {
-                        let existing_client = rt
-                            .settings
-                            .paired_devices
-                            .iter()
-                            .any(|d| d.client_id == client_id);
+                        // The device that holds the registered key may pair
+                        // again: a new QR code is how it gets a resume secret,
+                        // or comes back after a revocation. Nobody else may
+                        // take over its client_id.
+                        let taken_client_id = rt.settings.paired_devices.iter().any(|d| {
+                            d.client_id == client_id && d.public_key_b64 != client_pub_b64
+                        });
                         let code_matches = {
                             use subtle::ConstantTimeEq;
                             match (rt.active_offer.as_ref(), pending_pair_code.as_ref()) {
@@ -987,7 +990,7 @@ fn handle_peer_frame(
                                 _ => false,
                             }
                         };
-                        if existing_client || !code_matches {
+                        if taken_client_id || !code_matches {
                             let _ = send_relay_frame(
                                 ws,
                                 &RelayFrame::DisconnectPeer {
@@ -1003,8 +1006,9 @@ fn handle_peer_frame(
                                     action: "pair_device".to_owned(),
                                     target_session: None,
                                     allowed: false,
-                                    detail: if existing_client {
-                                        "Rejected re-pairing existing client_id".to_owned()
+                                    detail: if taken_client_id {
+                                        "Rejected pairing: client_id belongs to another key"
+                                            .to_owned()
                                     } else {
                                         "Rejected stale or replaced pairing offer".to_owned()
                                     },
@@ -1031,6 +1035,7 @@ fn handle_peer_frame(
                             paired_at: now_secs,
                             last_seen_at: Some(now_secs),
                             revoked: false,
+                            resume_secret,
                         };
                         upsert_paired_device(&mut rt.settings.paired_devices, device.clone());
                         let _ = send_relay_frame(ws, &rt.build_policy(now_secs));

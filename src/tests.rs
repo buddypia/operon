@@ -124601,6 +124601,7 @@ pub(crate) fn remote_350_e2ee_three_flight_handshake_and_session_roundtrip() {
         paired_at: 510,
         last_seen_at: None,
         revoked: false,
+        resume_secret: None,
     };
     assert_eq!(decode_b64url(&paired.public_key_b64).unwrap().len(), 65);
     let (hello2, client_hs2) = ClientHandshake::start(
@@ -159867,6 +159868,7 @@ fn busy_app_430(label: &str) -> (OperonApp, PathBuf, Uuid) {
         paired_at: now() - 90_000,
         last_seen_at: Some(now() - 90),
         revoked: false,
+        resume_secret: None,
     }];
     app.remote_status.active_clients = 1;
     app.remote_audit_entries = vec![AuditEntry {
@@ -172407,6 +172409,560 @@ pub(crate) fn perf_453_git_working_tree_diff_untracked_pure_rust_and_linear_sort
     assert_eq!(&items[8..], listed.as_slice());
 
     let _ = fs::remove_dir_all(&root);
+}
+
+// ── Change 459: a secret from pairing in every later reconnect key ──────────
+
+/// One phone pairing with, or reconnecting to, a Mac that holds `devices`.
+/// `relay` may rewrite either hello on its way, as a hostile relay could.
+/// Returns both sides' resume secrets once an encrypted frame made it across.
+fn remote_459_connect(
+    identity: &HostIdentity,
+    client: (Uuid, &p256::ecdsa::SigningKey),
+    offer: Option<&crate::remote::crypto::PairingOffer>,
+    devices: &[PairedDevice],
+    resume: crate::remote::crypto::ClientResume,
+    relay: impl Fn(
+        &mut crate::remote::crypto::ClientHelloMsg,
+        &mut Option<crate::remote::crypto::ServerHelloMsg>,
+    ),
+) -> Result<(Option<[u8; 32]>, Option<[u8; 32]>)> {
+    use crate::remote::crypto::{ClientHandshake, HandshakeMode, PendingHostHandshake};
+
+    let (mut hello, client_hs) = ClientHandshake::with_resume(
+        ClientHandshake::start(
+            identity.channel_id.clone(),
+            identity.public_key_bytes()?,
+            client.0,
+            client.1.clone(),
+            match offer {
+                Some(_) => HandshakeMode::Pair,
+                None => HandshakeMode::Session,
+            },
+            offer.map(|o| o.pairing_code),
+            "Phone".to_owned(),
+        ),
+        resume,
+    );
+    relay(&mut hello, &mut None);
+    let (server_hello, pending) =
+        PendingHostHandshake::accept_client_hello(identity, &hello, devices, offer, 1_010)?;
+    let mut answer = Some(server_hello);
+    relay(&mut hello, &mut answer);
+    let (finish, mut phone, phone_secret) =
+        client_hs.finish_keeping_resume(answer.as_ref().unwrap())?;
+    let mac_secret = pending.resume_secret().copied();
+    let (mut mac, _) = pending.finish(&finish)?;
+    let env = mac.encrypt_bytes(b"welcome")?;
+    assert_eq!(phone.decrypt_bytes(&env)?, b"welcome");
+    Ok((mac_secret, phone_secret))
+}
+
+fn remote_459_device(
+    client_id: Uuid,
+    key: &p256::ecdsa::SigningKey,
+    resume_secret: Option<&[u8; 32]>,
+) -> PairedDevice {
+    PairedDevice {
+        client_id,
+        name: "Phone".to_owned(),
+        public_key_b64: crate::remote::crypto::encode_b64url(
+            key.verifying_key().to_sec1_point(false).as_bytes(),
+        ),
+        paired_at: 1_000,
+        last_seen_at: None,
+        revoked: false,
+        resume_secret: resume_secret.map(ResumeSecret::from_bytes),
+    }
+}
+
+/// The same numbers stand in relay/tests/crypto.test.mjs and
+/// RemoteCryptoTests.swift; a separate Python program computed them.
+#[test]
+pub(crate) fn remote_459_resume_vectors_match_the_other_clients() {
+    use crate::remote::crypto::{
+        compute_resume_mix, compute_transcript_t1, derive_resume_secret, derive_session_keys,
+        hex_encode, HandshakeMode, TranscriptInputs,
+    };
+    use p256::{ecdsa::SigningKey, elliptic_curve::sec1::ToSec1Point, SecretKey};
+
+    let sign_pub = |byte: u8| {
+        let key = SigningKey::from_slice(&[byte; 32]).unwrap();
+        key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
+    };
+    let host_eph = SecretKey::from_slice(&[0x33u8; 32]).unwrap();
+    let client_eph = SecretKey::from_slice(&[0x44u8; 32]).unwrap();
+    let (host_pub, client_pub) = (sign_pub(0x11), sign_pub(0x22));
+    let eph_pub = |key: &SecretKey| key.public_key().to_sec1_point(false).as_bytes().to_vec();
+    let (host_eph_pub, client_eph_pub) = (eph_pub(&host_eph), eph_pub(&client_eph));
+    let transcript = |mode| {
+        compute_transcript_t1(&TranscriptInputs {
+            channel_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            host_pub65: &host_pub,
+            client_id: Uuid::from_u128(0x00112233_4455_6677_8899_aabbccddeeff),
+            client_pub65: &client_pub,
+            client_eph_pub65: &client_eph_pub,
+            client_nonce32: &[0x66; 32],
+            host_eph_pub65: &host_eph_pub,
+            host_nonce32: &[0x55; 32],
+            mode,
+        })
+    };
+    let exchange = p256::ecdh::diffie_hellman(
+        host_eph.to_nonzero_scalar(),
+        client_eph.public_key().as_affine(),
+    );
+    let shared = exchange.raw_secret_bytes();
+
+    let secret =
+        derive_resume_secret(&transcript(HandshakeMode::Pair), &shared[..], &[0x77; 32]).unwrap();
+    assert_eq!(
+        hex_encode(&secret),
+        "3f558fc2b608b26ee005b84b8f147c057d5d37ccfd481e4f93d3c25becb9e098"
+    );
+    let t1 = transcript(HandshakeMode::Session);
+    assert_eq!(
+        hex_encode(&t1),
+        "064f313d4d082a690244a1bcea0b73ac21fd4dfdd5104f5d71c023747a37369a"
+    );
+    let mix = compute_resume_mix(&secret, &t1).unwrap();
+    assert_eq!(
+        hex_encode(&mix),
+        "fa75002878bf27acf636e620f2d3dfd70fe0d1e2bf542f041cec7e0e3fd46b16"
+    );
+    let (k_h2c, k_c2h) = derive_session_keys(&t1, &shared[..], Some(&mix)).unwrap();
+    assert_eq!(
+        hex_encode(&k_h2c),
+        "b4ea3aa481988edd65e6424a277975bf68478453432e2883e0cc21e836c67025"
+    );
+    assert_eq!(
+        hex_encode(&k_c2h),
+        "6674272849f93f50ee0b1f9ec6e645a57f43e7bdb18face7995f574f52ba768a"
+    );
+    // Someone who only solved the key exchange gets these keys, not the above.
+    let (legacy, _) = derive_session_keys(&t1, &shared[..], None).unwrap();
+    assert_eq!(
+        hex_encode(&legacy),
+        "094e7295fcb1bc50f8b5b32ab1891a90c7667e86a38ebdfd1d60e20ed6a5a6f2"
+    );
+}
+
+#[test]
+pub(crate) fn remote_459_a_reconnect_needs_the_secret_from_pairing() {
+    use crate::remote::crypto::{ClientResume, PairingOffer};
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+
+    let identity = HostIdentity::generate();
+    let offer = PairingOffer::new(1_000);
+    let phone = (Uuid::new_v4(), &SigningKey::generate());
+    let (mac_secret, phone_secret) = remote_459_connect(
+        &identity,
+        phone,
+        Some(&offer),
+        &[],
+        ClientResume::Offer,
+        |_, _| {},
+    )
+    .expect("pairing");
+    let secret = mac_secret.expect("the Mac keeps a secret");
+    assert_eq!(phone_secret, Some(secret), "both sides keep the same one");
+
+    let devices = [remote_459_device(phone.0, phone.1, Some(&secret))];
+    let connect = |resume| remote_459_connect(&identity, phone, None, &devices, resume, |_, _| {});
+    connect(ClientResume::Hold(secret)).expect("reconnect with the secret");
+
+    let mut other = secret;
+    other[0] ^= 1;
+    assert!(
+        connect(ClientResume::Hold(other)).is_err(),
+        "the signing key alone must not open a session"
+    );
+}
+
+#[test]
+pub(crate) fn remote_459_a_relay_cannot_talk_either_side_down() {
+    use crate::remote::crypto::{ClientResume, PairingOffer};
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+
+    let identity = HostIdentity::generate();
+    let offer = PairingOffer::new(1_000);
+    let phone = (Uuid::new_v4(), &SigningKey::generate());
+    let refused = |result: Result<_>, why: &str| {
+        let error = result.err().unwrap_or_else(|| panic!("accepted: {why}"));
+        assert!(error.to_string().contains(why), "{error} is not: {why}");
+    };
+
+    // Pairing: the offer, the answer, or an offer nobody made.
+    refused(
+        remote_459_connect(
+            &identity,
+            phone,
+            Some(&offer),
+            &[],
+            ClientResume::Offer,
+            |hello, _| hello.resume = false,
+        ),
+        "resume offer was changed",
+    );
+    refused(
+        remote_459_connect(
+            &identity,
+            phone,
+            Some(&offer),
+            &[],
+            ClientResume::Offer,
+            |_, answer| {
+                if let Some(answer) = answer {
+                    answer.resume = false;
+                }
+            },
+        ),
+        "resume offer was changed",
+    );
+    refused(
+        remote_459_connect(
+            &identity,
+            phone,
+            Some(&offer),
+            &[],
+            ClientResume::Silent,
+            |hello, _| hello.resume = true,
+        ),
+        "resume offer was changed",
+    );
+
+    // Reconnecting: what the Mac stored decides, not what the hello says.
+    let secret = [0x5a; 32];
+    let strong = [remote_459_device(phone.0, phone.1, Some(&secret))];
+    refused(
+        remote_459_connect(
+            &identity,
+            phone,
+            None,
+            &strong,
+            ClientResume::Silent,
+            |_, _| {},
+        ),
+        "did not use its resume secret",
+    );
+    let older = [remote_459_device(phone.0, phone.1, None)];
+    refused(
+        remote_459_connect(
+            &identity,
+            phone,
+            None,
+            &older,
+            ClientResume::Hold(secret),
+            |_, _| {},
+        ),
+        "pair again",
+    );
+}
+
+#[test]
+pub(crate) fn remote_459_phones_and_macs_from_before_still_connect() {
+    use crate::remote::crypto::{
+        ClientFinishPayload, ClientHandshake, ClientHelloMsg, ClientResume, HandshakeMode,
+        PairingOffer, PendingHostHandshake, ServerHelloMsg,
+    };
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+
+    let identity = HostIdentity::generate();
+    let offer = PairingOffer::new(1_000);
+    let key = SigningKey::generate();
+    let phone = (Uuid::new_v4(), &key);
+
+    // An older phone: pairs, keeps no secret, and reconnects as it always did.
+    let kept = remote_459_connect(
+        &identity,
+        phone,
+        Some(&offer),
+        &[],
+        ClientResume::Silent,
+        |_, _| {},
+    )
+    .expect("older phone pairs");
+    assert_eq!(kept, (None, None));
+    let older = [remote_459_device(phone.0, phone.1, None)];
+    remote_459_connect(
+        &identity,
+        phone,
+        None,
+        &older,
+        ClientResume::Silent,
+        |_, _| {},
+    )
+    .expect("older phone reconnects");
+
+    // On the wire nothing changes for it, in either direction.
+    let (hello, client_hs) = ClientHandshake::start(
+        identity.channel_id.clone(),
+        identity.public_key_bytes().unwrap(),
+        phone.0,
+        key.clone(),
+        HandshakeMode::Pair,
+        Some(offer.pairing_code),
+        "Phone".to_owned(),
+    );
+    let wire = serde_json::to_value(&hello).unwrap();
+    assert!(wire.get("resume").is_none(), "{wire}");
+    let hello: ClientHelloMsg = serde_json::from_value(wire).unwrap();
+    let (answer, _) =
+        PendingHostHandshake::accept_client_hello(&identity, &hello, &[], Some(&offer), 1_010)
+            .unwrap();
+    let wire = serde_json::to_value(&answer).unwrap();
+    assert!(wire.get("resume").is_none(), "{wire}");
+
+    // An older Mac answers an offer without the flag: the phone keeps nothing,
+    // so its next reconnect uses the keys that Mac knows.
+    let answer: ServerHelloMsg = serde_json::from_value(wire).unwrap();
+    let (_, client_hs) = ClientHandshake::with_resume((hello, client_hs), ClientResume::Offer);
+    let (_, _, phone_secret) = client_hs.finish_keeping_resume(&answer).unwrap();
+    assert_eq!(phone_secret, None);
+    let finish: ClientFinishPayload =
+        serde_json::from_str(r#"{"client_sig":"x","pair_proof":"y"}"#).unwrap();
+    assert_eq!(finish.resume, None);
+}
+
+#[test]
+pub(crate) fn remote_459_the_saved_secret_survives_a_restart_and_never_prints() {
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+
+    let root = temporary_directory("remote-459-settings");
+    let data_file = root.join("store.json");
+    let key = SigningKey::generate();
+    let secret = [0xabu8; 32];
+    let device = remote_459_device(Uuid::new_v4(), &key, Some(&secret));
+    let settings = RemoteSettings {
+        paired_devices: vec![
+            device.clone(),
+            remote_459_device(Uuid::new_v4(), &key, None),
+        ],
+        ..RemoteSettings::default()
+    };
+    save_remote_settings(&data_file, &settings).unwrap();
+    let loaded = load_remote_settings(&data_file);
+    assert_eq!(loaded, settings);
+    let kept = loaded.paired_devices[0].resume_secret.as_ref().unwrap();
+    assert_eq!(kept.to_bytes().unwrap(), secret);
+
+    // A device saved before this change reads back, and is written as it was.
+    let saved = fs::read_to_string(root.join("remote/settings.json")).unwrap();
+    assert_eq!(saved.matches("resume_secret").count(), 1, "{saved}");
+
+    let encoded = crate::remote::crypto::encode_b64url(&secret);
+    assert!(saved.contains(&encoded));
+    for printed in [
+        format!("{settings:?}"),
+        format!("{device:?}"),
+        format!("{:?}", BridgeEvent::DevicePaired(device)),
+    ] {
+        assert!(!printed.contains(&encoded), "{printed}");
+        assert!(printed.contains("[REDACTED]"), "{printed}");
+    }
+
+    let short: ResumeSecret = serde_json::from_str(r#""YWJj""#).unwrap();
+    assert!(short.to_bytes().is_err());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A real bridge behind a loopback relay. A phone paired before this change
+/// keeps connecting, gets its secret by scanning a new QR code, and comes back
+/// from a revocation the same way. Another key cannot take over its id.
+#[test]
+pub(crate) fn remote_459_a_paired_phone_can_pair_again_and_a_stranger_cannot_be_it() {
+    use crate::remote::crypto::{
+        decode_b64url, parse_pairing_uri, ClientHandshake, ClientResume, EncryptedEnvelope,
+        HandshakeMode, ServerHelloMsg,
+    };
+    use crate::remote::protocol::{RelayFrame, RemoteEvent};
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+    use tungstenite::Message;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    let root = temporary_directory("remote-459-loopback");
+    let data_file = root.join("store.json");
+    let app = test_app(data_file.clone());
+    let identity = HostIdentity::generate();
+    let phone_id = Uuid::new_v4();
+    let phone_key = SigningKey::generate();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay_url = format!("http://{}", listener.local_addr().unwrap());
+    let (to_client, from_mac) = mpsc::channel::<RelayFrame>();
+    let (to_mac, from_client) = mpsc::channel::<RelayFrame>();
+    let relay = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        ws.get_mut()
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .unwrap();
+        loop {
+            loop {
+                match from_client.try_recv() {
+                    Ok(frame) => {
+                        let text = serde_json::to_string(&frame).unwrap();
+                        if ws.send(Message::Text(text.into())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            }
+            match ws.read() {
+                Ok(Message::Text(text)) => {
+                    if let Ok(frame) = serde_json::from_str(&text) {
+                        let _ = to_client.send(frame);
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => return,
+            }
+        }
+    });
+
+    let mut handle = RemoteBridgeHandle::start(
+        data_file,
+        identity.clone(),
+        RemoteSettings {
+            enabled: true,
+            relay_url,
+            paired_devices: vec![remote_459_device(phone_id, &phone_key, None)],
+            ..RemoteSettings::default()
+        },
+        app.agent_snapshot(crate::now()),
+    );
+
+    // One connection on a peer of its own: what the phone keeps when the Mac
+    // welcomes it, None when the Mac hangs up.
+    let attempts = std::cell::Cell::new(0);
+    let attempt = |key: &SigningKey, code: Option<[u8; 32]>, resume: ClientResume| {
+        attempts.set(attempts.get() + 1);
+        let peer = format!("peer-{}", attempts.get());
+        let send = |frame: serde_json::Value| {
+            to_mac
+                .send(RelayFrame::PeerFrame {
+                    peer_id: peer.clone(),
+                    frame,
+                })
+                .unwrap();
+        };
+        let receive = || loop {
+            match from_mac.recv_timeout(WAIT).expect("an answer from the Mac") {
+                RelayFrame::PeerFrame { peer_id, frame } if peer_id == peer => break Some(frame),
+                RelayFrame::DisconnectPeer { peer_id } if peer_id == peer => break None,
+                _ => {}
+            }
+        };
+        let (hello, client_hs) = ClientHandshake::with_resume(
+            ClientHandshake::start(
+                identity.channel_id.clone(),
+                identity.public_key_bytes().unwrap(),
+                phone_id,
+                key.clone(),
+                match code {
+                    Some(_) => HandshakeMode::Pair,
+                    None => HandshakeMode::Session,
+                },
+                code,
+                "Phone".to_owned(),
+            ),
+            resume,
+        );
+        to_mac
+            .send(RelayFrame::PeerConnected {
+                peer_id: peer.clone(),
+            })
+            .unwrap();
+        send(serde_json::to_value(hello).unwrap());
+        let answer: ServerHelloMsg = serde_json::from_value(receive()?).unwrap();
+        let (finish, mut session, secret) = client_hs.finish_keeping_resume(&answer).unwrap();
+        send(serde_json::to_value(finish).unwrap());
+        let env: EncryptedEnvelope = serde_json::from_value(receive()?).unwrap();
+        let event: RemoteEvent = session.decrypt_json(&env).unwrap();
+        assert!(matches!(event, RemoteEvent::Welcome { .. }), "{event:?}");
+        Some(secret)
+    };
+    let next_event = |handle: &RemoteBridgeHandle, wanted: &dyn Fn(&BridgeEvent) -> bool| {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            if let Some(event) = handle.drain_events().into_iter().find(|e| wanted(e)) {
+                return event;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the bridge never said so");
+    };
+    let scan_new_code = |handle: &RemoteBridgeHandle| -> [u8; 32] {
+        handle.send(BridgeControl::StartPairing);
+        let event = next_event(
+            handle,
+            &|e| matches!(e, BridgeEvent::Status(status) if status.pairing_uri.is_some()),
+        );
+        let BridgeEvent::Status(status) = event else {
+            unreachable!()
+        };
+        let offer = parse_pairing_uri(&status.pairing_uri.unwrap()).unwrap();
+        decode_b64url(&offer.pc).unwrap().try_into().unwrap()
+    };
+    let paired = |handle: &RemoteBridgeHandle| {
+        let event = next_event(handle, &|e| matches!(e, BridgeEvent::DevicePaired(_)));
+        let BridgeEvent::DevicePaired(device) = event else {
+            unreachable!()
+        };
+        device
+    };
+
+    assert_eq!(
+        attempt(&phone_key, None, ClientResume::Silent),
+        Some(None),
+        "a phone paired before this change keeps connecting"
+    );
+
+    let code = scan_new_code(&handle);
+    assert_eq!(
+        attempt(&SigningKey::generate(), Some(code), ClientResume::Offer),
+        None,
+        "another key must not take over a registered client_id"
+    );
+    let secret = attempt(&phone_key, Some(code), ClientResume::Offer)
+        .expect("the registered key pairs again")
+        .expect("and now holds a secret");
+    let device = paired(&handle);
+    assert_eq!(device, {
+        let mut expected = remote_459_device(phone_id, &phone_key, Some(&secret));
+        expected.paired_at = device.paired_at;
+        expected.last_seen_at = device.last_seen_at;
+        expected
+    });
+    assert!(attempt(&phone_key, None, ClientResume::Hold(secret)).is_some());
+    assert!(
+        attempt(&phone_key, None, ClientResume::Silent).is_none(),
+        "the weaker keys are gone once the Mac holds a secret"
+    );
+
+    handle.send(BridgeControl::RevokeDevice(phone_id));
+    assert!(attempt(&phone_key, None, ClientResume::Hold(secret)).is_none());
+    let code = scan_new_code(&handle);
+    let renewed = attempt(&phone_key, Some(code), ClientResume::Offer)
+        .expect("a new QR code brings a revoked phone back")
+        .expect("with a secret");
+    assert_ne!(renewed, secret);
+    assert!(!paired(&handle).revoked);
+    assert!(attempt(&phone_key, None, ClientResume::Hold(secret)).is_none());
+    assert!(attempt(&phone_key, None, ClientResume::Hold(renewed)).is_some());
+
+    handle.shutdown();
+    drop(to_mac);
+    relay.join().unwrap();
+    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
