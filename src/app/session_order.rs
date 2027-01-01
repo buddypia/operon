@@ -1267,7 +1267,7 @@ impl OperonApp {
             self.notice_briefly(tr("返事を待っているセッションはありません。"));
             return;
         };
-        self.open_session_in_terminal(next);
+        self.go_to_session(next);
     }
 
     /// A project's status chip was clicked: opens the group's next session.
@@ -1331,8 +1331,7 @@ impl OperonApp {
         });
         if let Some(session_id) = session_id {
             self.close_command_palette();
-            self.open_session_in_terminal(session_id);
-            self.reveal_session_in_column(session_id);
+            self.go_to_session(session_id);
         }
     }
 
@@ -1374,7 +1373,7 @@ impl OperonApp {
 
     /// Synchronizes the left session column to `session_id`: clears sidebar
     /// filters that would hide the session, unfolds its project group and
-    /// project, and asks the column to scroll the session row into view.
+    /// project, and asks the column to scroll the session row to its top.
     pub(crate) fn reveal_session_in_column(&mut self, session_id: Uuid) {
         let Some((project_id, hidden_by_filter)) = self
             .store
@@ -1565,6 +1564,15 @@ impl OperonApp {
         }
         view.hint = self.with_working_time(&view.hint, session.id, Instant::now());
         view
+    }
+
+    /// Goes to a session chosen outside the session column: opens it and
+    /// brings its row to the column's top (change 461). The column's own rows
+    /// and count chips only open it: a row that left the pointer would hand
+    /// the second press of a double-click to another session.
+    pub(crate) fn go_to_session(&mut self, session_id: Uuid) {
+        self.open_session_in_terminal(session_id);
+        self.reveal_session_in_column(session_id);
     }
 
     /// Opens a session a person chose, from wherever they chose it: the
@@ -1870,6 +1878,7 @@ impl OperonApp {
                     self.session_library_open = false;
                     self.select_session(*id);
                     self.focus_shown_terminal();
+                    self.reveal_session_in_column(*id);
                 }
                 WorkspaceTab::Document(id) => {
                     let Some(project) = self
@@ -1915,6 +1924,15 @@ impl OperonApp {
         let tab = group.tabs[index].clone();
         self.workspace.select(id, &tab);
         self.go_to_workspace_tab(&tab);
+        self.reveal_tab_in_column(&tab);
+    }
+
+    /// Brings a session tab's row to the column's top once a person went to
+    /// the tab. A file's tab has no row.
+    pub(crate) fn reveal_tab_in_column(&mut self, tab: &WorkspaceTab) {
+        if let WorkspaceTab::Session(id) = tab {
+            self.reveal_session_in_column(*id);
+        }
     }
 
     /// Both paths that decide a session changed state call this, at the point

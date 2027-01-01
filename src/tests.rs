@@ -82171,6 +82171,23 @@ pub(crate) fn session_254_selection_follows_navigation() {
             for _ in 0..24 {
                 workspace_pointer_frame(&mut app, &ctx, Vec::new());
             }
+            if !in_tab {
+                // The tab pressed before brought its row to the column's top
+                // (change 461), so the one above it is scrolled back to.
+                let over = egui::pos2(60.0, 400.0);
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 2000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                };
+                let moved = egui::Event::PointerMoved(over);
+                workspace_pointer_frame(&mut app, &ctx, vec![moved, wheel]);
+                for _ in 0..60 {
+                    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+                }
+            }
             let out = workspace_pointer_frame(&mut app, &ctx, Vec::new());
             let right = project_column_right(&app);
             let title = drawn_text_rects(&out, |s| s == name)
@@ -135280,6 +135297,152 @@ pub(crate) fn column_384_a_full_column_keeps_room_below_its_last_row() {
     for choice in COLUMN_ADD_CHOICES {
         assert_eq!(menu_331_entry(&menu, choice.label()).0, choice.icon());
     }
+}
+
+/// Frames until a scroll asked for has glided to its end.
+#[cfg(test)]
+fn column_461_settled(app: &mut OperonApp, ctx: &egui::Context) -> egui::FullOutput {
+    for _ in 0..40 {
+        sidebar_302_frame(app, ctx, Vec::new());
+    }
+    sidebar_302_settled(app, ctx)
+}
+
+/// Where the centre of the window writes `name`, from the top: the tab strip,
+/// the pane's crumb, then its heading.
+#[cfg(test)]
+fn column_461_centre(output: &egui::FullOutput, name: &str) -> Vec<egui::Pos2> {
+    let right = column_right(output);
+    let mut rects = drawn_text_rects(output, |text| text == name);
+    rects.retain(|rect| rect.left() > right);
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    rects.iter().map(|rect| rect.center()).collect()
+}
+
+/// A full column whose last project holds a session too: alpha's three, and
+/// 「末尾」 in the last row of all.
+#[cfg(test)]
+fn column_461_full(label: &str) -> (ArrangedColumn, Uuid) {
+    let mut column = column_384_full(label);
+    let app = &mut column.app;
+    let last = app.store.projects.iter().find(|p| p.name == "z39").unwrap();
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.project_id = last.id;
+    session.name = "末尾".into();
+    session.agent = "codex".into();
+    let id = session.id;
+    app.store.sessions.push(session);
+    (column, id)
+}
+
+/// Whether `name`'s row is the first thing under the column's own heading.
+#[cfg(test)]
+fn column_461_assert_top(output: &egui::FullOutput, name: &str, way: &str) {
+    let heading = column_rect(output, DockPanel::Sessions.label()).expect("the heading");
+    let row = column_rect(output, name).unwrap_or_else(|| panic!("{way}: {name} is not drawn"));
+    let gap = row.top() - heading.bottom();
+    assert!(
+        (0.0..=CONTROL_HEIGHT).contains(&gap),
+        "{way}: {name} is {gap} below the heading"
+    );
+}
+
+/// Every way of going to a session from outside the column brings its row to
+/// the column's top, selected — the last row of all included, and with its
+/// project folded or a filter leaving it out.
+#[test]
+pub(crate) fn column_461_going_to_a_session_brings_its_row_to_the_top() {
+    let (mut column, last) = column_461_full("column-461-top");
+    let (alpha, first, second, third) = (column.alpha, column.first, column.second, column.third);
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    let (clicks, receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(receiver);
+
+    clicks.send(last).unwrap();
+    app.open_clicked_notification(&ctx);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "末尾", "a notification for the last row");
+    assert_eq!(app.selected_session, Some(last));
+
+    clicks.send(first).unwrap();
+    app.open_clicked_notification(&ctx);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "一番目", "a notification");
+    assert_eq!(app.selected_session, Some(first));
+
+    let tab = column_461_centre(&output, "三番目")[0];
+    sidebar_302_click(app, &ctx, tab, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "a tab");
+    assert_eq!(app.selected_session, Some(third));
+
+    // The same tab again, its project folded and a filter leaving it out.
+    app.toggle_project_fold(alpha);
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    let output = column_461_settled(app, &ctx);
+    assert!(column_rect(&output, "三番目").is_none());
+    sidebar_302_click(app, &ctx, tab, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "a tab whose row was hidden");
+
+    // The crumb's last step, after the column was filtered again.
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    let output = column_461_settled(app, &ctx);
+    let crumb = column_461_centre(&output, "三番目")[1];
+    assert!(crumb.y > tab.y, "the crumb is below the tabs");
+    sidebar_302_click(app, &ctx, crumb, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "the crumb");
+
+    app.attention_order = vec![second];
+    app.open_next_waiting_session();
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "二番目", "the next waiting session");
+
+    app.step_workspace_tab(true);
+    let stepped = app.selected_session.unwrap();
+    assert_ne!(stepped, second);
+    let name = if stepped == first {
+        "一番目"
+    } else {
+        "三番目"
+    };
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, name, "the next tab");
+
+    app.close_pane(stepped);
+    column_461_settled(app, &ctx);
+    app.reopen_closed_tab();
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(app.selected_session, Some(stepped));
+    column_461_assert_top(&output, name, "a reopened tab");
+}
+
+/// A row pressed in the column itself stays under the pointer, where the
+/// second press of a double-click lands, and so does the room below a last
+/// row that was brought to the top.
+#[test]
+pub(crate) fn column_461_a_row_pressed_in_the_column_stays_put() {
+    let (mut column, last) = column_461_full("column-461-row");
+    let first = column.first;
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    app.go_to_session(last);
+    app.go_to_session(first);
+    let output = column_461_settled(app, &ctx);
+    let before = column_rect(&output, "二番目").expect("alpha's second row");
+    sidebar_302_click(app, &ctx, before.center(), egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(app.selected_session, Some(column.second));
+    assert_eq!(column_rect(&output, "二番目"), Some(before));
+
+    app.go_to_session(last);
+    let output = column_461_settled(app, &ctx);
+    let before = column_rect(&output, "末尾").expect("the last row");
+    sidebar_302_click(app, &ctx, before.center(), egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(column_rect(&output, "末尾"), Some(before));
 }
 
 /// The history list's projects: a release past its bottom is the last place,
