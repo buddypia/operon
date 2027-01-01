@@ -1168,8 +1168,11 @@ pub(crate) struct OperonApp {
     /// page's column (change 285 added the rows).
     pub(crate) workspace_column_drag: Option<ColumnDrag>,
     /// A group, project or session the column scrolls to on its next draw,
-    /// asked for by the terminal pane's crumb.
+    /// asked for by the terminal pane's crumb or by going to a session.
     pub(crate) column_reveal: Option<Uuid>,
+    /// The session whose row was last brought to the column's top: the column
+    /// keeps the room below it that holds it there (change 461).
+    pub(crate) column_top_session: Option<Uuid>,
     /// The project group whose name is being edited in the column, and the
     /// editor's text (change 353).
     pub(crate) renaming_group: Option<Uuid>,
@@ -1824,6 +1827,7 @@ impl OperonApp {
             workspace_project: None,
             workspace_column_drag: None,
             column_reveal: None,
+            column_top_session: None,
             renaming_group: None,
             group_rename_input: String::new(),
             group_rename_needs_focus: false,

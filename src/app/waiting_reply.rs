@@ -183,7 +183,7 @@ impl OperonApp {
         }
         self.waiting_reply_drafts = drafts;
         if let Some(session_id) = open {
-            self.open_session_in_terminal(session_id);
+            self.go_to_session(session_id);
         }
         ui.add_space(SPACE_SM);
         count

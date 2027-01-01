@@ -52509,6 +52509,203 @@ pub(crate) fn every_antigravity_entry_runs_the_trunk_copy_of_its_guard() {
     }
 }
 
+/// Change 460. Antigravity CLI (agy 1.6.4+) emits `edit_file`, `write_file`,
+/// and `read_file` with PascalCase fields (`Path`, `Content`, `Replacement`,
+/// `Target`, `Edits`), which previously bypassed `.claude/hooks.json` matchers
+/// and lacked tool/field normalization in `.cli/lib/cli-adapter-utils.mjs`.
+#[test]
+pub(crate) fn antigravity_460_edit_and_write_file_are_matched_and_blocked_on_main() {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hooks_text = fs::read_to_string(repository.join(".claude/hooks.json")).unwrap();
+    let hooks: serde_json::Value = serde_json::from_str(&hooks_text).unwrap();
+    let pre_tool_use = hooks["operon-guards"]["PreToolUse"]
+        .as_array()
+        .expect("PreToolUse must be an array");
+    let edit_entry = pre_tool_use
+        .iter()
+        .find(|entry| {
+            let commands: Vec<&str> = entry["hooks"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|h| h["command"].as_str()).collect())
+                .unwrap_or_default();
+            commands
+                .iter()
+                .any(|c| c.contains("worktree-policy-guard.mjs"))
+                && commands
+                    .iter()
+                    .any(|c| c.contains("worktree-session-owner-guard.mjs"))
+        })
+        .expect("PreToolUse must contain the file-edit entry dispatching both worktree guards");
+    let matcher_tokens: Vec<&str> = edit_entry["matcher"]
+        .as_str()
+        .expect("matcher must be a string")
+        .split('|')
+        .collect();
+    for expected in [
+        "replace_file_content",
+        "edit_file",
+        "write_to_file",
+        "write_file",
+        "multi_replace_file_content",
+    ] {
+        assert!(
+            matcher_tokens.contains(&expected),
+            ".claude/hooks.json file-edit matcher is missing {expected}: {:?}",
+            matcher_tokens
+        );
+    }
+
+    let adapter = repository.join(".cli/lib/cli-adapter-utils.mjs");
+    let script = format!(
+        "const a = await import({:?});\n\
+         const norm = (name, args) => a.normalizePayload({{ toolCall: {{ name, args }}, workspacePaths: ['/repo'], conversationId: 'S1', stepIdx: 1 }}, 'antigravity');\n\
+         console.log(JSON.stringify({{\n\
+           editSingle: norm('edit_file', {{ Path: '/repo/src/a.rs', Target: 'old', Replacement: 'new' }}),\n\
+           editMulti: norm('edit_file', {{ Path: '/repo/src/b.rs', Edits: [{{ Target: 'a', Replacement: 'b' }}, {{ Target: 'c', Replacement: 'd' }}] }}),\n\
+           write: norm('write_file', {{ Path: '/repo/src/c.rs', Content: 'fn main() {{}}' }}),\n\
+           read: norm('read_file', {{ Path: '/repo/src/d.rs' }}),\n\
+           unclassified: a.unclassifiedProbeTools(),\n\
+           matchers: a.CLAUDE_TO_CLI_MATCHERS,\n\
+         }}));",
+        adapter.to_str().unwrap()
+    );
+    let mut command = node_in(&repository);
+    command
+        .args(["--input-type=module", "-e", &script])
+        .stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node did not finish in time");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(info["editSingle"]["tool_name"], "Edit");
+    assert_eq!(
+        info["editSingle"]["tool_input"]["file_path"],
+        "/repo/src/a.rs"
+    );
+    assert_eq!(info["editSingle"]["tool_input"]["old_string"], "old");
+    assert_eq!(info["editSingle"]["tool_input"]["new_string"], "new");
+
+    assert_eq!(info["editMulti"]["tool_name"], "Edit");
+    assert_eq!(
+        info["editMulti"]["tool_input"]["file_path"],
+        "/repo/src/b.rs"
+    );
+    assert_eq!(info["editMulti"]["tool_input"]["old_string"], "a\nc");
+    assert_eq!(info["editMulti"]["tool_input"]["new_string"], "b\nd");
+
+    assert_eq!(info["write"]["tool_name"], "Write");
+    assert_eq!(info["write"]["tool_input"]["file_path"], "/repo/src/c.rs");
+    assert_eq!(info["write"]["tool_input"]["content"], "fn main() {}");
+    assert_eq!(info["write"]["tool_input"]["new_string"], "fn main() {}");
+
+    assert_eq!(info["read"]["tool_name"], "Read");
+    assert_eq!(info["unclassified"], serde_json::json!([]));
+
+    let contains = |key: &str, token: &str| {
+        info["matchers"][key]["antigravity"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(token)))
+    };
+    assert!(contains("Edit", "edit_file"));
+    assert!(contains("MultiEdit", "edit_file"));
+    assert!(contains("Write", "write_file"));
+    assert!(contains("Read", "read_file"));
+
+    let root = worktree_fixture_repository("agy-460-edit-guard");
+    let policy_dst = root.join(".claude/config/worktree-policy.json");
+    fs::create_dir_all(policy_dst.parent().unwrap()).unwrap();
+    fs::copy(
+        repository.join(".claude/config/worktree-policy.json"),
+        &policy_dst,
+    )
+    .unwrap();
+    let wt_path = root.join(".worktrees/feature/test");
+    assert!(git_command(&root)
+        .args([
+            "worktree",
+            "add",
+            wt_path.to_str().unwrap(),
+            "-b",
+            "feature/test",
+        ])
+        .status()
+        .unwrap()
+        .success());
+
+    let ask = |name: &str, args: serde_json::Value| {
+        let payload = root.join(".git/agy-460-payload.json");
+        let call = serde_json::json!({
+            "toolCall": { "name": name, "args": args },
+            "workspacePaths": [root],
+            "conversationId": "S1",
+            "stepIdx": 1,
+        });
+        fs::write(&payload, call.to_string()).unwrap();
+        let mut command = node_in(&root);
+        command
+            .arg(repository.join(".cli/_cli-dispatch.mjs"))
+            .args([
+                ".cli/hooks/worktree-policy-guard.mjs",
+                "antigravity",
+                "PreToolUse",
+                "worktree-policy-guard",
+            ])
+            .stdin(std::process::Stdio::from(fs::File::open(&payload).unwrap()));
+        run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+    };
+
+    let edit_main = ask(
+        "edit_file",
+        serde_json::json!({
+            "Path": root.join("src/main.rs"),
+            "Target": "a",
+            "Replacement": "b",
+        }),
+    );
+    let write_main = ask(
+        "write_file",
+        serde_json::json!({
+            "Path": root.join("src/new.rs"),
+            "Content": "fn main() {}\n",
+        }),
+    );
+    let edit_wt = ask(
+        "edit_file",
+        serde_json::json!({
+            "Path": wt_path.join("src/main.rs"),
+            "Target": "a",
+            "Replacement": "b",
+        }),
+    );
+    fs::remove_dir_all(&root).ok();
+
+    let [edit_main, write_main, edit_wt] = [edit_main, write_main, edit_wt].map(|output| {
+        let output = output.expect("node did not finish in time");
+        assert!(output.status.success(), "{}", both_streams(&output));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    });
+
+    for (label, raw) in [
+        ("edit_file on main", &edit_main),
+        ("write_file on main", &write_main),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(raw)
+            .unwrap_or_else(|_| panic!("{label} did not return JSON: {raw}"));
+        assert_eq!(answer["allow_tool"], false, "{label}: {raw}");
+        assert!(
+            answer["deny_reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{label} returned empty deny_reason: {raw}"
+        );
+    }
+    assert_eq!(
+        edit_wt, "",
+        "edit_file inside linked worktree should be allowed silently, got: {edit_wt}"
+    );
+}
+
 /// Change 135. A session whose project is this repository was asked to fix
 /// another repository, and neither guard would let it: the trunk allowlist
 /// judged a command inside that repository's worktree as trunk work, and the
@@ -82170,6 +82367,23 @@ pub(crate) fn session_254_selection_follows_navigation() {
             // Separate navigation clicks from the intentional double-click rename gesture.
             for _ in 0..24 {
                 workspace_pointer_frame(&mut app, &ctx, Vec::new());
+            }
+            if !in_tab {
+                // The tab pressed before brought its row to the column's top
+                // (change 461), so the one above it is scrolled back to.
+                let over = egui::pos2(60.0, 400.0);
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 2000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::default(),
+                };
+                let moved = egui::Event::PointerMoved(over);
+                workspace_pointer_frame(&mut app, &ctx, vec![moved, wheel]);
+                for _ in 0..60 {
+                    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+                }
             }
             let out = workspace_pointer_frame(&mut app, &ctx, Vec::new());
             let right = project_column_right(&app);
@@ -135281,6 +135495,152 @@ pub(crate) fn column_384_a_full_column_keeps_room_below_its_last_row() {
     for choice in COLUMN_ADD_CHOICES {
         assert_eq!(menu_331_entry(&menu, choice.label()).0, choice.icon());
     }
+}
+
+/// Frames until a scroll asked for has glided to its end.
+#[cfg(test)]
+fn column_461_settled(app: &mut OperonApp, ctx: &egui::Context) -> egui::FullOutput {
+    for _ in 0..40 {
+        sidebar_302_frame(app, ctx, Vec::new());
+    }
+    sidebar_302_settled(app, ctx)
+}
+
+/// Where the centre of the window writes `name`, from the top: the tab strip,
+/// the pane's crumb, then its heading.
+#[cfg(test)]
+fn column_461_centre(output: &egui::FullOutput, name: &str) -> Vec<egui::Pos2> {
+    let right = column_right(output);
+    let mut rects = drawn_text_rects(output, |text| text == name);
+    rects.retain(|rect| rect.left() > right);
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    rects.iter().map(|rect| rect.center()).collect()
+}
+
+/// A full column whose last project holds a session too: alpha's three, and
+/// 「末尾」 in the last row of all.
+#[cfg(test)]
+fn column_461_full(label: &str) -> (ArrangedColumn, Uuid) {
+    let mut column = column_384_full(label);
+    let app = &mut column.app;
+    let last = app.store.projects.iter().find(|p| p.name == "z39").unwrap();
+    let mut session = test_session(Uuid::new_v4(), SessionStatus::Active);
+    session.project_id = last.id;
+    session.name = "末尾".into();
+    session.agent = "codex".into();
+    let id = session.id;
+    app.store.sessions.push(session);
+    (column, id)
+}
+
+/// Whether `name`'s row is the first thing under the column's own heading.
+#[cfg(test)]
+fn column_461_assert_top(output: &egui::FullOutput, name: &str, way: &str) {
+    let heading = column_rect(output, DockPanel::Sessions.label()).expect("the heading");
+    let row = column_rect(output, name).unwrap_or_else(|| panic!("{way}: {name} is not drawn"));
+    let gap = row.top() - heading.bottom();
+    assert!(
+        (0.0..=CONTROL_HEIGHT).contains(&gap),
+        "{way}: {name} is {gap} below the heading"
+    );
+}
+
+/// Every way of going to a session from outside the column brings its row to
+/// the column's top, selected — the last row of all included, and with its
+/// project folded or a filter leaving it out.
+#[test]
+pub(crate) fn column_461_going_to_a_session_brings_its_row_to_the_top() {
+    let (mut column, last) = column_461_full("column-461-top");
+    let (alpha, first, second, third) = (column.alpha, column.first, column.second, column.third);
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    let (clicks, receiver) = std::sync::mpsc::channel();
+    app.notification_clicks = Some(receiver);
+
+    clicks.send(last).unwrap();
+    app.open_clicked_notification(&ctx);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "末尾", "a notification for the last row");
+    assert_eq!(app.selected_session, Some(last));
+
+    clicks.send(first).unwrap();
+    app.open_clicked_notification(&ctx);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "一番目", "a notification");
+    assert_eq!(app.selected_session, Some(first));
+
+    let tab = column_461_centre(&output, "三番目")[0];
+    sidebar_302_click(app, &ctx, tab, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "a tab");
+    assert_eq!(app.selected_session, Some(third));
+
+    // The same tab again, its project folded and a filter leaving it out.
+    app.toggle_project_fold(alpha);
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    let output = column_461_settled(app, &ctx);
+    assert!(column_rect(&output, "三番目").is_none());
+    sidebar_302_click(app, &ctx, tab, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "a tab whose row was hidden");
+
+    // The crumb's last step, after the column was filtered again.
+    app.toggle_agent_filter(session_agent_filter_index("grok"));
+    let output = column_461_settled(app, &ctx);
+    let crumb = column_461_centre(&output, "三番目")[1];
+    assert!(crumb.y > tab.y, "the crumb is below the tabs");
+    sidebar_302_click(app, &ctx, crumb, egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "三番目", "the crumb");
+
+    app.attention_order = vec![second];
+    app.open_next_waiting_session();
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, "二番目", "the next waiting session");
+
+    app.step_workspace_tab(true);
+    let stepped = app.selected_session.unwrap();
+    assert_ne!(stepped, second);
+    let name = if stepped == first {
+        "一番目"
+    } else {
+        "三番目"
+    };
+    let output = column_461_settled(app, &ctx);
+    column_461_assert_top(&output, name, "the next tab");
+
+    app.close_pane(stepped);
+    column_461_settled(app, &ctx);
+    app.reopen_closed_tab();
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(app.selected_session, Some(stepped));
+    column_461_assert_top(&output, name, "a reopened tab");
+}
+
+/// A row pressed in the column itself stays under the pointer, where the
+/// second press of a double-click lands, and so does the room below a last
+/// row that was brought to the top.
+#[test]
+pub(crate) fn column_461_a_row_pressed_in_the_column_stays_put() {
+    let (mut column, last) = column_461_full("column-461-row");
+    let first = column.first;
+    let app = &mut column.app;
+    let ctx = egui::Context::default();
+    app.go_to_session(last);
+    app.go_to_session(first);
+    let output = column_461_settled(app, &ctx);
+    let before = column_rect(&output, "二番目").expect("alpha's second row");
+    sidebar_302_click(app, &ctx, before.center(), egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(app.selected_session, Some(column.second));
+    assert_eq!(column_rect(&output, "二番目"), Some(before));
+
+    app.go_to_session(last);
+    let output = column_461_settled(app, &ctx);
+    let before = column_rect(&output, "末尾").expect("the last row");
+    sidebar_302_click(app, &ctx, before.center(), egui::PointerButton::Primary);
+    let output = column_461_settled(app, &ctx);
+    assert_eq!(column_rect(&output, "末尾"), Some(before));
 }
 
 /// The history list's projects: a release past its bottom is the last place,
