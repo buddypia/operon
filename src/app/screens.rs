@@ -999,7 +999,7 @@ impl OperonApp {
             self.close_completed_terminal(session.id);
         } else if let Some(action) = verb_requested {
             match action {
-                SessionVerbAction::Stop => self.stop_session(session.id),
+                SessionVerbAction::Stop => self.request_stop_session(session.id),
                 SessionVerbAction::Start => self.start_session(session.id),
                 SessionVerbAction::ResumeNative => self.resume_managed_native_session(session.id),
             }
@@ -4447,7 +4447,7 @@ impl OperonApp {
                                 .on_hover_text(verb.hint);
                         if response.clicked() {
                             match verb.action {
-                                SessionVerbAction::Stop => self.stop_session(session.id),
+                                SessionVerbAction::Stop => self.request_stop_session(session.id),
                                 SessionVerbAction::Start => self.start_session(session.id),
                                 SessionVerbAction::ResumeNative => {
                                     self.resume_managed_native_session(session.id)
@@ -5740,7 +5740,7 @@ impl OperonApp {
                         self.handoff_managed_session(candidate.id, &target);
                     }
                     if stop_requested {
-                        self.stop_session(candidate.id);
+                        self.request_stop_session(candidate.id);
                     }
                     if close_requested {
                         self.request_session_removal(candidate.id);
@@ -5946,7 +5946,7 @@ impl OperonApp {
                     .on_hover_text(verb.hint);
                 if response.clicked() {
                     match verb.action {
-                        SessionVerbAction::Stop => self.stop_session(session_id),
+                        SessionVerbAction::Stop => self.request_stop_session(session_id),
                         SessionVerbAction::Start => self.start_session(session_id),
                         SessionVerbAction::ResumeNative => {
                             self.resume_managed_native_session(session_id)
@@ -6033,7 +6033,7 @@ impl OperonApp {
                             .button(RichText::new(stop).color(palette.danger))
                             .clicked()
                         {
-                            self.stop_session(running);
+                            self.request_stop_session(running);
                             ui.close();
                         }
                     } else if let Some(script) = self.cached_run_script_for(wt_to_check) {

@@ -1072,6 +1072,8 @@ pub(crate) struct OperonApp {
     pub(crate) ports_generation: u64,
     /// The listener whose stop is waiting for the person's confirmation.
     pub(crate) pending_port_stop: Option<AttributedPort>,
+    /// The running session whose stop is waiting for the person's confirmation.
+    pub(crate) pending_session_stop: Option<Uuid>,
     pub(crate) pr_feedback_cache: HashMap<(Uuid, u64), UiResult<PrFeedbackBundle>>,
     pub(crate) pr_feedback_selections: HashMap<(Uuid, u64), PrFeedbackSelectionState>,
     pub(crate) pending_pr_feedback_sends: HashMap<Uuid, (Uuid, u64)>,
@@ -1787,6 +1789,7 @@ impl OperonApp {
             ports_scanned_at: None,
             ports_generation: 0,
             pending_port_stop: None,
+            pending_session_stop: None,
             pr_feedback_cache: HashMap::new(),
             pr_feedback_selections: HashMap::new(),
             pending_pr_feedback_sends: HashMap::new(),
@@ -7435,6 +7438,9 @@ impl OperonApp {
         self.hook_launch_tokens.remove(&session_id);
         self.pane_facts.remove(&session_id);
         self.pending_pr_feedback_sends.remove(&session_id);
+        if self.pending_session_stop == Some(session_id) {
+            self.pending_session_stop = None;
+        }
         for selection in self.pr_feedback_selections.values_mut() {
             if selection.target_session == Some(session_id) {
                 selection.target_session = None;
