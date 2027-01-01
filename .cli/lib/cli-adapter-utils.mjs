@@ -126,8 +126,11 @@ export async function readStdinJson() {
  *
  * Official Antigravity tool names (antigravity.google/docs + danicat.dev "Mastering Hooks"):
  *   run_command / write_to_file / replace_file_content / multi_replace_file_content / view_file.
+ * Measured 2026-12-28 against agy 1.6.4 (`agy -p` live probe dumping PreToolUse payloads): the file
+ *   tools emitted now are `write_file` {Path, Content}, `edit_file` {Path, Target, Replacement} or
+ *   {Path, Edits: [{Target, Replacement}]}, and `read_file` {Path}. Official names above are kept for older versions.
  * Legacy Gemini CLI aliases (backwards-compat — prevents regression in older environments. UNVERIFIED for Antigravity native):
- *   run_shell / shell / run_shell_command / write_file / replace / multi_replace.
+ *   run_shell / shell / run_shell_command / replace / multi_replace.
  */
 const ANTIGRAVITY_TOOL_MAP = {
   // Official Antigravity tool names
@@ -136,11 +139,14 @@ const ANTIGRAVITY_TOOL_MAP = {
   replace_file_content: 'Edit',
   multi_replace_file_content: 'MultiEdit',
   view_file: 'Read',
+  // Measured agy 1.6.4+ tool names
+  write_file: 'Write',
+  edit_file: 'Edit',
+  read_file: 'Read',
   // legacy Gemini CLI aliases (backwards-compat)
   run_shell: 'Bash',
   shell: 'Bash',
   run_shell_command: 'Bash',
-  write_file: 'Write',
   replace: 'Edit',
   multi_replace: 'MultiEdit',
 };
@@ -165,20 +171,21 @@ export function mapAntigravityToolName(name) {
  *   run_shell_command / exec_command are defensive variants (UNVERIFIED).
  *   apply_patch absorbs Edit / Write / MultiEdit into a single file tool.
  * Antigravity: Official tool names run_command / write_to_file / replace_file_content /
- *   multi_replace_file_content / view_file (antigravity.google/docs/hooks — inverse of ANTIGRAVITY_TOOL_MAP).
+ *   multi_replace_file_content / view_file (antigravity.google/docs/hooks), plus write_file /
+ *   edit_file / read_file (measured on agy 1.6.4, 2026-12-28 — inverse of ANTIGRAVITY_TOOL_MAP).
  */
 export const CLAUDE_TO_CLI_MATCHERS = Object.freeze({
   Bash: {
     codex: ['Bash', 'shell', 'run_shell', 'run_shell_command', 'exec_command'],
     antigravity: ['run_command'],
   },
-  Write: { codex: ['Write', 'apply_patch'], antigravity: ['write_to_file'] },
-  Edit: { codex: ['Edit', 'apply_patch'], antigravity: ['replace_file_content'] },
+  Write: { codex: ['Write', 'apply_patch'], antigravity: ['write_to_file', 'write_file'] },
+  Edit: { codex: ['Edit', 'apply_patch'], antigravity: ['replace_file_content', 'edit_file'] },
   MultiEdit: {
     codex: ['MultiEdit', 'apply_patch'],
-    antigravity: ['multi_replace_file_content'],
+    antigravity: ['multi_replace_file_content', 'edit_file'],
   },
-  Read: { codex: ['Read'], antigravity: ['view_file'] },
+  Read: { codex: ['Read'], antigravity: ['view_file', 'read_file'] },
 });
 
 /**
@@ -323,6 +330,7 @@ const ANTIGRAVITY_ARG_MAP = Object.freeze({ CommandLine: 'command' });
  */
 const ANTIGRAVITY_PATH_FIELD_CANDIDATES = Object.freeze([
   'TargetFile', // Official finalized (antigravity-cli-hooks.md §Supported Tools, 2026-07-11)
+  'Path', // Measured — write_file / edit_file (agy 1.6.4+)
   'target_file', // snake_case variant
   'filePath', // camelCase variant
   'absolute_path', // absolute path convention variant
@@ -413,6 +421,8 @@ function probeAntigravityFilePath(args) {
 const ANTIGRAVITY_CONTENT_FIELD_CANDIDATES = Object.freeze([
   'CodeContent', // Official finalized — write_to_file (antigravity-cli-hooks.md L91)
   'ReplacementContent', // Official finalized — replace_file_content after edit (L93)
+  'Content', // Measured — write_file (agy 1.6.4+)
+  'Replacement', // Measured — edit_file (agy 1.6.4+)
   'content', // Claude Write key — preserved in {...args} but explicit (consistent probe core)
   'new_string', // Claude Edit key — same as above
   'Contents', // PascalCase variant candidate (drift defense)
@@ -428,6 +438,7 @@ const ANTIGRAVITY_CONTENT_FIELD_CANDIDATES = Object.freeze([
  */
 const ANTIGRAVITY_OLD_CONTENT_FIELD_CANDIDATES = Object.freeze([
   'TargetContent', // Official finalized — replace_file_content before edit (antigravity-cli-hooks.md L93)
+  'Target', // Measured — edit_file (agy 1.6.4+)
 ]);
 
 /**
@@ -447,7 +458,8 @@ function probeAntigravityContent(args) {
 }
 
 /**
- * Extracts new/old content pair in a single pass from `ReplacementChunks` array in multi_replace_file_content.
+ * Extracts new/old content pair in a single pass from the `ReplacementChunks` array in multi_replace_file_content,
+ * or the `Edits` array in edit_file (agy 1.6.4+, measured).
  *
  * Official manual (L95) specifies only "array of chunks" leaving chunk internal fields undocumented —
  * probes using same candidate set under assumption that chunks are isomorphic to replace_file_content (TargetContent/ReplacementContent)
@@ -459,7 +471,10 @@ function probeAntigravityContent(args) {
  * @returns {{ newContent: string|undefined, oldContent: string|undefined }}
  */
 function probeAntigravityChunks(args) {
-  const chunks = args.ReplacementChunks;
+  const chunks =
+    Array.isArray(args.ReplacementChunks) && args.ReplacementChunks.length > 0
+      ? args.ReplacementChunks
+      : args.Edits;
   if (!Array.isArray(chunks) || chunks.length === 0) {
     return { newContent: undefined, oldContent: undefined };
   }
@@ -481,11 +496,13 @@ function probeAntigravityChunks(args) {
 /**
  * Normalizes Antigravity args → Claude tool_input (all additive, preserving original keys).
  *   1. command: `CommandLine` → `command` (VERIFIED, key-existence based).
- *   2. file_path: first-match probe on candidate fields for write/edit tools (`TargetFile` official finalized).
+ *   2. file_path: first-match probe on candidate fields for write/edit tools (`TargetFile` official finalized,
+ *      `Path` measured on agy 1.6.4+).
  *   3. content/new_string: content probe for write/edit tools (`CodeContent`/`ReplacementContent`
- *      official finalized + `ReplacementChunks` array handling).
- *   4. old_string: content before edit for replace tools (`TargetContent` official finalized) — allows
- *      coverage-threshold-guard's old/new comparison to function in Antigravity.
+ *      official finalized + `ReplacementChunks` array handling; `Content`/`Replacement` and `Edits`
+ *      array measured on agy 1.6.4+).
+ *   4. old_string: content before edit for replace tools (`TargetContent` official finalized; `Target`
+ *      measured on agy 1.6.4+) — allows coverage-threshold-guard's old/new comparison to function in Antigravity.
  *
  * @param {object} args - raw toolCall.args
  * @param {string} [normalizedToolName] - Normalized Claude tool name (for probe gating)

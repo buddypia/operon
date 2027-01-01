@@ -52509,6 +52509,203 @@ pub(crate) fn every_antigravity_entry_runs_the_trunk_copy_of_its_guard() {
     }
 }
 
+/// Change 460. Antigravity CLI (agy 1.6.4+) emits `edit_file`, `write_file`,
+/// and `read_file` with PascalCase fields (`Path`, `Content`, `Replacement`,
+/// `Target`, `Edits`), which previously bypassed `.claude/hooks.json` matchers
+/// and lacked tool/field normalization in `.cli/lib/cli-adapter-utils.mjs`.
+#[test]
+pub(crate) fn antigravity_460_edit_and_write_file_are_matched_and_blocked_on_main() {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hooks_text = fs::read_to_string(repository.join(".claude/hooks.json")).unwrap();
+    let hooks: serde_json::Value = serde_json::from_str(&hooks_text).unwrap();
+    let pre_tool_use = hooks["operon-guards"]["PreToolUse"]
+        .as_array()
+        .expect("PreToolUse must be an array");
+    let edit_entry = pre_tool_use
+        .iter()
+        .find(|entry| {
+            let commands: Vec<&str> = entry["hooks"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|h| h["command"].as_str()).collect())
+                .unwrap_or_default();
+            commands
+                .iter()
+                .any(|c| c.contains("worktree-policy-guard.mjs"))
+                && commands
+                    .iter()
+                    .any(|c| c.contains("worktree-session-owner-guard.mjs"))
+        })
+        .expect("PreToolUse must contain the file-edit entry dispatching both worktree guards");
+    let matcher_tokens: Vec<&str> = edit_entry["matcher"]
+        .as_str()
+        .expect("matcher must be a string")
+        .split('|')
+        .collect();
+    for expected in [
+        "replace_file_content",
+        "edit_file",
+        "write_to_file",
+        "write_file",
+        "multi_replace_file_content",
+    ] {
+        assert!(
+            matcher_tokens.contains(&expected),
+            ".claude/hooks.json file-edit matcher is missing {expected}: {:?}",
+            matcher_tokens
+        );
+    }
+
+    let adapter = repository.join(".cli/lib/cli-adapter-utils.mjs");
+    let script = format!(
+        "const a = await import({:?});\n\
+         const norm = (name, args) => a.normalizePayload({{ toolCall: {{ name, args }}, workspacePaths: ['/repo'], conversationId: 'S1', stepIdx: 1 }}, 'antigravity');\n\
+         console.log(JSON.stringify({{\n\
+           editSingle: norm('edit_file', {{ Path: '/repo/src/a.rs', Target: 'old', Replacement: 'new' }}),\n\
+           editMulti: norm('edit_file', {{ Path: '/repo/src/b.rs', Edits: [{{ Target: 'a', Replacement: 'b' }}, {{ Target: 'c', Replacement: 'd' }}] }}),\n\
+           write: norm('write_file', {{ Path: '/repo/src/c.rs', Content: 'fn main() {{}}' }}),\n\
+           read: norm('read_file', {{ Path: '/repo/src/d.rs' }}),\n\
+           unclassified: a.unclassifiedProbeTools(),\n\
+           matchers: a.CLAUDE_TO_CLI_MATCHERS,\n\
+         }}));",
+        adapter.to_str().unwrap()
+    );
+    let mut command = node_in(&repository);
+    command
+        .args(["--input-type=module", "-e", &script])
+        .stdin(std::process::Stdio::null());
+    let output = run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+        .expect("node did not finish in time");
+    assert!(output.status.success(), "{}", both_streams(&output));
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(info["editSingle"]["tool_name"], "Edit");
+    assert_eq!(
+        info["editSingle"]["tool_input"]["file_path"],
+        "/repo/src/a.rs"
+    );
+    assert_eq!(info["editSingle"]["tool_input"]["old_string"], "old");
+    assert_eq!(info["editSingle"]["tool_input"]["new_string"], "new");
+
+    assert_eq!(info["editMulti"]["tool_name"], "Edit");
+    assert_eq!(
+        info["editMulti"]["tool_input"]["file_path"],
+        "/repo/src/b.rs"
+    );
+    assert_eq!(info["editMulti"]["tool_input"]["old_string"], "a\nc");
+    assert_eq!(info["editMulti"]["tool_input"]["new_string"], "b\nd");
+
+    assert_eq!(info["write"]["tool_name"], "Write");
+    assert_eq!(info["write"]["tool_input"]["file_path"], "/repo/src/c.rs");
+    assert_eq!(info["write"]["tool_input"]["content"], "fn main() {}");
+    assert_eq!(info["write"]["tool_input"]["new_string"], "fn main() {}");
+
+    assert_eq!(info["read"]["tool_name"], "Read");
+    assert_eq!(info["unclassified"], serde_json::json!([]));
+
+    let contains = |key: &str, token: &str| {
+        info["matchers"][key]["antigravity"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(token)))
+    };
+    assert!(contains("Edit", "edit_file"));
+    assert!(contains("MultiEdit", "edit_file"));
+    assert!(contains("Write", "write_file"));
+    assert!(contains("Read", "read_file"));
+
+    let root = worktree_fixture_repository("agy-460-edit-guard");
+    let policy_dst = root.join(".claude/config/worktree-policy.json");
+    fs::create_dir_all(policy_dst.parent().unwrap()).unwrap();
+    fs::copy(
+        repository.join(".claude/config/worktree-policy.json"),
+        &policy_dst,
+    )
+    .unwrap();
+    let wt_path = root.join(".worktrees/feature/test");
+    assert!(git_command(&root)
+        .args([
+            "worktree",
+            "add",
+            wt_path.to_str().unwrap(),
+            "-b",
+            "feature/test",
+        ])
+        .status()
+        .unwrap()
+        .success());
+
+    let ask = |name: &str, args: serde_json::Value| {
+        let payload = root.join(".git/agy-460-payload.json");
+        let call = serde_json::json!({
+            "toolCall": { "name": name, "args": args },
+            "workspacePaths": [root],
+            "conversationId": "S1",
+            "stepIdx": 1,
+        });
+        fs::write(&payload, call.to_string()).unwrap();
+        let mut command = node_in(&root);
+        command
+            .arg(repository.join(".cli/_cli-dispatch.mjs"))
+            .args([
+                ".cli/hooks/worktree-policy-guard.mjs",
+                "antigravity",
+                "PreToolUse",
+                "worktree-policy-guard",
+            ])
+            .stdin(std::process::Stdio::from(fs::File::open(&payload).unwrap()));
+        run_command_with_timeout(&mut command, NODE_HOOK_TEST_TIMEOUT)
+    };
+
+    let edit_main = ask(
+        "edit_file",
+        serde_json::json!({
+            "Path": root.join("src/main.rs"),
+            "Target": "a",
+            "Replacement": "b",
+        }),
+    );
+    let write_main = ask(
+        "write_file",
+        serde_json::json!({
+            "Path": root.join("src/new.rs"),
+            "Content": "fn main() {}\n",
+        }),
+    );
+    let edit_wt = ask(
+        "edit_file",
+        serde_json::json!({
+            "Path": wt_path.join("src/main.rs"),
+            "Target": "a",
+            "Replacement": "b",
+        }),
+    );
+    fs::remove_dir_all(&root).ok();
+
+    let [edit_main, write_main, edit_wt] = [edit_main, write_main, edit_wt].map(|output| {
+        let output = output.expect("node did not finish in time");
+        assert!(output.status.success(), "{}", both_streams(&output));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    });
+
+    for (label, raw) in [
+        ("edit_file on main", &edit_main),
+        ("write_file on main", &write_main),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(raw)
+            .unwrap_or_else(|_| panic!("{label} did not return JSON: {raw}"));
+        assert_eq!(answer["allow_tool"], false, "{label}: {raw}");
+        assert!(
+            answer["deny_reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{label} returned empty deny_reason: {raw}"
+        );
+    }
+    assert_eq!(
+        edit_wt, "",
+        "edit_file inside linked worktree should be allowed silently, got: {edit_wt}"
+    );
+}
+
 /// Change 135. A session whose project is this repository was asked to fix
 /// another repository, and neither guard would let it: the trunk allowlist
 /// judged a command inside that repository's worktree as trunk work, and the

@@ -1,0 +1,10 @@
+digest: "c65e423e7f71a141"
+# Evidence for change 460: match and normalize Antigravity CLI edit_file and write_file in hooks.json and cli-adapter-utils.mjs.
+
+obligations:
+  - R1 empirical-test :: cargo test --locked antigravity_460_edit_and_write_file_are_matched_and_blocked_on_main
+  - R2 empirical-test :: cargo test --locked antigravity_hears_a_guard_only_in_the_shapes_it_reads
+  - R3 empirical-test :: cargo test --locked a_refused_run_command_reaches_antigravity_with_its_reason
+  - R4 empirical-test :: cargo test --locked every_antigravity_entry_runs_the_trunk_copy_of_its_guard
+  - R5 empirical-test :: cargo test --locked every_hook_an_agent_cli_runs_is_gate_configuration
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/460-antigravity-edit-guard/mutations.py
