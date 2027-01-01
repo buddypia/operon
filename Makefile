@@ -16,6 +16,7 @@ wt.new:
 	@$(if $(DRY),true,bash scripts/prune-landed-worktrees.sh)
 	@$(if $(DRY),true,nohup bash scripts/prune-target.sh --all-worktrees >>"$$HOME/Library/Logs/operon-prune-target.log" 2>&1 &)
 	@$(if $(DRY),true,bash scripts/scan-notice.sh)
+	@$(if $(DRY),true,bash scripts/sync-relay-deps.sh --best-effort)
 
 wt.run:
 	@if [ -z "$(CMD)" ]; then \
@@ -64,5 +65,9 @@ prune.schedule:
 	@bash scripts/install-prune-schedule.sh
 prune.unschedule:
 	@bash scripts/install-prune-schedule.sh --uninstall
+
+.PHONY: relay.sync
+relay.sync:
+	@bash scripts/sync-relay-deps.sh --install
 
 # --- end worktree-isolation ---

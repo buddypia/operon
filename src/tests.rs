@@ -135473,6 +135473,195 @@ pub(crate) fn relay_456_disables_preview_urls_and_closes_workers_dev_for_custom_
     );
 }
 
+#[test]
+pub(crate) fn relay_457_guards_against_stale_node_modules() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let relay = root.join("relay");
+    let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+
+    assert!(
+        relay.join("scripts/check-deps.mjs").is_file(),
+        "relay/scripts/check-deps.mjs is missing"
+    );
+    assert!(
+        relay.join("tests/deps.test.mjs").is_file(),
+        "relay/tests/deps.test.mjs is missing"
+    );
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&read(&relay.join("package.json"))).unwrap();
+    let scripts = manifest["scripts"].as_object().unwrap();
+    assert_eq!(
+        scripts.get("dev").and_then(|v| v.as_str()),
+        Some("cf dev"),
+        "relay/package.json must keep dev script as `cf dev`"
+    );
+    assert_eq!(
+        scripts.get("deps:check").and_then(|v| v.as_str()),
+        Some("node scripts/check-deps.mjs")
+    );
+    assert_eq!(
+        scripts.get("deps:sync").and_then(|v| v.as_str()),
+        Some("node scripts/check-deps.mjs --sync")
+    );
+    assert_eq!(scripts.get("cf").and_then(|v| v.as_str()), Some("cf"));
+    for hook in [
+        "precf",
+        "predev",
+        "prebuild",
+        "predeploy",
+        "pretypecheck",
+        "pretest",
+        "preauth:hash",
+        "preauth:set-password",
+    ] {
+        let cmd = scripts.get(hook).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            cmd.contains("scripts/check-deps.mjs"),
+            "relay/package.json script {hook} must run scripts/check-deps.mjs (got {cmd:?})"
+        );
+    }
+
+    for file in ["scripts/build.mjs", "scripts/auth-setup.mjs"] {
+        assert!(
+            read(&relay.join(file)).contains("assertRelayDepsInSync"),
+            "relay/{file} must call assertRelayDepsInSync"
+        );
+    }
+
+    let sync_script = root.join("scripts/sync-relay-deps.sh");
+    assert!(
+        sync_script.is_file(),
+        "scripts/sync-relay-deps.sh is missing"
+    );
+    let mode = fs::metadata(&sync_script).unwrap().permissions().mode();
+    assert!(
+        mode & 0o111 != 0,
+        "scripts/sync-relay-deps.sh must be executable"
+    );
+    let sync_text = read(&sync_script);
+    assert_eq!(
+        sync_text.lines().last(),
+        Some("# operon: end of scripts/sync-relay-deps.sh"),
+        "scripts/sync-relay-deps.sh must end with its footer marker"
+    );
+
+    let makefile = read(&root.join("Makefile"));
+    assert!(
+        makefile.contains("bash scripts/sync-relay-deps.sh --best-effort"),
+        "Makefile wt.new must call scripts/sync-relay-deps.sh --best-effort"
+    );
+    assert!(
+        makefile.contains("relay.sync:")
+            && makefile.contains("bash scripts/sync-relay-deps.sh --install"),
+        "Makefile must define relay.sync calling scripts/sync-relay-deps.sh --install"
+    );
+    let dry = Command::new("make")
+        .args(["-n", "wt.new", "BR=feature/x", "DRY=1"])
+        .current_dir(root)
+        .env_remove("MAKEFLAGS")
+        .env_remove("MAKELEVEL")
+        .output()
+        .unwrap();
+    assert!(dry.status.success(), "{}", both_streams(&dry));
+    assert!(
+        !String::from_utf8_lossy(&dry.stdout).contains("sync-relay-deps.sh"),
+        "make wt.new DRY=1 must not run sync-relay-deps.sh"
+    );
+
+    // Absent node_modules is a silent no-op without --install.
+    let absent_dir = temporary_directory("relay-457-absent");
+    let absent = Command::new("bash")
+        .arg(&sync_script)
+        .args(["--dir", absent_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        absent.status.success() && both_streams(&absent).trim().is_empty(),
+        "expected silent exit 0 without node_modules, got: {}",
+        both_streams(&absent)
+    );
+
+    // Stale fixture with PATH hiding npm: --best-effort warns and exits 0; strict exits non-zero.
+    let stale_dir = temporary_directory("relay-457-stale");
+    fs::create_dir_all(stale_dir.join("scripts")).unwrap();
+    fs::copy(
+        relay.join("scripts/check-deps.mjs"),
+        stale_dir.join("scripts/check-deps.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        stale_dir.join("package.json"),
+        r#"{"name":"fixture","version":"1.0.0","devDependencies":{"cf":"1.4.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        stale_dir.join("package-lock.json"),
+        r#"{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.0.0","devDependencies":{"cf":"1.4.0"}},"node_modules/cf":{"version":"1.4.0","integrity":"sha512-locked"}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(stale_dir.join("node_modules/cf")).unwrap();
+    fs::create_dir_all(stale_dir.join("node_modules/.bin")).unwrap();
+    fs::write(stale_dir.join("node_modules/.bin/cf"), "#!/bin/sh\n").unwrap();
+    fs::write(
+        stale_dir.join("node_modules/.package-lock.json"),
+        r#"{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"node_modules/cf":{"version":"1.1.0","integrity":"sha512-locked"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        stale_dir.join("node_modules/cf/package.json"),
+        r#"{"name":"cf","version":"1.1.0","bin":{"cf":"./bin/cf"}}"#,
+    )
+    .unwrap();
+
+    let fake_bin = temporary_directory("relay-457-no-npm");
+    for tool in ["bash", "dirname", "perl", "node"] {
+        let which = Command::new("which").arg(tool).output().unwrap();
+        if which.status.success() {
+            let target = String::from_utf8_lossy(&which.stdout).trim().to_owned();
+            if !target.is_empty() {
+                let _ = symlink(target, fake_bin.join(tool));
+            }
+        }
+    }
+
+    let best_effort = Command::new("bash")
+        .arg(&sync_script)
+        .args(["--best-effort", "--dir", stale_dir.to_str().unwrap()])
+        .env("PATH", &fake_bin)
+        .output()
+        .unwrap();
+    let best_effort_stderr = String::from_utf8_lossy(&best_effort.stderr);
+    assert!(
+        best_effort.status.success(),
+        "expected exit 0 with --best-effort, got status {:?}: {}",
+        best_effort.status,
+        both_streams(&best_effort)
+    );
+    assert!(
+        best_effort.stdout.is_empty(),
+        "sync-relay-deps.sh must never write to stdout: {}",
+        String::from_utf8_lossy(&best_effort.stdout)
+    );
+    assert!(
+        best_effort_stderr.contains("npm --prefix relay ci"),
+        "expected remediation warning on stderr, got: {best_effort_stderr}"
+    );
+
+    let strict = Command::new("bash")
+        .arg(&sync_script)
+        .args(["--dir", stale_dir.to_str().unwrap()])
+        .env("PATH", &fake_bin)
+        .output()
+        .unwrap();
+    assert!(
+        !strict.status.success(),
+        "expected non-zero exit in strict mode when npm is unavailable"
+    );
+}
+
 /// Sends `event` through the bridge's own sender over a real socket and reads
 /// it back as the client would. `None` when nothing was sent; then the error
 /// the host kept is returned instead.

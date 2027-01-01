@@ -201,7 +201,7 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
   full control), **Revoke** for each device, and **Disconnect all now**, which
   closes every connection and turns remote access off.
 - **Your own relay.** Deploy it to Cloudflare Workers with
-  `cd relay && npm install && npx cf login && npm run deploy`
+  `cd relay && npm ci --ignore-scripts && npx cf login && npm run deploy`
   ([relay guide](relay/README.md)).
 
 ### Agents that direct agents

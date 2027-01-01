@@ -182,7 +182,7 @@ cargo run --release
   （[プロトコル](docs/REMOTE_PROTOCOL.md)）。
 - **権限の管理。** 読み取り専用、対話と承認、フル操作の 3 段階から選べます。端末ごとの **取り消し** と、
   すべての端末を切断してリモート接続をオフにする **今すぐ全切断** もあります。
-- **自分のリレー。** `cd relay && npm install && npx cf login && npm run deploy` で Cloudflare Workers に
+- **自分のリレー。** `cd relay && npm ci --ignore-scripts && npx cf login && npm run deploy` で Cloudflare Workers に
   デプロイします（[リレーのガイド](relay/README.md)）。
 
 ### エージェントがエージェントに指示する

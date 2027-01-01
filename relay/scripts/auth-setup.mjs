@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertRelayDepsInSync } from "./check-deps.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const relayRoot = path.resolve(__dirname, "..");
@@ -69,6 +70,7 @@ async function readHiddenLine(prompt) {
 }
 
 function uploadSecretsBulk(secretsMap) {
+  assertRelayDepsInSync(relayRoot);
   const baseTmp = process.env.TMPDIR || os.tmpdir();
   const tempDir = fs.mkdtempSync(path.join(baseTmp, "operon-cf-secrets-"));
   const payloadFile = path.join(tempDir, "secrets.json");
