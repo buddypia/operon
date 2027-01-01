@@ -7,9 +7,12 @@
 //! the app and parses only what was appended since the last refresh.
 
 use crate::*;
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 mod plan_usage;
 pub(crate) use plan_usage::*;
@@ -242,21 +245,30 @@ pub(crate) fn priced_model_keys() -> impl Iterator<Item = &'static str> {
 
 /// Normalize a gateway or provider-prefixed model name to its canonical key
 /// (e.g. `gw/gpt-6-astra@team` -> `gpt-6-astra`, `anthropic/claude-opus-5-5-20261101` -> `claude-opus-5-5`).
+#[allow(dead_code)]
 pub(crate) fn canonical_model_key(model: &str) -> String {
+    canonical_model_key_cow(model).into_owned()
+}
+
+fn canonical_model_key_cow(model: &str) -> Cow<'_, str> {
     let without_account = model.split('@').next().unwrap_or(model);
     let slug = without_account
         .rsplit('/')
         .next()
         .unwrap_or(without_account);
-    let slug = slug.split(':').next().unwrap_or(slug);
-    let low = slug.trim().to_ascii_lowercase();
-    if MODEL_PRICING.iter().any(|(key, _)| *key == low) {
+    let slug = slug.split(':').next().unwrap_or(slug).trim();
+    let low: Cow<'_, str> = if slug.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(slug.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(slug)
+    };
+    if MODEL_PRICING.iter().any(|(key, _)| *key == low.as_ref()) {
         return low;
     }
     // Strip trailing 8-digit dated snapshot suffix like `-20250929`.
-    let stripped = strip_date_suffix(&low);
+    let stripped = strip_date_suffix(low.as_ref());
     if MODEL_PRICING.iter().any(|(key, _)| *key == stripped) {
-        return stripped.to_owned();
+        return Cow::Owned(stripped.to_owned());
     }
     // Match known family prefix embedded after a gateway prefix.
     for family in [
@@ -273,23 +285,27 @@ pub(crate) fn canonical_model_key(model: &str) -> String {
         if let Some(pos) = stripped.find(family) {
             let tail = &stripped[pos..];
             if MODEL_PRICING.iter().any(|(key, _)| *key == tail) {
-                return tail.to_owned();
+                return Cow::Owned(tail.to_owned());
             }
             // Also normalize dotted Claude versions like `claude-opus-5.5` -> `claude-opus-5-5`.
             let dashed = tail.replace('.', "-");
             if MODEL_PRICING.iter().any(|(key, _)| *key == dashed) {
-                return dashed;
+                return Cow::Owned(dashed);
             }
-            return tail.to_owned();
+            return Cow::Owned(tail.to_owned());
         }
     }
     MODEL_PRICING
         .iter()
         .map(|(key, _)| *key)
-        .filter(|key| stripped.ends_with(&format!("-{key}")))
+        .filter(|key| {
+            stripped
+                .strip_suffix(key)
+                .is_some_and(|prefix| prefix.ends_with('-'))
+        })
         .max_by_key(|key| key.len())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| stripped.to_owned())
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(stripped.to_owned()))
 }
 
 fn strip_date_suffix(slug: &str) -> &str {
@@ -302,26 +318,20 @@ fn strip_date_suffix(slug: &str) -> &str {
     slug
 }
 
-pub(crate) fn model_context_window(model: &str) -> Option<u64> {
-    let key = canonical_model_key(model);
-    MODEL_CONTEXT_WINDOWS
+fn model_rates(model: &str) -> Option<ModelRates> {
+    let key = canonical_model_key_cow(model);
+    MODEL_PRICING
         .iter()
-        .find_map(|(name, window)| (*name == key).then_some(*window))
+        .find_map(|(name, rates)| (*name == key.as_ref()).then_some(*rates))
 }
 
-/// Estimate API cost in USD from cumulative token counts (where `input_tokens`
-/// includes `cached_tokens` and `cache_write_tokens`).
-pub(crate) fn estimate_cost_usd(
-    model: &str,
+fn estimate_cost_from_rates(
+    rates: ModelRates,
     input_tokens: u64,
     cached_tokens: u64,
     cache_write_tokens: u64,
     output_tokens: u64,
-) -> Option<f64> {
-    let key = canonical_model_key(model);
-    let rates = MODEL_PRICING
-        .iter()
-        .find_map(|(name, rates)| (*name == key).then_some(*rates))?;
+) -> f64 {
     let (inp_rate, cache_rate, write_rate, out_rate) = match (rates.long_above, rates.long_rates) {
         (Some(threshold), Some(long)) if input_tokens > threshold => long,
         _ => (
@@ -334,12 +344,38 @@ pub(crate) fn estimate_cost_usd(
     let plain_input = input_tokens
         .saturating_sub(cached_tokens)
         .saturating_sub(cache_write_tokens);
-    let usd = (plain_input as f64 * inp_rate
+    (plain_input as f64 * inp_rate
         + cached_tokens as f64 * cache_rate
         + cache_write_tokens as f64 * write_rate
         + output_tokens as f64 * out_rate)
-        / 1_000_000.0;
-    Some(usd)
+        / 1_000_000.0
+}
+
+pub(crate) fn model_context_window(model: &str) -> Option<u64> {
+    let key = canonical_model_key_cow(model);
+    MODEL_CONTEXT_WINDOWS
+        .iter()
+        .find_map(|(name, window)| (*name == key.as_ref()).then_some(*window))
+}
+
+/// Estimate API cost in USD from cumulative token counts (where `input_tokens`
+/// includes `cached_tokens` and `cache_write_tokens`).
+#[allow(dead_code)]
+pub(crate) fn estimate_cost_usd(
+    model: &str,
+    input_tokens: u64,
+    cached_tokens: u64,
+    cache_write_tokens: u64,
+    output_tokens: u64,
+) -> Option<f64> {
+    let rates = model_rates(model)?;
+    Some(estimate_cost_from_rates(
+        rates,
+        input_tokens,
+        cached_tokens,
+        cache_write_tokens,
+        output_tokens,
+    ))
 }
 
 /// Live per-session runtime telemetry.
@@ -562,9 +598,150 @@ const METER_SUMMARY_BYTES_PER_REFRESH: u64 = 128 * 1024 * 1024;
 /// How long a Codex conversation without a rollout file is left alone.
 const METER_PATH_RETRY: Duration = Duration::from_secs(60);
 
-/// When a transcript's record was written, in Unix seconds.
-fn record_seconds(record: &serde_json::Value) -> Option<u64> {
-    parse_rfc3339_utc_seconds(record.get("timestamp")?.as_str()?)
+#[inline]
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let anchor = needle.len() / 2;
+    let anchor_byte = needle[anchor];
+    let after = needle.len() - anchor;
+    let max_start = haystack.len() - needle.len();
+    let search_end = haystack.len() - after + 1;
+    let mut pos = 0;
+    while pos <= max_start {
+        let Some(rel) = haystack[pos + anchor..search_end]
+            .iter()
+            .position(|&b| b == anchor_byte)
+        else {
+            return false;
+        };
+        let start = pos + rel;
+        if &haystack[start..start + needle.len()] == needle {
+            return true;
+        }
+        pos = start + 1;
+    }
+    false
+}
+
+#[inline]
+fn contains_bytes_tail_first(haystack: &[u8], needle: &[u8]) -> bool {
+    const TAIL_WINDOW: usize = 512;
+    if haystack.len() <= TAIL_WINDOW {
+        return contains_bytes(haystack, needle);
+    }
+    let tail_start = haystack.len() - TAIL_WINDOW;
+    if contains_bytes(&haystack[tail_start..], needle) {
+        return true;
+    }
+    let prefix_end = (tail_start + needle.len().saturating_sub(1)).min(haystack.len());
+    contains_bytes(&haystack[..prefix_end], needle)
+}
+
+#[derive(Debug, Default)]
+struct FileReadScratch {
+    chunk: Vec<u8>,
+    line: Vec<u8>,
+}
+
+/// Distinguishes a missing JSON object field from an explicit `null`, matching
+/// `serde_json::Value::get(...)` semantics on fallback-free fast paths.
+#[derive(Default)]
+enum MaybeNull<T> {
+    #[default]
+    Missing,
+    Null,
+    Present(T),
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for MaybeNull<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Ok(Self::Present(value)),
+            None => Ok(Self::Null),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ClaudeMeterLine<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(rename = "requestId", borrow)]
+    request_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    message: Option<ClaudeMeterMessage<'a>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ClaudeMeterMessage<'a> {
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    #[serde(default)]
+    usage: MaybeNull<ClaudeMeterUsage>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ClaudeMeterUsage {
+    input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct CodexMeterLine<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    payload: Option<CodexMeterPayload<'a>>,
+}
+
+#[derive(serde::Deserialize)]
+struct CodexMeterPayload<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    info: Option<CodexMeterInfo>,
+}
+
+#[derive(serde::Deserialize)]
+struct CodexMeterInfo {
+    model_context_window: Option<u64>,
+    #[serde(default)]
+    total_token_usage: MaybeNull<CodexMeterUsage>,
+    #[serde(default)]
+    last_token_usage: MaybeNull<CodexMeterUsage>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CodexMeterUsage {
+    input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    cache_write_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+fn parse_json_value_fallback(line: &[u8]) -> Option<serde_json::Value> {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) {
+        return Some(value);
+    }
+    if line.iter().any(|&b| b >= 0x80) {
+        let text = String::from_utf8_lossy(line);
+        return serde_json::from_str::<serde_json::Value>(&text).ok();
+    }
+    None
 }
 
 /// Running totals of one transcript.
@@ -581,9 +758,38 @@ struct Tally {
     latest_ts: Option<u64>,
     /// Previous Codex cumulative tuple so duplicate heartbeats are not double-counted.
     last_codex_totals: Option<(u64, u64, u64, u64)>,
+    /// Cached pricing rates for `meter.model` to avoid re-scanning `MODEL_PRICING`.
+    cached_rates: Option<Option<ModelRates>>,
 }
 
 impl Tally {
+    fn set_model(&mut self, model: &str) {
+        if !model.trim().is_empty() && self.meter.model.as_deref() != Some(model) {
+            self.meter.model = Some(model.to_owned());
+            self.cached_rates = Some(model_rates(model));
+        }
+    }
+
+    fn estimate_current_model_cost(
+        &self,
+        input_tokens: u64,
+        cached_tokens: u64,
+        cache_write_tokens: u64,
+        output_tokens: u64,
+    ) -> Option<f64> {
+        let rates = match self.cached_rates {
+            Some(rates) => rates?,
+            None => model_rates(self.meter.model.as_deref()?)?,
+        };
+        Some(estimate_cost_from_rates(
+            rates,
+            input_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            output_tokens,
+        ))
+    }
+
     fn record_hour(
         &mut self,
         ts: u64,
@@ -605,23 +811,130 @@ impl Tally {
 
     /// Codex: model from `turn_context`, cumulative `total_token_usage` and
     /// latest `last_token_usage` from `event_msg/token_count`.
-    fn absorb_codex(&mut self, line: &str) {
-        if !line.contains("token_count") && !line.contains("turn_context") {
+    fn absorb_codex(&mut self, line: &[u8]) {
+        if !contains_bytes(line, b"token_count") && !contains_bytes(line, b"turn_context") {
             return;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        if let Ok(record) = serde_json::from_slice::<CodexMeterLine<'_>>(line) {
+            let Some(payload) = record.payload else {
+                return;
+            };
+            match record.kind.as_deref() {
+                Some("turn_context") => {
+                    if let Some(m) = payload.model.as_deref() {
+                        self.set_model(m);
+                    }
+                }
+                Some("event_msg") if payload.kind.as_deref() == Some("token_count") => {
+                    let Some(info) = payload.info else {
+                        return;
+                    };
+                    let ts_str = record.timestamp.as_deref();
+                    self.apply_codex_token_count(
+                        ts_str,
+                        info.model_context_window,
+                        info.total_token_usage,
+                        info.last_token_usage,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(value) = parse_json_value_fallback(line) else {
             return;
         };
+        self.absorb_codex_value(&value);
+    }
+
+    fn apply_codex_token_count(
+        &mut self,
+        ts_str: Option<&str>,
+        context_window: Option<u64>,
+        total_token_usage: MaybeNull<CodexMeterUsage>,
+        last_token_usage: MaybeNull<CodexMeterUsage>,
+    ) {
+        self.meter.calls = self.meter.calls.saturating_add(1);
+        self.meter.last_turn_at = self
+            .meter
+            .last_turn_at
+            .max(ts_str.and_then(parse_rfc3339_utc_seconds));
+        if let Some(win) = context_window {
+            self.meter.context_window = Some(win);
+        }
+        let mut total_changed = false;
+        match total_token_usage {
+            MaybeNull::Missing => {}
+            MaybeNull::Null => {
+                self.saw_usage = true;
+                let cur = (
+                    self.meter.input_tokens,
+                    self.meter.cached_tokens,
+                    self.meter.cache_write_tokens,
+                    self.meter.output_tokens,
+                );
+                if self.last_codex_totals != Some(cur) {
+                    total_changed = true;
+                    self.last_codex_totals = Some(cur);
+                }
+            }
+            MaybeNull::Present(total) => {
+                self.saw_usage = true;
+                if let Some(count) = total.input_tokens {
+                    self.meter.input_tokens = count;
+                }
+                if let Some(count) = total.cached_input_tokens {
+                    self.meter.cached_tokens = count;
+                }
+                if let Some(count) = total.cache_write_input_tokens {
+                    self.meter.cache_write_tokens = count;
+                }
+                if let Some(count) = total.output_tokens {
+                    self.meter.output_tokens = count;
+                }
+                let cur = (
+                    self.meter.input_tokens,
+                    self.meter.cached_tokens,
+                    self.meter.cache_write_tokens,
+                    self.meter.output_tokens,
+                );
+                if self.last_codex_totals != Some(cur) {
+                    total_changed = true;
+                    self.last_codex_totals = Some(cur);
+                }
+            }
+        }
+        let last = match last_token_usage {
+            MaybeNull::Missing => None,
+            MaybeNull::Null => Some(CodexMeterUsage::default()),
+            MaybeNull::Present(usage) => Some(usage),
+        };
+        let last_inp = last.as_ref().and_then(|l| l.input_tokens).unwrap_or(0);
+        if last_inp > 0 {
+            self.meter.last_context_tokens = last_inp;
+        }
+        if total_changed {
+            let ts = ts_str.and_then(parse_iso8601_epoch);
+            if let (Some(ts), Some(last)) = (ts, last) {
+                let cached = last.cached_input_tokens.unwrap_or(0);
+                let cache_write = last.cache_write_input_tokens.unwrap_or(0);
+                let out = last.output_tokens.unwrap_or(0);
+                let step_cost = self
+                    .estimate_current_model_cost(last_inp, cached, cache_write, out)
+                    .unwrap_or(0.0);
+                self.record_hour(ts, last_inp, cached, cache_write, out, step_cost);
+            }
+        }
+    }
+
+    fn absorb_codex_value(&mut self, value: &serde_json::Value) {
         let Some(payload) = value.get("payload") else {
             return;
         };
-        let meter = &mut self.meter;
         match value.get("type").and_then(serde_json::Value::as_str) {
             Some("turn_context") => {
                 if let Some(m) = payload.get("model").and_then(serde_json::Value::as_str) {
-                    if !m.trim().is_empty() {
-                        meter.model = Some(m.to_owned());
-                    }
+                    self.set_model(m);
                 }
             }
             Some("event_msg")
@@ -631,68 +944,33 @@ impl Tally {
                 let Some(info) = payload.get("info").filter(|i| !i.is_null()) else {
                     return;
                 };
-                meter.calls = meter.calls.saturating_add(1);
-                meter.last_turn_at = meter.last_turn_at.max(record_seconds(&value));
-                if let Some(win) = info
-                    .get("model_context_window")
-                    .and_then(serde_json::Value::as_u64)
-                {
-                    meter.context_window = Some(win);
-                }
-                let mut total_changed = false;
-                if let Some(total) = info.get("total_token_usage") {
-                    self.saw_usage = true;
-                    for (name, slot) in [
-                        ("input_tokens", &mut meter.input_tokens),
-                        ("cached_input_tokens", &mut meter.cached_tokens),
-                        ("cache_write_input_tokens", &mut meter.cache_write_tokens),
-                        ("output_tokens", &mut meter.output_tokens),
-                    ] {
-                        if let Some(count) = total.get(name).and_then(serde_json::Value::as_u64) {
-                            *slot = count;
-                        }
-                    }
-                    let cur = (
-                        meter.input_tokens,
-                        meter.cached_tokens,
-                        meter.cache_write_tokens,
-                        meter.output_tokens,
-                    );
-                    if self.last_codex_totals != Some(cur) {
-                        total_changed = true;
-                        self.last_codex_totals = Some(cur);
-                    }
-                }
-                let last = info.get("last_token_usage");
-                let last_inp = last
-                    .and_then(|l| l.get("input_tokens"))
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                if last_inp > 0 {
-                    meter.last_context_tokens = last_inp;
-                }
-                if total_changed {
-                    let ts = value
-                        .get("timestamp")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(parse_iso8601_epoch);
-                    if let (Some(ts), Some(last)) = (ts, last) {
-                        let count = |name: &str| {
-                            last.get(name)
-                                .and_then(serde_json::Value::as_u64)
-                                .unwrap_or(0)
-                        };
-                        let cached = count("cached_input_tokens");
-                        let cache_write = count("cache_write_input_tokens");
-                        let out = count("output_tokens");
-                        let step_cost = meter
-                            .model
-                            .as_deref()
-                            .and_then(|m| estimate_cost_usd(m, last_inp, cached, cache_write, out))
-                            .unwrap_or(0.0);
-                        self.record_hour(ts, last_inp, cached, cache_write, out, step_cost);
-                    }
-                }
+                let parse_usage = |obj: &serde_json::Value| CodexMeterUsage {
+                    input_tokens: obj.get("input_tokens").and_then(serde_json::Value::as_u64),
+                    cached_input_tokens: obj
+                        .get("cached_input_tokens")
+                        .and_then(serde_json::Value::as_u64),
+                    cache_write_input_tokens: obj
+                        .get("cache_write_input_tokens")
+                        .and_then(serde_json::Value::as_u64),
+                    output_tokens: obj.get("output_tokens").and_then(serde_json::Value::as_u64),
+                };
+                let total_token_usage = match info.get("total_token_usage") {
+                    None => MaybeNull::Missing,
+                    Some(v) if v.is_null() => MaybeNull::Null,
+                    Some(v) => MaybeNull::Present(parse_usage(v)),
+                };
+                let last_token_usage = match info.get("last_token_usage") {
+                    None => MaybeNull::Missing,
+                    Some(v) if v.is_null() => MaybeNull::Null,
+                    Some(v) => MaybeNull::Present(parse_usage(v)),
+                };
+                self.apply_codex_token_count(
+                    value.get("timestamp").and_then(serde_json::Value::as_str),
+                    info.get("model_context_window")
+                        .and_then(serde_json::Value::as_u64),
+                    total_token_usage,
+                    last_token_usage,
+                );
             }
             _ => {}
         }
@@ -700,13 +978,97 @@ impl Tally {
 
     /// Claude Code: `assistant` records deduplicated by
     /// `(message.id, requestId)`; input, cache and output are summed.
-    fn absorb_claude(&mut self, line: &str) {
-        if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
+    fn absorb_claude(&mut self, line: &[u8]) {
+        if !contains_bytes(line, b"\"assistant\"") || !contains_bytes_tail_first(line, b"\"usage\"")
+        {
             return;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        if let Ok(record) = serde_json::from_slice::<ClaudeMeterLine<'_>>(line) {
+            if record.kind.as_deref() != Some("assistant") {
+                return;
+            }
+            let Some(msg) = record.message else {
+                return;
+            };
+            let usage = match msg.usage {
+                MaybeNull::Missing => return,
+                MaybeNull::Null => ClaudeMeterUsage::default(),
+                MaybeNull::Present(usage) => usage,
+            };
+            self.apply_claude_usage(
+                record.timestamp.as_deref(),
+                msg.id.as_deref(),
+                record.request_id.as_deref(),
+                msg.model.as_deref(),
+                usage,
+            );
+            return;
+        }
+        let Some(value) = parse_json_value_fallback(line) else {
             return;
         };
+        self.absorb_claude_value(&value);
+    }
+
+    fn apply_claude_usage(
+        &mut self,
+        ts_str: Option<&str>,
+        msg_id: Option<&str>,
+        request_id: Option<&str>,
+        model: Option<&str>,
+        usage: ClaudeMeterUsage,
+    ) {
+        self.meter.last_turn_at = self
+            .meter
+            .last_turn_at
+            .max(ts_str.and_then(parse_rfc3339_utc_seconds));
+        let mut hasher = DefaultHasher::new();
+        msg_id.hash(&mut hasher);
+        request_id.hash(&mut hasher);
+        if !self.seen.insert(hasher.finish()) {
+            return;
+        }
+        let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
+        let cache_write = usage.cache_creation_input_tokens.unwrap_or(0);
+        let out = usage.output_tokens.unwrap_or(0);
+        let step_input = usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
+        let mut step_cost = 0.0;
+        let rates = if let Some(m) = model {
+            self.set_model(m);
+            if self.meter.model.as_deref() == Some(m) {
+                self.cached_rates.flatten()
+            } else {
+                model_rates(m)
+            }
+        } else {
+            None
+        };
+        if let Some(rates) = rates {
+            let cost = estimate_cost_from_rates(rates, step_input, cache_read, cache_write, out);
+            step_cost = cost;
+            self.cost += cost;
+        } else {
+            self.unpriced = true;
+        }
+        self.saw_usage = true;
+        self.meter.calls = self.meter.calls.saturating_add(1);
+        self.meter.input_tokens = self.meter.input_tokens.saturating_add(step_input);
+        self.meter.cached_tokens = self.meter.cached_tokens.saturating_add(cache_read);
+        self.meter.cache_write_tokens = self.meter.cache_write_tokens.saturating_add(cache_write);
+        self.meter.output_tokens = self.meter.output_tokens.saturating_add(out);
+        if step_input > 0 {
+            self.meter.last_context_tokens = step_input;
+        }
+        if let Some(ts) = ts_str.and_then(parse_iso8601_epoch) {
+            self.record_hour(ts, step_input, cache_read, cache_write, out, step_cost);
+        }
+    }
+
+    fn absorb_claude_value(&mut self, value: &serde_json::Value) {
         if value.get("type").and_then(serde_json::Value::as_str) != Some("assistant") {
             return;
         }
@@ -716,62 +1078,19 @@ impl Tally {
         let Some(usage) = msg.get("usage") else {
             return;
         };
-        self.meter.last_turn_at = self.meter.last_turn_at.max(record_seconds(&value));
-        let mut hasher = DefaultHasher::new();
-        msg.get("id")
-            .and_then(serde_json::Value::as_str)
-            .hash(&mut hasher);
-        value
-            .get("requestId")
-            .and_then(serde_json::Value::as_str)
-            .hash(&mut hasher);
-        if !self.seen.insert(hasher.finish()) {
-            return;
-        }
-        let count = |name: &str| {
-            usage
-                .get(name)
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0)
-        };
-        let cache_read = count("cache_read_input_tokens");
-        let cache_write = count("cache_creation_input_tokens");
-        let out = count("output_tokens");
-        let step_input = count("input_tokens")
-            .saturating_add(cache_read)
-            .saturating_add(cache_write);
-        let mut step_cost = 0.0;
-        let meter = &mut self.meter;
-        if let Some(m) = msg.get("model").and_then(serde_json::Value::as_str) {
-            if !m.trim().is_empty() {
-                meter.model = Some(m.to_owned());
-            }
-            match estimate_cost_usd(m, step_input, cache_read, cache_write, out) {
-                Some(cost) => {
-                    step_cost = cost;
-                    self.cost += cost;
-                }
-                None => self.unpriced = true,
-            }
-        } else {
-            self.unpriced = true;
-        }
-        self.saw_usage = true;
-        meter.calls = meter.calls.saturating_add(1);
-        meter.input_tokens = meter.input_tokens.saturating_add(step_input);
-        meter.cached_tokens = meter.cached_tokens.saturating_add(cache_read);
-        meter.cache_write_tokens = meter.cache_write_tokens.saturating_add(cache_write);
-        meter.output_tokens = meter.output_tokens.saturating_add(out);
-        if step_input > 0 {
-            meter.last_context_tokens = step_input;
-        }
-        if let Some(ts) = value
-            .get("timestamp")
-            .and_then(serde_json::Value::as_str)
-            .and_then(parse_iso8601_epoch)
-        {
-            self.record_hour(ts, step_input, cache_read, cache_write, out, step_cost);
-        }
+        let count = |name: &str| usage.get(name).and_then(serde_json::Value::as_u64);
+        self.apply_claude_usage(
+            value.get("timestamp").and_then(serde_json::Value::as_str),
+            msg.get("id").and_then(serde_json::Value::as_str),
+            value.get("requestId").and_then(serde_json::Value::as_str),
+            msg.get("model").and_then(serde_json::Value::as_str),
+            ClaudeMeterUsage {
+                input_tokens: count("input_tokens"),
+                cache_read_input_tokens: count("cache_read_input_tokens"),
+                cache_creation_input_tokens: count("cache_creation_input_tokens"),
+                output_tokens: count("output_tokens"),
+            },
+        );
     }
 
     fn reading(&self, provider: CliProvider) -> Option<SessionMeter> {
@@ -785,15 +1104,12 @@ impl Tally {
         meter.cost_usd = if provider == CliProvider::Claude {
             (!self.unpriced).then_some(self.cost)
         } else {
-            meter.model.as_deref().and_then(|model| {
-                estimate_cost_usd(
-                    model,
-                    meter.input_tokens,
-                    meter.cached_tokens,
-                    meter.cache_write_tokens,
-                    meter.output_tokens,
-                )
-            })
+            self.estimate_current_model_cost(
+                meter.input_tokens,
+                meter.cached_tokens,
+                meter.cache_write_tokens,
+                meter.output_tokens,
+            )
         };
         Some(meter)
     }
@@ -817,12 +1133,13 @@ struct IndexedFile {
 impl IndexedFile {
     /// Parse what was appended since the last call, stopping at the first line
     /// boundary after `budget` runs out. An unchanged file is not opened.
-    fn update(
+    fn update_with_scratch(
         &mut self,
         provider: CliProvider,
         path: &Path,
         meta: &fs::Metadata,
         budget: &mut u64,
+        scratch: &mut FileReadScratch,
     ) {
         let identity = (meta.dev(), meta.ino());
         let mtime = (meta.mtime(), meta.mtime_nsec());
@@ -843,52 +1160,113 @@ impl IndexedFile {
         if *budget == 0 {
             return;
         }
-        self.caught_up = self.parse_appended(provider, path, budget).unwrap_or(false);
+        self.caught_up = self
+            .parse_appended_with_scratch(provider, path, budget, scratch)
+            .unwrap_or(false);
         self.reading = self.tally.reading(provider);
     }
 
     /// `Ok(true)` when the end was reached. A trailing line without its newline
     /// is still being written and is left for next time.
-    fn parse_appended(
+    fn parse_appended_with_scratch(
         &mut self,
         provider: CliProvider,
         path: &Path,
         budget: &mut u64,
+        scratch: &mut FileReadScratch,
     ) -> std::io::Result<bool> {
+        scratch.line.clear();
         let mut file = fs::File::open(path)?;
         file.seek(SeekFrom::Start(self.offset))?;
-        let mut reader = BufReader::new(file.take(self.len.saturating_sub(self.offset)));
-        let mut line = Vec::new();
+        let mut remaining = self.len.saturating_sub(self.offset);
+        if remaining == 0 {
+            return Ok(true);
+        }
+        let target_cap = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .clamp(4 * 1024, 256 * 1024);
+        if scratch.chunk.len() < target_cap {
+            scratch.chunk.resize(target_cap, 0);
+        }
+        let mut pos = 0usize;
+        let mut filled = 0usize;
         let mut pending = 0u64;
         let mut oversized = false;
         loop {
             if pending == 0 && *budget == 0 {
+                scratch.line.clear();
                 return Ok(false);
             }
-            // A line longer than the cap is skipped rather than held in memory.
-            let read = (&mut reader)
-                .take(METER_FILE_READ_MAX_BYTES)
-                .read_until(b'\n', &mut line)? as u64;
-            if read == 0 {
-                return Ok(true);
+            if pos == filled {
+                if remaining == 0 {
+                    scratch.line.clear();
+                    return Ok(true);
+                }
+                let to_read = usize::try_from(remaining)
+                    .unwrap_or(usize::MAX)
+                    .min(scratch.chunk.len());
+                let n = loop {
+                    match file.read(&mut scratch.chunk[..to_read]) {
+                        Ok(n) => break n,
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(err) => {
+                            scratch.line.clear();
+                            return Err(err);
+                        }
+                    }
+                };
+                if n == 0 {
+                    scratch.line.clear();
+                    return Ok(true);
+                }
+                remaining = remaining.saturating_sub(n as u64);
+                pos = 0;
+                filled = n;
             }
-            pending += read;
-            *budget = budget.saturating_sub(read);
-            if line.ends_with(b"\n") {
+
+            let avail = &scratch.chunk[pos..filled];
+            let max_take = if oversized {
+                METER_FILE_READ_MAX_BYTES as usize
+            } else {
+                (METER_FILE_READ_MAX_BYTES as usize).saturating_sub(scratch.line.len())
+            };
+            let window = &avail[..avail.len().min(max_take)];
+            if let Some(nl) = window.iter().position(|&b| b == b'\n') {
+                let seg = &window[..=nl];
+                let read = seg.len() as u64;
+                pending += read;
+                *budget = budget.saturating_sub(read);
+                pos += seg.len();
                 if !oversized {
-                    let text = String::from_utf8_lossy(&line);
-                    match provider {
-                        CliProvider::Claude => self.tally.absorb_claude(&text),
-                        _ => self.tally.absorb_codex(&text),
+                    if scratch.line.is_empty() {
+                        match provider {
+                            CliProvider::Claude => self.tally.absorb_claude(seg),
+                            _ => self.tally.absorb_codex(seg),
+                        }
+                    } else {
+                        scratch.line.extend_from_slice(seg);
+                        match provider {
+                            CliProvider::Claude => self.tally.absorb_claude(&scratch.line),
+                            _ => self.tally.absorb_codex(&scratch.line),
+                        }
                     }
                 }
                 self.offset += pending;
                 pending = 0;
                 oversized = false;
-                line.clear();
-            } else if line.len() as u64 >= METER_FILE_READ_MAX_BYTES {
-                oversized = true;
-                line.clear();
+                scratch.line.clear();
+            } else {
+                let read = window.len() as u64;
+                pending += read;
+                *budget = budget.saturating_sub(read);
+                pos += window.len();
+                if !oversized {
+                    scratch.line.extend_from_slice(window);
+                    if scratch.line.len() as u64 >= METER_FILE_READ_MAX_BYTES {
+                        oversized = true;
+                        scratch.line.clear();
+                    }
+                }
             }
         }
     }
@@ -907,6 +1285,7 @@ enum RolloutLookup {
 pub(crate) struct MeterIndex {
     files: HashMap<PathBuf, IndexedFile>,
     rollouts: HashMap<String, RolloutLookup>,
+    scratch: FileReadScratch,
 }
 
 /// Where and when one refresh looks.
@@ -960,7 +1339,7 @@ impl MeterIndex {
             return None;
         }
         let file = self.files.entry(path.to_path_buf()).or_default();
-        file.update(provider, path, &meta, budget);
+        file.update_with_scratch(provider, path, &meta, budget, &mut self.scratch);
         file.reading.clone()
     }
 
@@ -1021,6 +1400,29 @@ impl MeterIndex {
         HarnessEfficiencySummary,
         HashMap<CliProvider, ProviderTokenBreakdown>,
     ) {
+        struct ParseJob {
+            provider: CliProvider,
+            cand_idx: usize,
+            meta: fs::Metadata,
+            rewritten: bool,
+        }
+
+        struct ParallelJob {
+            provider: CliProvider,
+            path: PathBuf,
+            meta: fs::Metadata,
+            file: IndexedFile,
+            bytes_consumed: u64,
+        }
+
+        enum BatchItem {
+            Cached {
+                provider: CliProvider,
+                cand_idx: usize,
+            },
+            Parse(usize),
+        }
+
         let window_days = METER_STATS_WINDOW_DAYS;
         let since_secs = scan
             .now_secs
@@ -1029,43 +1431,350 @@ impl MeterIndex {
         let hour_24h = scan.now_secs.saturating_sub(24 * 3600) / 3600;
         let hour_7d = since_secs / 3600;
         let mut budget = scan.summary_budget;
-        let mut rows = Vec::new();
-        let mut by_provider = HashMap::new();
-        for (provider, root, depth) in [
-            (CliProvider::Codex, scan.codex_sessions, 4),
-            (CliProvider::Claude, scan.claude_projects, 2),
-        ] {
-            let recent = recent_jsonl_files_from_roots(
-                &[(String::new(), root.to_path_buf(), depth)],
-                METER_SCAN_FILE_LIMIT,
-                FILE_SCAN_VISIT_LIMIT,
-            );
-            let mut row = HarnessStatsRow::new(provider);
-            let mut breakdown = ProviderTokenBreakdown::default();
-            for (_, path) in recent.candidates {
-                if let Some(reading) =
-                    self.read_session_meter(provider, &path, since_secs, &mut budget)
-                {
-                    row.absorb(&reading);
-                    if let Some(file) = self.files.get_mut(&path) {
-                        file.tally.hourly.retain(|&hour, _| hour >= hour_7d);
-                        for (&hour, totals) in &file.tally.hourly {
-                            if hour >= hour_5h {
-                                breakdown.last_5h.add(totals);
-                            }
-                            if hour >= hour_24h {
-                                breakdown.last_24h.add(totals);
-                            }
-                            breakdown.last_7d.add(totals);
+
+        let codex_recent = recent_jsonl_files_from_roots(
+            &[(String::new(), scan.codex_sessions.to_path_buf(), 4)],
+            METER_SCAN_FILE_LIMIT,
+            FILE_SCAN_VISIT_LIMIT,
+        );
+        let claude_recent = recent_jsonl_files_from_roots(
+            &[(String::new(), scan.claude_projects.to_path_buf(), 2)],
+            METER_SCAN_FILE_LIMIT,
+            FILE_SCAN_VISIT_LIMIT,
+        );
+        let mut candidates =
+            Vec::with_capacity(codex_recent.candidates.len() + claude_recent.candidates.len());
+        for (_, path) in codex_recent.candidates {
+            candidates.push((CliProvider::Codex, path));
+        }
+        for (_, path) in claude_recent.candidates {
+            candidates.push((CliProvider::Claude, path));
+        }
+
+        let mut codex_row = HarnessStatsRow::new(CliProvider::Codex);
+        let mut codex_breakdown = ProviderTokenBreakdown::default();
+        let mut claude_row = HarnessStatsRow::new(CliProvider::Claude);
+        let mut claude_breakdown = ProviderTokenBreakdown::default();
+
+        let absorb_file =
+            |file: &mut IndexedFile,
+             provider: CliProvider,
+             codex_row: &mut HarnessStatsRow,
+             codex_breakdown: &mut ProviderTokenBreakdown,
+             claude_row: &mut HarnessStatsRow,
+             claude_breakdown: &mut ProviderTokenBreakdown| {
+                let Some(reading) = file.reading.as_ref() else {
+                    return;
+                };
+                let (row, breakdown) = match provider {
+                    CliProvider::Codex => (codex_row, codex_breakdown),
+                    _ => (claude_row, claude_breakdown),
+                };
+                row.absorb(reading);
+                file.tally.hourly.retain(|&hour, _| hour >= hour_7d);
+                for (&hour, totals) in &file.tally.hourly {
+                    if hour >= hour_5h {
+                        breakdown.last_5h.add(totals);
+                    }
+                    if hour >= hour_24h {
+                        breakdown.last_24h.add(totals);
+                    }
+                    breakdown.last_7d.add(totals);
+                }
+                if let Some(ts) = file.tally.latest_ts {
+                    breakdown.latest_activity_at =
+                        Some(breakdown.latest_activity_at.map_or(ts, |prev| prev.max(ts)));
+                }
+            };
+
+        let mut pos = 0usize;
+        while pos < candidates.len() {
+            if budget == 0 {
+                let (provider, ref path) = candidates[pos];
+                live.insert(path.clone());
+                if let Some(meta) = fs::metadata(path).ok().filter(fs::Metadata::is_file) {
+                    if u64::try_from(meta.mtime()).unwrap_or(0) >= since_secs {
+                        let file = self.files.entry(path.clone()).or_default();
+                        file.update_with_scratch(
+                            provider,
+                            path,
+                            &meta,
+                            &mut budget,
+                            &mut self.scratch,
+                        );
+                        absorb_file(
+                            file,
+                            provider,
+                            &mut codex_row,
+                            &mut codex_breakdown,
+                            &mut claude_row,
+                            &mut claude_breakdown,
+                        );
+                    }
+                }
+                pos += 1;
+                continue;
+            }
+
+            let mut batch: Vec<BatchItem> = Vec::new();
+            let mut jobs: Vec<ParseJob> = Vec::new();
+            let mut batch_bytes = 0u64;
+            let mut batch_paths: HashSet<&Path> = HashSet::new();
+            let mut boundary_meta: Option<fs::Metadata> = None;
+
+            while pos < candidates.len() {
+                let (provider, ref path) = candidates[pos];
+                if candidates.len() > 1 && !batch_paths.insert(path.as_path()) {
+                    break;
+                }
+                if !live.contains(path) {
+                    live.insert(path.clone());
+                }
+                let Some(meta) = fs::metadata(path).ok().filter(fs::Metadata::is_file) else {
+                    pos += 1;
+                    continue;
+                };
+                if u64::try_from(meta.mtime()).unwrap_or(0) < since_secs {
+                    pos += 1;
+                    continue;
+                }
+
+                let identity = (meta.dev(), meta.ino());
+                let mtime = (meta.mtime(), meta.mtime_nsec());
+                let (cache_hit, rewritten, bytes_needed) = match self.files.get(path) {
+                    Some(existing) => {
+                        let rewritten = existing.identity != identity
+                            || meta.len() < existing.len
+                            || (meta.len() == existing.len && existing.mtime != mtime);
+                        if !rewritten && existing.caught_up && meta.len() == existing.len {
+                            (true, false, 0)
+                        } else {
+                            let needed = if rewritten {
+                                meta.len()
+                            } else {
+                                meta.len().saturating_sub(existing.offset)
+                            };
+                            (false, rewritten, needed)
                         }
-                        if let Some(ts) = file.tally.latest_ts {
-                            breakdown.latest_activity_at =
-                                Some(breakdown.latest_activity_at.map_or(ts, |prev| prev.max(ts)));
+                    }
+                    None => (false, true, meta.len()),
+                };
+
+                if cache_hit {
+                    if jobs.is_empty() {
+                        if let Some(file) = self.files.get_mut(path) {
+                            absorb_file(
+                                file,
+                                provider,
+                                &mut codex_row,
+                                &mut codex_breakdown,
+                                &mut claude_row,
+                                &mut claude_breakdown,
+                            );
+                        }
+                    } else {
+                        batch.push(BatchItem::Cached {
+                            provider,
+                            cand_idx: pos,
+                        });
+                    }
+                    pos += 1;
+                    continue;
+                }
+
+                if bytes_needed > 0
+                    && budget != u64::MAX
+                    && batch_bytes.saturating_add(bytes_needed) >= budget
+                {
+                    boundary_meta = Some(meta);
+                    break;
+                }
+
+                let job_idx = jobs.len();
+                jobs.push(ParseJob {
+                    provider,
+                    cand_idx: pos,
+                    meta,
+                    rewritten,
+                });
+                batch.push(BatchItem::Parse(job_idx));
+                batch_bytes = batch_bytes.saturating_add(bytes_needed);
+                pos += 1;
+            }
+
+            if !jobs.is_empty() {
+                if jobs.len() >= 2 && batch_bytes >= 64 * 1024 {
+                    let threads = std::thread::available_parallelism()
+                        .map(std::num::NonZeroUsize::get)
+                        .unwrap_or(1)
+                        .clamp(1, 8)
+                        .min(jobs.len());
+                    let next = AtomicUsize::new(0);
+                    let slots: Vec<Mutex<Option<ParallelJob>>> = jobs
+                        .into_iter()
+                        .map(|job| {
+                            let path = candidates[job.cand_idx].1.clone();
+                            let file = if job.rewritten {
+                                IndexedFile::default()
+                            } else {
+                                self.files.remove(&path).unwrap_or_default()
+                            };
+                            Mutex::new(Some(ParallelJob {
+                                provider: job.provider,
+                                path,
+                                meta: job.meta,
+                                file,
+                                bytes_consumed: 0,
+                            }))
+                        })
+                        .collect();
+                    std::thread::scope(|scope| {
+                        for _ in 0..threads {
+                            scope.spawn(|| {
+                                let mut scratch = FileReadScratch::default();
+                                loop {
+                                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                                    let Some(slot) = slots.get(idx) else {
+                                        break;
+                                    };
+                                    let Some(mut job) =
+                                        slot.lock().ok().and_then(|mut guard| guard.take())
+                                    else {
+                                        continue;
+                                    };
+                                    let mut local_budget = u64::MAX;
+                                    job.file.update_with_scratch(
+                                        job.provider,
+                                        &job.path,
+                                        &job.meta,
+                                        &mut local_budget,
+                                        &mut scratch,
+                                    );
+                                    job.bytes_consumed = u64::MAX - local_budget;
+                                    if let Ok(mut guard) = slot.lock() {
+                                        *guard = Some(job);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    let mut job_slots: Vec<Option<ParallelJob>> = slots
+                        .into_iter()
+                        .map(|slot| slot.into_inner().ok().flatten())
+                        .collect();
+                    for item in batch {
+                        match item {
+                            BatchItem::Cached { provider, cand_idx } => {
+                                let path = &candidates[cand_idx].1;
+                                if let Some(file) = self.files.get_mut(path) {
+                                    absorb_file(
+                                        file,
+                                        provider,
+                                        &mut codex_row,
+                                        &mut codex_breakdown,
+                                        &mut claude_row,
+                                        &mut claude_breakdown,
+                                    );
+                                }
+                            }
+                            BatchItem::Parse(job_idx) => {
+                                if let Some(mut job) =
+                                    job_slots.get_mut(job_idx).and_then(Option::take)
+                                {
+                                    budget = budget.saturating_sub(job.bytes_consumed);
+                                    absorb_file(
+                                        &mut job.file,
+                                        job.provider,
+                                        &mut codex_row,
+                                        &mut codex_breakdown,
+                                        &mut claude_row,
+                                        &mut claude_breakdown,
+                                    );
+                                    self.files.insert(job.path, job.file);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for item in batch {
+                        match item {
+                            BatchItem::Cached { provider, cand_idx } => {
+                                let path = &candidates[cand_idx].1;
+                                if let Some(file) = self.files.get_mut(path) {
+                                    absorb_file(
+                                        file,
+                                        provider,
+                                        &mut codex_row,
+                                        &mut codex_breakdown,
+                                        &mut claude_row,
+                                        &mut claude_breakdown,
+                                    );
+                                }
+                            }
+                            BatchItem::Parse(job_idx) => {
+                                let job = &jobs[job_idx];
+                                let path = &candidates[job.cand_idx].1;
+                                let mut local_budget = u64::MAX;
+                                let file = if let Some(file) = self.files.get_mut(path) {
+                                    file
+                                } else {
+                                    self.files.entry(path.clone()).or_default()
+                                };
+                                file.update_with_scratch(
+                                    job.provider,
+                                    path,
+                                    &job.meta,
+                                    &mut local_budget,
+                                    &mut self.scratch,
+                                );
+                                budget = budget.saturating_sub(u64::MAX - local_budget);
+                                absorb_file(
+                                    file,
+                                    job.provider,
+                                    &mut codex_row,
+                                    &mut codex_breakdown,
+                                    &mut claude_row,
+                                    &mut claude_breakdown,
+                                );
+                            }
                         }
                     }
                 }
-                live.insert(path);
             }
+
+            if pos < candidates.len() {
+                let (provider, ref path) = candidates[pos];
+                let meta = if let Some(meta) = boundary_meta.take() {
+                    Some(meta)
+                } else {
+                    live.insert(path.clone());
+                    fs::metadata(path)
+                        .ok()
+                        .filter(fs::Metadata::is_file)
+                        .filter(|m| u64::try_from(m.mtime()).unwrap_or(0) >= since_secs)
+                };
+                if let Some(meta) = meta {
+                    let file = self.files.entry(path.clone()).or_default();
+                    file.update_with_scratch(provider, path, &meta, &mut budget, &mut self.scratch);
+                    absorb_file(
+                        file,
+                        provider,
+                        &mut codex_row,
+                        &mut codex_breakdown,
+                        &mut claude_row,
+                        &mut claude_breakdown,
+                    );
+                }
+                pos += 1;
+            }
+        }
+
+        let mut rows = Vec::new();
+        let mut by_provider = HashMap::new();
+        for (provider, row, mut breakdown) in [
+            (CliProvider::Codex, codex_row, codex_breakdown),
+            (CliProvider::Claude, claude_row, claude_breakdown),
+        ] {
             if row.sessions > 0 {
                 if breakdown.last_7d.is_empty() {
                     breakdown.last_7d = TokenWindowTotals {

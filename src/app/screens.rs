@@ -4259,6 +4259,7 @@ impl OperonApp {
     }
 
     /// 「セッションを検索」 as the match reads it: trimmed, lower-cased.
+    #[cfg(test)]
     pub(crate) fn session_search_needle(&self) -> String {
         self.search.trim().to_lowercase()
     }
@@ -4292,16 +4293,8 @@ impl OperonApp {
                 .size(12.5)
                 .color(palette.text_muted),
         );
-        let needle = self.session_search_needle();
-        let projects = registered_projects(&self.store.projects)
-            .cloned()
-            .collect::<Vec<_>>();
-        let sessions = self.store.sessions.clone();
-        let session_names = sessions
-            .iter()
-            .map(|session| (session.id, self.shown_title(session)))
-            .collect::<HashMap<_, _>>();
-        if projects.is_empty() {
+        let grid_cache = self.ensure_session_grid_cache();
+        if !grid_cache.has_any_projects {
             empty_state(
                 ui,
                 palette,
@@ -4310,49 +4303,29 @@ impl OperonApp {
             );
             return;
         }
-        if self.has_session_filters()
-            && !sessions
-                .iter()
-                .any(|session| self.session_matches_filters(session))
-        {
+        if grid_cache.filtering && !grid_cache.has_any_filter_matches {
             ui.label(RichText::new(tr("一致するセッションはありません。")).weak());
         }
         let area = egui::ScrollArea::vertical().id_salt("history-grid");
         area.show(ui, |ui| {
-            for project in projects {
-                let mut project_sessions = sessions
-                    .iter()
-                    .filter(|session| self.session_matches_filters(session))
-                    .filter(|session| {
-                        session.project_id == project.id
-                            && self.session_matches_search(session, &needle)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if self.has_session_filters() && project_sessions.is_empty() {
+            let avail_w = ui.available_width();
+            for proj_data in &grid_cache.projects {
+                if self.skip_unseen_grid_project(ui, proj_data, avail_w, grid_cache.search_empty) {
                     continue;
                 }
-                project_sessions.sort_by_key(|session| session.created_at);
-                wide_card(ui, palette, |ui| {
+                let card = card_frame(palette).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let project = &proj_data.project;
                     ui.horizontal(|ui| {
-                        self.ui_project_mark(ui, palette, &project);
-                        // A long name shares this row with two actions and
-                        // the path; it cannot claim their space first.
+                        self.ui_project_mark(ui, palette, project);
                         let name_width = ui.available_width() * 0.45;
                         capped_label(ui, name_width, RichText::new(&project.name).strong());
-                        // Beside the name, ahead of the path: pinned right, the
-                        // cards below widen the scroll area past the view and a
-                        // later project's ＋ lands off screen; after the path, a
-                        // long one pushes it there.
                         if icon_button(ui, palette, ICON_ADD, tr("セッションを開始")).clicked()
                         {
                             self.open_project_session_setup(project.id);
                         }
-                        // The path gets the row less room for the glyph after
-                        // it, and truncates past that, so a long one cannot
-                        // push 「プロジェクトを開く」 off screen.
                         let glyph_room = CONTROL_HEIGHT + ui.spacing().item_spacing.x;
-                        let path = RichText::new(project.path_summary()).small().weak();
+                        let path = RichText::new(&proj_data.path_summary).small().weak();
                         capped_label(ui, ui.available_width() - glyph_room, path);
                         if icon_button(ui, palette, ICON_PROJECT, tr("プロジェクトを開く"))
                             .clicked()
@@ -4361,36 +4334,36 @@ impl OperonApp {
                         }
                     });
                     ui.add_space(SPACE_XS);
-                    if project_sessions.is_empty() && !needle.is_empty() {
+                    if proj_data.sessions.is_empty() && !grid_cache.search_empty {
                         ui.label(
                             RichText::new(tr("一致するセッションはありません。"))
                                 .small()
                                 .weak(),
                         );
-                    } else if !project_sessions.is_empty() {
-                        // A frame places itself at the cursor and never wraps,
-                        // and the rows inside a card fill whatever width it is
-                        // offered, so each is offered a card's. Rows from the
-                        // top, so a short card does not hang in the middle of
-                        // a tall one's row; and a card stacks what is in it,
-                        // whatever the row does: laid out as the row is, its
-                        // lines ran beside each other (change 430).
+                    } else if !proj_data.sessions.is_empty() {
                         let row =
                             egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
                         let stacked = egui::Layout::top_down(egui::Align::LEFT);
                         let card =
                             egui::vec2(Self::SESSION_GRID_CARD_WIDTH, ui.spacing().interact_size.y);
-                        // One card tall, or the next row starts under the page.
                         let rows = egui::vec2(ui.available_width(), card.y);
                         ui.allocate_ui_with_layout(rows, row, |ui| {
-                            for session in project_sessions {
+                            for entry in &proj_data.sessions {
                                 ui.allocate_ui_with_layout(card, stacked, |ui| {
-                                    self.session_grid_node(ui, &session, &session_names);
+                                    self.session_grid_node(ui, entry);
                                 });
                             }
                         });
                     }
                 });
+                session_order::remember_grid_project_height(
+                    ui,
+                    proj_data.project.id,
+                    avail_w,
+                    proj_data.sessions.len(),
+                    grid_cache.search_empty,
+                    card.response.rect.height(),
+                );
                 ui.add_space(SPACE_SM);
             }
         });
@@ -4400,25 +4373,21 @@ impl OperonApp {
     /// minimum it always had, and as many as fit share a row.
     pub(crate) const SESSION_GRID_CARD_WIDTH: f32 = 235.0;
 
-    fn session_grid_node(
-        &mut self,
-        ui: &mut egui::Ui,
-        session: &Session,
-        session_names: &HashMap<Uuid, String>,
-    ) {
+    fn session_grid_node(&mut self, ui: &mut egui::Ui, entry: &session_order::SessionGridEntry) {
         let palette = self.store.theme.palette();
-        let status = self.status_view(session);
-        let failed_dependency = blocking_dependency_label(&self.store.sessions, session);
+        let session = &entry.session;
+        let status = match &entry.static_status {
+            Some(view) => std::borrow::Cow::Borrowed(view),
+            None => std::borrow::Cow::Owned(self.status_view(session)),
+        };
         let mut removal_requested = false;
         card_frame(palette).show(ui, |ui| {
             ui.set_min_width(205.0);
-            // The title is what a card is looked for by, so it has the first
-            // line; what the session is and does is the second.
             removal_requested = title_row(
                 ui,
                 |ui| small_icon_button(ui, palette, ICON_DELETE, tr("セッションを削除")).clicked(),
                 |ui| {
-                    let title = RichText::new(self.shown_title(session)).strong();
+                    let title = RichText::new(&entry.shown_title).strong();
                     ui.add(egui::Label::new(title).truncate());
                 },
             );
@@ -4434,23 +4403,12 @@ impl OperonApp {
                     account_chip(ui, palette, account, AccountChip::Name);
                 }
             });
-            if session.depends_on.is_empty() {
-                ui.label(RichText::new(tr("単独で開始します。")).small().weak());
+            if let Some(depends_labels) = &entry.depends_labels {
+                ui.label(RichText::new(depends_labels).size(12.0).color(palette.text));
             } else {
-                let parents = session
-                    .depends_on
-                    .iter()
-                    .filter_map(|id| session_names.get(id))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                ui.label(
-                    RichText::new(format!("{ICON_DEPENDS_ON} {parents}"))
-                        .size(12.0)
-                        .color(palette.text),
-                );
+                ui.label(RichText::new(tr("単独で開始します。")).small().weak());
             }
-            if let Some(parent) = &failed_dependency {
+            if let Some(parent) = &entry.failed_dependency {
                 ui.label(
                     RichText::new(tf!("{parent} によりブロック中", parent = parent))
                         .small()
@@ -5155,46 +5113,8 @@ impl OperonApp {
 
     pub(crate) fn ui_terminal_session_tabs(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
-        struct IndexedProject<'a>(usize, &'a Project);
-        impl std::borrow::Borrow<Project> for IndexedProject<'_> {
-            fn borrow(&self) -> &Project {
-                self.1
-            }
-        }
-        let mut indexed_projects: Vec<IndexedProject<'_>> = self
-            .store
-            .projects
-            .iter()
-            .enumerate()
-            .map(|(idx, p)| IndexedProject(idx, p))
-            .collect();
-        sort_column_projects(&mut indexed_projects, &self.session_arrangement);
-        let project_indices: Vec<(Uuid, usize)> = indexed_projects
-            .into_iter()
-            .map(|IndexedProject(idx, p)| (p.id, idx))
-            .collect();
-        let needle = self.session_search_needle();
-        let matching_indices: Vec<usize> = self
-            .store
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, session)| self.session_matches_agent_filter(session))
-            .filter(|(_, session)| self.session_matches_search(session, &needle))
-            .map(|(idx, _)| idx)
-            .collect();
-        // One pass over the sessions for all three numbers. `status_view` would
-        // have built two `String`s per session to tell us the same thing, in a
-        // path that runs sixty times a second.
-        let mut group_counts = [0usize; 3];
-        for &idx in &matching_indices {
-            let session = &self.store.sessions[idx];
-            let kind = self.session_status_kind_for(session);
-            for group in SessionStatusGroup::GROUPS {
-                group_counts[group.index()] +=
-                    usize::from(self.kind_in_status_group(kind, session, group));
-            }
-        }
+        let search_empty = self.search.trim().is_empty();
+        let tabs_cache = self.ensure_terminal_tabs_cache();
         // A panel label, not a page heading (change 247): this list is
         // also the docked session panel, where this is its only name.
         ui.label(
@@ -5202,25 +5122,18 @@ impl OperonApp {
                 .size(12.5)
                 .color(palette.text_muted),
         );
-        // The four things a person can do about a session, as four independent
-        // toggles on one row, behind a 「すべて」 that says no filter is on and
-        // clears one that is. The icon each group used to carry is the status
-        // dot on every row below, so the chip says the word and, when there
-        // is anything to count, the count — a row of zeros read as four more
-        // things to look at.
-        //
-        // The count that used to sit beside the title as `⚠ n` is the 要対応
-        // chip now: two counts of "needs me" side by side, defined differently,
-        // is worse than one.
-        let filtering = self.has_session_filters();
+        let filtering = tabs_cache.filtering;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_XS;
             if ui
                 .selectable_label(
                     !self.status_filter.iter().any(|selected| *selected),
-                    RichText::new(tf!("すべて {count}", count = matching_indices.len()))
-                        .size(11.5)
-                        .color(palette.text),
+                    RichText::new(tf!(
+                        "すべて {count}",
+                        count = tabs_cache.matching_indices.len()
+                    ))
+                    .size(11.5)
+                    .color(palette.text),
                 )
                 .clicked()
             {
@@ -5228,7 +5141,7 @@ impl OperonApp {
             }
             for group in SessionStatusGroup::GROUPS {
                 let index = group.index();
-                let count = group_counts[index];
+                let count = tabs_cache.group_counts[index];
                 let selected = self.status_filter[index];
                 let ink = if count == 0 {
                     palette.text_faint
@@ -5250,10 +5163,7 @@ impl OperonApp {
         });
         ui.separator();
         let mut shown = 0usize;
-        // The queue is drawn first unless the chips leave 要対応 out, and a
-        // session drawn there is not drawn again in its project.
-        let pinning = !self.status_filter.iter().any(|selected| *selected)
-            || self.status_filter[SessionStatusGroup::NeedsYou.index()];
+        let pinning = tabs_cache.pinning;
         // A move inside the column ends as a dock move does: Escape, or a
         // release the window never saw because focus left mid-drag.
         if self.column_drag.is_some() {
@@ -5297,44 +5207,27 @@ impl OperonApp {
                 }
             }
             if pinning && !self.attention_order.is_empty() {
-                shown += self.ui_pinned_sessions(ui, &matching_indices);
+                shown += self.ui_pinned_sessions(ui, &tabs_cache.matching_indices);
             }
-            let mut column = self.column_rows_by_project(&matching_indices, pinning);
             // A copy, because the row menus outlive borrows of `self` that
             // the rows take mutably. At most one entry per destination.
             let handoff_launches = self.recent_agent_settings.handoff.clone();
             let mut project_targets = ColumnTargets::default();
-            for (project_id, proj_idx) in project_indices {
-                // `pinned_here` are drawn in the section above: still the
-                // project's, so they count in its header and keep it from
-                // claiming it has none.
-                let ColumnRows { rows, pinned: pinned_here } =
-                    column.remove(&project_id).unwrap_or_default();
+            for proj_col in &tabs_cache.project_columns {
+                let project_id = proj_col.project_id;
+                let proj_idx = proj_col.proj_idx;
+                let rows = &proj_col.rows;
+                let pinned_here = proj_col.pinned_here;
                 shown += rows.len();
-                // A project with nothing to show contributes nothing: not its
-                // name, not its path, not its empty line. Four lines each, and
-                // the whole point of the filter is the length of this column.
-                if filtering && rows.is_empty() && pinned_here == 0 {
-                    continue;
-                }
-                // The rows a session dragged in this project can land among.
                 let mut session_targets = ColumnTargets::default();
                 let dragging_here = matches!(
                     column_drag,
                     Some(ColumnDrag::Session { project: dragged, .. }) if dragged == project_id
                 );
-                // A project and its sessions are one card (change 163). Space
-                // alone did not group them: the gap between two sessions was
-                // the gap between two projects, so the column read as one list.
                 let card = card_frame(palette)
                     .inner_margin(egui::Margin::same(SPACE_SM as i8))
                     .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                // One line, laid out from the right so the ＋ and the count
-                // keep their place and a long name is what gets cut. The full
-                // path is what tells two checkouts of the same name apart, and
-                // that is a question asked rarely enough to live under the
-                // pointer rather than on every group.
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if small_icon_button(ui, palette, ICON_ADD, tr("セッションを開始")).clicked() {
@@ -5346,11 +5239,15 @@ impl OperonApp {
                                 .weak(),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let project = &self.store.projects[proj_idx];
+                            let Some(project) = self
+                                .store
+                                .projects
+                                .get(proj_idx)
+                                .filter(|p| p.id == project_id)
+                            else {
+                                return;
+                            };
                             self.ui_project_mark(ui, palette, project);
-                            // The strongest text in its card: the name used to
-                            // be drawn smaller than its own sessions' titles.
-                            // It is also the card's grip (change 181).
                             let name = ui
                                 .add(
                                     egui::Label::new(
@@ -5377,19 +5274,17 @@ impl OperonApp {
                     });
                 });
                 if rows.is_empty() {
-                    if !needle.is_empty() && pinned_here == 0 {
+                    if !search_empty && pinned_here == 0 {
                         ui.label(RichText::new(tr("一致するセッションはありません。")).small().weak());
                     }
-                    // The header's ＋ is the whole offer: its count says 0 件,
-                    // and a second start below it would say the same twice.
                     return;
                 }
                 let is_importing = self.background_tasks.iter().any(|key| {
                     matches!(key, BackgroundKey::FullHistoryImport(_))
                 });
-                for (index, (at, id)) in rows.into_iter().enumerate() {
-                    // A hairline between two sessions, none around them: the
-                    // card is the edge of the group.
+                for (index, row_data) in rows.iter().enumerate() {
+                    let candidate = &row_data.session;
+                    let id = candidate.id;
                     if index > 0 {
                         ui.add_space(SPACE_XS);
                         let (rule, _) = ui.allocate_exact_size(
@@ -5409,11 +5304,6 @@ impl OperonApp {
                         }
                         continue;
                     }
-                    // Only a row in sight is copied: its actions take `self`
-                    // mutably and may move the store under the list.
-                    let Some(candidate) = self.session_at(at, id).cloned() else {
-                        continue;
-                    };
                     let is_selected = self.selected_session == Some(candidate.id);
                     let is_unread = self.is_session_unread(candidate.id);
                     let cancellation_pending = self.cancellation_pending(candidate.id);
@@ -5424,9 +5314,12 @@ impl OperonApp {
                     let mut stop_requested = false;
                     let mut worktree_requested = false;
                     let mut row_choice = None;
-                    let status = self.status_view(&candidate);
+                    let status = match &row_data.static_status {
+                        Some(view) => std::borrow::Cow::Borrowed(view),
+                        None => std::borrow::Cow::Owned(self.status_view(candidate)),
+                    };
                     let activity = self.session_activity_for(candidate.id);
-                    let title = self.shown_title(&candidate);
+                    let title = row_data.shown_title.as_str();
                     let renaming = self.renaming_session == Some(candidate.id);
                     let mut rename_requested = false;
                     let mut title_clicked = false;
@@ -5472,7 +5365,7 @@ impl OperonApp {
                         if let Some(chosen) = session_row_menu(
                             ui,
                             palette,
-                            &candidate,
+                            candidate,
                             cancellation_pending,
                             activity,
                             icons,
@@ -5560,7 +5453,7 @@ impl OperonApp {
                                             if let Some(stop) = (candidate.status
                                                 == SessionStatus::Active
                                                 || cancellation_pending)
-                                                .then(|| session_verb(&candidate, cancellation_pending))
+                                                .then(|| session_verb(candidate, cancellation_pending))
                                                 .flatten()
                                                 .filter(|verb| verb.action == SessionVerbAction::Stop)
                                             {
@@ -5625,7 +5518,7 @@ impl OperonApp {
                                     let title = ui
                                         .add(
                                             egui::Label::new(
-                                                RichText::new(&title)
+                                                RichText::new(title)
                                                 .strong()
                                                 .size(13.5)
                                                 // Every title on this list is
@@ -5835,7 +5728,7 @@ impl OperonApp {
                     }
                     if rename_requested {
                         self.pending_history_open = None;
-                        self.begin_session_rename(&candidate);
+                        self.begin_session_rename(candidate);
                     }
                     if unread_requested {
                         self.mark_session_unread(candidate.id);
@@ -5882,7 +5775,7 @@ impl OperonApp {
                 let slot = project_targets.slot(drag.moved(), inside);
                 self.ui_column_drop(ui, drag, &project_targets, slot, view.x_range(), SPACE_SM, false);
             }
-            if !needle.is_empty() && matching_indices.is_empty() {
+            if !search_empty && tabs_cache.matching_indices.is_empty() {
                 ui.label(RichText::new(tr("検索条件に一致するセッションはありません。")).weak());
             } else if self.store.sessions.is_empty() {
                 // A person with no sessions is not being filtered, so this
@@ -7831,10 +7724,22 @@ impl OperonApp {
                                 let kind = row_data.kind;
                                 let pinned = row_data.pinned;
                                 any = true;
-                                let title = row_data.title.clone();
                                 let mut rename_finished = None;
                                 let renaming = self.renaming_session == Some(id)
                                     && !self.rename_in_workspace_tab;
+                                if let Some(rect) = session_order::skip_unseen_sidebar_row(
+                                    ui,
+                                    id,
+                                    renaming,
+                                    self.column_reveal,
+                                ) {
+                                    if dragged_session == Some((project_id, pinned)) {
+                                        session_targets.push(id, rect);
+                                    }
+                                    self.reveal_row(ui, rect, id, &mut reveal_floor);
+                                    continue;
+                                }
+                                let title = row_data.title.clone();
                                 // The name's field is taller than the mark: the
                                 // padding gives way, not the row (change 399).
                                 let line = if renaming {
@@ -8029,6 +7934,11 @@ impl OperonApp {
                                 if dragged_session == Some((project_id, pinned)) {
                                     session_targets.push(id, row.rect);
                                 }
+                                session_order::remember_sidebar_row_height(
+                                    ui,
+                                    id,
+                                    row.rect.height(),
+                                );
                                 self.reveal_row(ui, row.rect, id, &mut reveal_floor);
                                 let mut rename = row.double_clicked();
                                 let mut toggle_pin = false;

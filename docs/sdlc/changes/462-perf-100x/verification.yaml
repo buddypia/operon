@@ -1,0 +1,10 @@
+digest: "62617fb73159413e"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked perf_100x_m1_equivalence
+  - F2 empirical-test :: cargo test --locked perf_100x_m2_equivalence
+  - F3 empirical-test :: cargo test --locked perf_100x_m3_equivalence
+  - F4 empirical-test :: cargo test --locked perf_100x_m4_equivalence
+  - F5 empirical-test :: cargo test --locked perf_100x_m5_equivalence
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/462-perf-100x/mutations.py
+  - I2 formal-proof :: cargo kani --tests --harness proof_safe_agent_command_admits_no_line_break

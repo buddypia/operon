@@ -645,14 +645,15 @@ impl OperonApp {
         self.pty_terminals.drain_ready();
     }
 
-    pub(crate) fn sync_pty_terminals(&mut self) {
+    pub(crate) fn sync_pty_terminals_with(&mut self, on_screen: &[Uuid]) {
         self.drain_ready_terminals();
         if self.is_layout_dragging() {
             return;
         }
         let visible: Vec<(Uuid, String, (u16, u16))> = if self.tools.tmux {
-            self.terminals_on_screen()
-                .into_iter()
+            on_screen
+                .iter()
+                .copied()
                 .take(PANE_MAX)
                 .filter_map(|id| {
                     let session = self.store.sessions.iter().find(|s| s.id == id)?;
@@ -677,7 +678,13 @@ impl OperonApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn sync_terminal_streams(&mut self, focused: bool) {
+        let on_screen = self.terminals_on_screen();
+        self.sync_terminal_streams_with(focused, &on_screen);
+    }
+
+    pub(crate) fn sync_terminal_streams_with(&mut self, focused: bool, on_screen: &[Uuid]) {
         self.terminal_streams
             .focused
             .store(focused, Ordering::Release);
@@ -703,8 +710,9 @@ impl OperonApp {
 
         let now = Instant::now();
         let desired: Vec<(Uuid, &str)> = if self.tools.tmux {
-            self.terminals_on_screen()
-                .into_iter()
+            on_screen
+                .iter()
+                .copied()
                 .take(PANE_MAX)
                 .filter_map(|id| {
                     if self.pty_terminals.is_managing(id) {
@@ -790,6 +798,79 @@ impl OperonApp {
                 now,
             );
         }
+    }
+
+    pub(crate) fn visible_sync_fingerprint(&self, focused: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = FastHasher::new();
+        focused.hash(&mut h);
+        self.tools.tmux.hash(&mut h);
+        app_theme_code(self.store.theme).hash(&mut h);
+        self.repaint.is_some().hash(&mut h);
+        self.is_layout_dragging().hash(&mut h);
+        self.workspace_initialized.hash(&mut h);
+        self.selected_session.hash(&mut h);
+        self.terminal_streams.entries.len().hash(&mut h);
+        let hash_session_id = |id: Uuid, h: &mut FastHasher| {
+            id.hash(h);
+            self.terminal_resize_requested.get(&id).hash(h);
+            self.pty_terminals.is_managing(id).hash(h);
+            self.terminal_streams.entries.contains_key(&id).hash(h);
+            self.terminal_layouts.contains_key(&id).hash(h);
+            if let Some(s) = self.store.sessions.iter().find(|s| s.id == id) {
+                std::mem::discriminant(&s.status).hash(h);
+                s.tmux_name.hash(h);
+            } else {
+                0xffu8.hash(h);
+            }
+        };
+        if !self.workspace.groups.is_empty() || self.workspace_initialized {
+            1u8.hash(&mut h);
+            let layout_groups = self.workspace.layout.sessions();
+            layout_groups.len().hash(&mut h);
+            for group_id in layout_groups {
+                group_id.hash(&mut h);
+                if let Some(g) = self.workspace.groups.iter().find(|g| g.id == group_id) {
+                    g.active.hash(&mut h);
+                    if let Some(tab) = g.tabs.get(g.active) {
+                        match tab {
+                            WorkspaceTab::Session(id) => {
+                                0u8.hash(&mut h);
+                                hash_session_id(*id, &mut h);
+                            }
+                            WorkspaceTab::Document(doc) => {
+                                1u8.hash(&mut h);
+                                doc.hash(&mut h);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(id) = self.selected_session {
+            2u8.hash(&mut h);
+            hash_session_id(id, &mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    pub(crate) fn sync_visible_sessions_and_streams_if_dirty_from_ui(&mut self, focused: bool) {
+        let can_skip = self.visible_sync_after_logic.take().is_some_and(|prev| {
+            prev == self.visible_sync_fingerprint(focused)
+                && self.terminal_input_queue.values().all(|q| q.is_empty())
+                && self.terminal_streams.cooldowns.is_empty()
+                && !self
+                    .terminal_streams
+                    .entries
+                    .values()
+                    .any(|entry| entry.done.load(Ordering::Acquire))
+        });
+        if can_skip {
+            return;
+        }
+        self.sync_visible_sessions_and_streams(focused);
+        self.visible_sync_after_logic = None;
     }
 
     pub(crate) fn drain_terminal_streams(&mut self) {
@@ -2814,16 +2895,14 @@ impl OperonApp {
     /// Steady frames where output generation/epoch and transcript identity
     /// have not changed do zero disk I/O and zero background work.
     pub(crate) fn sync_prompt_turns_from_sources(&mut self, session_id: Uuid) {
-        let Some(session) = self
+        let Some(session_idx) = self
             .store
             .sessions
             .iter()
-            .find(|session| session.id == session_id)
-            .cloned()
+            .position(|session| session.id == session_id)
         else {
             return;
         };
-        let provider = cli_provider_for_agent(&session.agent);
         let pty_epoch = self.pty_terminals.output_epoch(session_id);
         let static_gen = self
             .terminal_output_generations
@@ -2835,29 +2914,77 @@ impl OperonApp {
             || self.pty_terminals.has_live(session_id)
             || self.session_output.contains_key(&session_id);
 
-        let (
-            prev_pty,
-            prev_static,
-            prev_screen_hydrated,
-            prev_identity,
-            last_tx_output,
-            last_probe,
-            transcript_len,
-        ) = {
+        let provider;
+        let output_changed;
+        let needs_screen_hydrate;
+        let tx_provider;
+        {
+            let session = &self.store.sessions[session_idx];
+            provider = cli_provider_for_agent(&session.agent);
+            tx_provider = provider.filter(|p| {
+                matches!(
+                    p,
+                    CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini
+                )
+            });
+            if let Some(stamp) = self.prompt_hydration_stamps.get(&session_id) {
+                output_changed = pty_epoch != stamp.pty_output_epoch
+                    || static_gen != stamp.static_output_generation;
+                needs_screen_hydrate =
+                    output_changed || (!stamp.screen_hydrated && has_screen_source);
+                if !needs_screen_hydrate {
+                    let Some(tx_prov) = tx_provider else {
+                        return;
+                    };
+                    if session.native_session_path.is_none() && session.native_session_id.is_none()
+                    {
+                        return;
+                    }
+                    let identity_changed = (
+                        session.native_session_path.as_deref(),
+                        session.native_session_id.as_deref(),
+                        Some(tx_prov),
+                    ) != (
+                        stamp.native_identity.0.as_deref(),
+                        stamp.native_identity.1.as_deref(),
+                        stamp.native_identity.2,
+                    );
+                    let tx_output_changed = (pty_epoch, static_gen) != stamp.last_transcript_output;
+                    let is_live_status = matches!(
+                        session.status,
+                        SessionStatus::Active | SessionStatus::Starting | SessionStatus::Unknown
+                    );
+                    let due = stamp.last_transcript_probe.is_none()
+                        || identity_changed
+                        || (is_live_status
+                            && tx_output_changed
+                            && stamp
+                                .last_transcript_probe
+                                .is_some_and(|at| at.elapsed() >= Duration::from_millis(500)))
+                        || (is_live_status
+                            && stamp
+                                .last_transcript_probe
+                                .is_some_and(|at| at.elapsed() >= Duration::from_secs(2)));
+                    if !due
+                        || self
+                            .background_tasks
+                            .contains(&BackgroundKey::PromptTurnsHydrate(session_id))
+                    {
+                        return;
+                    }
+                }
+            } else {
+                output_changed = pty_epoch != 0 || static_gen != 0;
+                needs_screen_hydrate = output_changed || has_screen_source;
+            }
+        }
+
+        let transcript_len = {
             let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
-            (
-                stamp.pty_output_epoch,
-                stamp.static_output_generation,
-                stamp.screen_hydrated,
-                stamp.native_identity.clone(),
-                stamp.last_transcript_output,
-                stamp.last_transcript_probe,
-                stamp.transcript_len,
-            )
+            stamp.transcript_len
         };
 
-        let output_changed = pty_epoch != prev_pty || static_gen != prev_static;
-        if output_changed || (!prev_screen_hydrated && has_screen_source) {
+        if needs_screen_hydrate {
             if let Some(stamp) = self.prompt_hydration_stamps.get_mut(&session_id) {
                 stamp.pty_output_epoch = pty_epoch;
                 stamp.static_output_generation = static_gen;
@@ -2874,9 +3001,12 @@ impl OperonApp {
                     if !extracted.is_empty() {
                         let is_screen_primary =
                             matches!(provider, CliProvider::OpenCode | CliProvider::Grok);
-                        let no_transcript = transcript_len.is_none()
-                            && session.native_session_path.is_none()
-                            && session.native_session_id.is_none();
+                        let no_native_meta = {
+                            let session = &self.store.sessions[session_idx];
+                            session.native_session_path.is_none()
+                                && session.native_session_id.is_none()
+                        };
+                        let no_transcript = transcript_len.is_none() && no_native_meta;
                         let no_turns = self
                             .session_prompt_turns
                             .get(&session_id)
@@ -2903,47 +3033,71 @@ impl OperonApp {
         }
 
         // Transcript hydration (`Claude`, `Codex`, `Gemini`) runs off the draw path.
-        let Some(provider) = provider.filter(|p| {
-            matches!(
-                p,
-                CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini
-            )
-        }) else {
+        let Some(provider) = tx_provider else {
             return;
         };
-        if session.native_session_path.is_none() && session.native_session_id.is_none() {
-            return;
-        }
-        let identity = (
-            session.native_session_path.clone(),
-            session.native_session_id.clone(),
-            Some(provider),
-        );
-        let identity_changed = identity != prev_identity;
-        let tx_output_changed = (pty_epoch, static_gen) != last_tx_output;
-        let is_live_status = matches!(
-            session.status,
-            SessionStatus::Active | SessionStatus::Starting | SessionStatus::Unknown
-        );
-        let due = last_probe.is_none()
-            || identity_changed
-            || (is_live_status
-                && tx_output_changed
-                && last_probe.is_some_and(|at| at.elapsed() >= Duration::from_millis(500)))
-            || (is_live_status
-                && last_probe.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)));
-        if !due
-            || self
-                .background_tasks
-                .contains(&BackgroundKey::PromptTurnsHydrate(session_id))
-        {
-            return;
-        }
+        let (
+            has_native_meta,
+            is_live_status,
+            project_id,
+            worktree_path,
+            native_session_cwd,
+            native_path,
+            native_id,
+        ) = {
+            let session = &self.store.sessions[session_idx];
+            if session.native_session_path.is_none() && session.native_session_id.is_none() {
+                return;
+            }
+            let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
+            let identity_changed = (
+                session.native_session_path.as_deref(),
+                session.native_session_id.as_deref(),
+                Some(provider),
+            ) != (
+                stamp.native_identity.0.as_deref(),
+                stamp.native_identity.1.as_deref(),
+                stamp.native_identity.2,
+            );
+            let tx_output_changed = (pty_epoch, static_gen) != stamp.last_transcript_output;
+            let is_live_status = matches!(
+                session.status,
+                SessionStatus::Active | SessionStatus::Starting | SessionStatus::Unknown
+            );
+            let due = stamp.last_transcript_probe.is_none()
+                || identity_changed
+                || (is_live_status
+                    && tx_output_changed
+                    && stamp
+                        .last_transcript_probe
+                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(500)))
+                || (is_live_status
+                    && stamp
+                        .last_transcript_probe
+                        .is_some_and(|at| at.elapsed() >= Duration::from_secs(2)));
+            if !due
+                || self
+                    .background_tasks
+                    .contains(&BackgroundKey::PromptTurnsHydrate(session_id))
+            {
+                return;
+            }
+            (
+                true,
+                is_live_status,
+                session.project_id,
+                session.worktree_path.clone(),
+                session.native_session_cwd.clone(),
+                session.native_session_path.clone(),
+                session.native_session_id.clone(),
+            )
+        };
+        let _ = (has_native_meta, is_live_status);
 
         let (known_path, known_len, known_modified, spoken) = {
             let stamp = self.prompt_hydration_stamps.entry(session_id).or_default();
             stamp.last_transcript_probe = Some(Instant::now());
-            stamp.native_identity = identity;
+            stamp.native_identity = (native_path.clone(), native_id.clone(), Some(provider));
             stamp.last_transcript_output = (pty_epoch, static_gen);
             (
                 stamp.transcript_path.clone(),
@@ -2953,23 +3107,20 @@ impl OperonApp {
             )
         };
 
-        let mut workspaces: Vec<PathBuf> =
-            session_launch_roots(&self.store.projects, session.project_id)
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect();
-        if let Some(ref wt) = session.worktree_path {
+        let mut workspaces: Vec<PathBuf> = session_launch_roots(&self.store.projects, project_id)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if let Some(ref wt) = worktree_path {
             if !workspaces.contains(wt) {
                 workspaces.push(wt.clone());
             }
         }
-        if let Some(ref cwd) = session.native_session_cwd {
+        if let Some(ref cwd) = native_session_cwd {
             if !workspaces.contains(cwd) {
                 workspaces.push(cwd.clone());
             }
         }
-        let native_path = session.native_session_path;
-        let native_id = session.native_session_id;
 
         self.spawn_background(BackgroundKey::PromptTurnsHydrate(session_id), move || {
             let resolved_path = match provider {

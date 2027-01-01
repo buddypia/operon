@@ -598,7 +598,131 @@ pub(crate) fn fresh_launch_command(
 /// The launch options a resume will carry, named the way the launch screen
 /// named them. This is the second line of the resume verb's hover text, and it
 /// is empty when there is nothing to say.
+#[cfg(test)]
 pub(crate) fn carried_launch_option_labels(agent: &str, launch_command: &str) -> Vec<String> {
+    with_carried_launch_cache(agent, launch_command, |entry| entry.labels.clone())
+}
+
+/// Whether a resume would carry an option the launch screen made the person
+/// acknowledge in writing. The verb takes its danger treatment from this, so
+/// that a run without permission prompts is never resumed silently.
+#[cfg(test)]
+pub(crate) fn carried_launch_is_dangerous(agent: &str, launch_command: &str) -> bool {
+    with_carried_launch_cache(agent, launch_command, |entry| entry.dangerous)
+}
+
+pub(crate) fn carried_launch_resume_hint_and_danger(
+    agent: &str,
+    launch_command: &str,
+) -> (String, bool) {
+    with_carried_launch_cache(agent, launch_command, |entry| {
+        (entry.resume_hint.clone(), entry.dangerous)
+    })
+}
+
+const CARRIED_LAUNCH_CACHE_SLOTS: usize = 512;
+
+struct CarriedLaunchEntry {
+    hash: u64,
+    agent: String,
+    command: String,
+    language: Language,
+    #[cfg(test)]
+    labels: Vec<String>,
+    resume_hint: String,
+    dangerous: bool,
+    stamp: u64,
+}
+
+struct CarriedLaunchCache {
+    slots: Vec<Option<CarriedLaunchEntry>>,
+    clock: u64,
+}
+
+impl CarriedLaunchCache {
+    fn new() -> Self {
+        let mut slots = Vec::with_capacity(CARRIED_LAUNCH_CACHE_SLOTS);
+        slots.resize_with(CARRIED_LAUNCH_CACHE_SLOTS, || None);
+        Self { slots, clock: 0 }
+    }
+}
+
+std::thread_local! {
+    static CARRIED_LAUNCH_CACHE: std::cell::RefCell<CarriedLaunchCache> =
+        std::cell::RefCell::new(CarriedLaunchCache::new());
+}
+
+fn with_carried_launch_cache<R>(
+    agent: &str,
+    launch_command: &str,
+    read: impl Fn(&CarriedLaunchEntry) -> R,
+) -> R {
+    use std::hash::{Hash, Hasher};
+    let language = crate::i18n::active_language();
+    let mut h = FastHasher::new();
+    std::mem::discriminant(&language).hash(&mut h);
+    agent.hash(&mut h);
+    0xffu8.hash(&mut h);
+    launch_command.hash(&mut h);
+    let hash = h.finish();
+    let bucket = (hash as usize) & (CARRIED_LAUNCH_CACHE_SLOTS - 2);
+    let read = &read;
+
+    let hit = CARRIED_LAUNCH_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        for offset in 0..2 {
+            if let Some(entry) = &cache.slots[bucket + offset] {
+                if entry.hash == hash
+                    && entry.language == language
+                    && entry.agent == agent
+                    && entry.command == launch_command
+                {
+                    let res = read(entry);
+                    let stamp = cache.clock.wrapping_add(1);
+                    cache.clock = stamp;
+                    if let Some(entry) = &mut cache.slots[bucket + offset] {
+                        entry.stamp = stamp;
+                    }
+                    return Some(res);
+                }
+            }
+        }
+        None
+    });
+    if let Some(res) = hit {
+        return res;
+    }
+
+    let entry = compute_carried_launch_entry(hash, agent, launch_command, language);
+    let res = read(&entry);
+    CARRIED_LAUNCH_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let stamp = cache.clock.wrapping_add(1);
+        cache.clock = stamp;
+        let victim = match (&cache.slots[bucket], &cache.slots[bucket + 1]) {
+            (None, _) => bucket,
+            (_, None) => bucket + 1,
+            (Some(a), Some(b)) => {
+                if a.stamp <= b.stamp {
+                    bucket
+                } else {
+                    bucket + 1
+                }
+            }
+        };
+        let mut entry = entry;
+        entry.stamp = stamp;
+        cache.slots[victim] = Some(entry);
+    });
+    res
+}
+
+fn compute_carried_launch_entry(
+    hash: u64,
+    agent: &str,
+    launch_command: &str,
+    language: Language,
+) -> CarriedLaunchEntry {
     let carried = carried_launch_tokens(agent, launch_command);
     let flags = agent_flag_options(agent);
     let shapes = launch_option_shapes(agent);
@@ -622,8 +746,6 @@ pub(crate) fn carried_launch_option_labels(agent: &str, launch_command: &str) ->
             .find(|shape| shape.name == carried[index] && shape.takes_value)
         {
             if let Some(value) = carried.get(index + 1) {
-                // Codex spells its effort as one `-c key=value` pair, so the
-                // value a person recognises is the half after the `=`.
                 let value = value.rsplit('=').next().unwrap_or(value.as_str());
                 let named = match shape.role {
                     LaunchOptionRole::Model => Some(tf!("モデル {value}", value = value)),
@@ -633,10 +755,6 @@ pub(crate) fn carried_launch_option_labels(agent: &str, launch_command: &str) ->
                         value = value
                     )),
                     LaunchOptionRole::Effort => Some(tf!("推論の深さ {value}", value = value)),
-                    // Unreachable by construction: a refused option never
-                    // reaches the carried list. Named rather than panicked, so
-                    // that a future role added to the table cannot turn this
-                    // walk into a crash on a hover.
                     LaunchOptionRole::RefusedByResume => None,
                 };
                 labels.extend(named);
@@ -646,27 +764,26 @@ pub(crate) fn carried_launch_option_labels(agent: &str, launch_command: &str) ->
         }
         index += 1;
     }
-    labels
-}
-
-/// Whether a resume would carry an option the launch screen made the person
-/// acknowledge in writing. The verb takes its danger treatment from this, so
-/// that a run without permission prompts is never resumed silently.
-pub(crate) fn carried_launch_is_dangerous(agent: &str, launch_command: &str) -> bool {
-    let carried = carried_launch_tokens(agent, launch_command);
-    // The same question the launch screen asks, asked of the tokens the resume
-    // will actually carry. Reading only this agent's flag table missed the mode:
-    // a session launched with `--sandbox danger-full-access` is one the launch
-    // screen made a person sign for, the resume does carry it, and the restart
-    // chip drew it as ordinary.
-    //
-    // Not the custom agent, which has no chip: `carried_launch_tokens` returns
-    // nothing unless the line starts with this agent's binary, so a custom
-    // command carries nothing — and correctly, because `resume_command_with_
-    // launch_options` falls back to the bare resume for the same reason. There
-    // is nothing to be dangerous about. `cli_provider_for_agent("custom")` is
-    // `None` anyway, so no custom session is ever drawn a resume verb.
-    arguments_need_acknowledgement(carried.iter().map(String::as_str))
+    let mut resume_hint = tr("保存された会話 ID からこのセッションを再開します").to_owned();
+    if !labels.is_empty() {
+        resume_hint.push('\n');
+        resume_hint.push_str(&tf!(
+            "引き継ぐ設定: {options}",
+            options = labels.join(tr("、"))
+        ));
+    }
+    let dangerous = arguments_need_acknowledgement(carried.iter().map(String::as_str));
+    CarriedLaunchEntry {
+        hash,
+        agent: agent.to_owned(),
+        command: launch_command.to_owned(),
+        language,
+        #[cfg(test)]
+        labels,
+        resume_hint,
+        dangerous,
+        stamp: 0,
+    }
 }
 
 pub(crate) fn resolved_native_resume_command(
@@ -1328,18 +1445,131 @@ pub(crate) fn command_needs_acknowledgement(command: &str) -> bool {
 /// `carried_launch_is_dangerous` does: it holds the tokens a resume will carry,
 /// and joining them into a line for this function to split again was a `String`
 /// per session row per frame, bought for nothing.
+struct StaticLaunchToken {
+    text: &'static str,
+    dashed: bool,
+}
+
+struct DangerousModeRule {
+    mode: &'static str,
+    tokens: Vec<StaticLaunchToken>,
+}
+
+struct LaunchDangerRules {
+    dangerous_sequences: Vec<Vec<StaticLaunchToken>>,
+    dangerous_modes: Vec<DangerousModeRule>,
+    safe_flag_names: HashSet<&'static str>,
+}
+
+fn launch_danger_rules() -> &'static LaunchDangerRules {
+    static RULES: std::sync::OnceLock<LaunchDangerRules> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        let to_static = |args: &[&'static str]| -> Vec<StaticLaunchToken> {
+            launch_argument_tokens(args.iter().copied())
+                .into_iter()
+                .map(|t| StaticLaunchToken {
+                    text: t.text,
+                    dashed: t.dashed,
+                })
+                .collect()
+        };
+        let mut dangerous_sequences = Vec::new();
+        for agent in AGENTS {
+            for flag in agent_flag_options(agent) {
+                if flag.dangerous {
+                    let seq = to_static(flag.args);
+                    if !seq.is_empty() {
+                        dangerous_sequences.push(seq);
+                    }
+                }
+            }
+        }
+        for alias in DANGEROUS_ARGUMENT_ALIASES {
+            let seq = to_static(alias);
+            if !seq.is_empty() {
+                dangerous_sequences.push(seq);
+            }
+        }
+        let mut dangerous_modes = Vec::new();
+        let mut seen_modes = HashSet::new();
+        for agent in AGENTS {
+            for &mode in agent_mode_options(agent) {
+                if is_dangerous_agent_mode(mode) && seen_modes.insert(mode) {
+                    let tokens = launch_argument_tokens(std::iter::once(mode))
+                        .into_iter()
+                        .map(|t| StaticLaunchToken {
+                            text: t.text,
+                            dashed: t.dashed,
+                        })
+                        .collect();
+                    dangerous_modes.push(DangerousModeRule { mode, tokens });
+                }
+            }
+        }
+        let mut safe_flag_names = HashSet::new();
+        for agent in AGENTS {
+            for flag in agent_flag_options(agent) {
+                if !flag.dangerous {
+                    for token in launch_argument_tokens(flag.args.iter().copied()) {
+                        if token.dashed {
+                            safe_flag_names.insert(token.text);
+                        }
+                    }
+                }
+            }
+        }
+        LaunchDangerRules {
+            dangerous_sequences,
+            dangerous_modes,
+            safe_flag_names,
+        }
+    })
+}
+
 pub(crate) fn arguments_need_acknowledgement<'a>(arguments: impl Iterator<Item = &'a str>) -> bool {
-    let tokens = launch_argument_tokens(arguments);
-    // Whether the command carries this sequence, with each element required to
-    // have been written as an argument exactly when the table wrote it as one.
-    //
-    // Reading `wanted.dashed` rather than taking a flag: an entry like
-    // `["--config", "danger=true"]` is one argument and one value, and a rule
-    // that demanded a dash of both would make it permanently unmatchable — the
-    // trap the previous shape of this had, in a new spelling. It also removes
-    // the mode arm's exception, because a mode is written in the table as a bare
-    // value and so asks nothing of the token it meets.
-    let carries = |sequence: &[LaunchToken<'_>]| {
+    const INLINE_CAP: usize = 32;
+    let empty = LaunchToken {
+        text: "",
+        dashed: false,
+        short: false,
+    };
+    let mut inline = [empty; INLINE_CAP];
+    let mut inline_len = 0usize;
+    let mut overflow: Option<Vec<LaunchToken<'a>>> = None;
+
+    for raw in arguments {
+        let dashed = raw.starts_with('-');
+        let short = dashed && !raw.starts_with("--");
+        for (part, text) in raw.split('=').enumerate() {
+            let text = text.trim_start_matches('-');
+            if text.is_empty() {
+                continue;
+            }
+            let tok = LaunchToken {
+                text,
+                dashed: dashed && part == 0,
+                short: short && part == 0,
+            };
+            if let Some(vec) = overflow.as_mut() {
+                vec.push(tok);
+            } else if inline_len < INLINE_CAP {
+                inline[inline_len] = tok;
+                inline_len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(INLINE_CAP * 2);
+                vec.extend_from_slice(&inline);
+                vec.push(tok);
+                overflow = Some(vec);
+            }
+        }
+    }
+    let tokens: &[LaunchToken<'a>] = match overflow.as_deref() {
+        Some(vec) => vec,
+        None => &inline[..inline_len],
+    };
+
+    let rules = launch_danger_rules();
+    let carries = |sequence: &[StaticLaunchToken]| {
         !sequence.is_empty()
             && tokens.len() >= sequence.len()
             && tokens.windows(sequence.len()).any(|window| {
@@ -1348,43 +1578,19 @@ pub(crate) fn arguments_need_acknowledgement<'a>(arguments: impl Iterator<Item =
                 })
             })
     };
-    let carries_arguments =
-        |arguments: &[&str]| carries(&launch_argument_tokens(arguments.iter().copied()));
 
-    if AGENTS.iter().any(|agent| {
-        agent_flag_options(agent)
-            .iter()
-            .any(|flag| flag.dangerous && carries_arguments(flag.args))
-    }) || DANGEROUS_ARGUMENT_ALIASES
-        .iter()
-        .any(|alias| carries_arguments(alias))
-    {
+    if rules.dangerous_sequences.iter().any(|seq| carries(seq)) {
         return true;
     }
-    // Modes are matched as bare values, because that is how they reach a command
-    // line: `--sandbox danger-full-access` puts the value in its own token with
-    // no dash of its own.
-    if AGENTS.iter().any(|agent| {
-        agent_mode_options(agent).iter().any(|mode| {
-            is_dangerous_agent_mode(mode)
-                && (carries(&launch_argument_tokens(std::iter::once(*mode)))
-                    // clap takes `-sdanger-full-access` as readily as
-                    // `--sandbox danger-full-access`; confirmed against the
-                    // binary, which reports only the *next* argument as
-                    // unexpected. Without this the value never becomes a token
-                    // of its own and the mode arm never sees it.
-                    || tokens
-                        .iter()
-                        .filter_map(LaunchToken::attached_value)
-                        .any(|value| value == *mode))
-        })
+    if rules.dangerous_modes.iter().any(|rule| {
+        carries(&rule.tokens)
+            || tokens
+                .iter()
+                .filter_map(LaunchToken::attached_value)
+                .any(|value| value == rule.mode)
     }) {
         return true;
     }
-    // Every value up to the next argument, not the one token after the flag.
-    // `--allowed-tools` takes a list, and the spelling Claude Code's own help
-    // gives first is space-separated — so `--allowed-tools Edit Bash` handed a
-    // shell over while this looked only at `Edit`.
     if tokens.iter().enumerate().any(|(at, token)| {
         token.dashed
             && PRE_APPROVING_ARGUMENTS.contains(&token.text)
@@ -1395,48 +1601,10 @@ pub(crate) fn arguments_need_acknowledgement<'a>(arguments: impl Iterator<Item =
     }) {
         return true;
     }
-    // The net under the tables, and the one place their answer is final: a flag
-    // a table names has already been judged above, so reaching it here means the
-    // table called it safe. `--allow-dangerously-skip-permissions` only lets a
-    // person choose the escape later, and asking about it would be this
-    // application disagreeing with its own table about one flag — the shape
-    // change 036 was about. Everything else, this application has never heard
-    // of, and asking is the answer.
     tokens.iter().any(|token| {
         token.dashed
             && argument_names_a_permission_escape(token.text)
-            && !any_table_names(token.text)
-    })
-}
-
-/// Whether some flag table spells this argument. Read out of the tables rather
-/// than listed, so a flag that stops being dangerous, or starts, moves the net
-/// with it.
-fn any_table_names(argument: &str) -> bool {
-    AGENTS.iter().any(|agent| {
-        agent_flag_options(agent)
-            .iter()
-            // Only an entry that calls a flag *safe* may suppress the net. A
-            // dangerous entry has already been judged by the arm above, and if
-            // that arm missed it — a two-token dangerous flag whose first
-            // argument appears alone — suppressing here would hide it twice.
-            //
-            // No test can watch this: every dangerous entry in the tables today
-            // is a single argument, so the arm above and this filter agree on
-            // all of them and removing the filter changes nothing observable.
-            // Written for the entry that is not here yet, and said plainly so
-            // that nobody reads the guards as covering it.
-            .filter(|flag| !flag.dangerous)
-            .any(|flag| {
-                // Arguments only, and without collecting: the net asks about a
-                // dashed token, so a table's *value* — `never` in
-                // `--ask-for-approval never` — is not an answer to that question. A
-                // value that one day reads `dangerously-something` would otherwise
-                // silently suppress the net for a real flag of the same name.
-                launch_argument_tokens(flag.args.iter().copied())
-                    .into_iter()
-                    .any(|token| token.dashed && token.text == argument)
-            })
+            && !rules.safe_flag_names.contains(token.text)
     })
 }
 

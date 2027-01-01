@@ -59,6 +59,73 @@ pub(crate) fn cosine(left: &[f32], right: &[f32]) -> f32 {
     (s0 + s4) + (s1 + s5) + (s2 + s6) + (s3 + s7) + tail
 }
 
+/// Safe autovectorizable dot product on contiguous raw `f32` slices, preserving
+/// bit-identical reduction order to `cosine`.
+#[inline]
+pub(crate) fn dot_flat(left: &[f32], right: &[f32]) -> f32 {
+    cosine(left, right)
+}
+
+/// Score 4 candidate vectors against one shared `query` vector simultaneously,
+/// cutting `query` loads by 4x and breaking FMA latency chains without `unsafe`,
+/// using the exact same 8-lane accumulation tree as `cosine` for bit-identical
+/// `f32` results.
+#[inline]
+pub(crate) fn dot4_batch(
+    c0: &[f32],
+    c1: &[f32],
+    c2: &[f32],
+    c3: &[f32],
+    query: &[f32],
+) -> [f32; 4] {
+    let len = c0
+        .len()
+        .min(c1.len())
+        .min(c2.len())
+        .min(c3.len())
+        .min(query.len());
+    let mut lo0 = [0.0_f32; 4];
+    let mut hi0 = [0.0_f32; 4];
+    let mut lo1 = [0.0_f32; 4];
+    let mut hi1 = [0.0_f32; 4];
+    let mut lo2 = [0.0_f32; 4];
+    let mut hi2 = [0.0_f32; 4];
+    let mut lo3 = [0.0_f32; 4];
+    let mut hi3 = [0.0_f32; 4];
+    let (q_chunks, q_tail) = query[..len].as_chunks::<8>();
+    let (k0, t0) = c0[..len].as_chunks::<8>();
+    let (k1, t1) = c1[..len].as_chunks::<8>();
+    let (k2, t2) = c2[..len].as_chunks::<8>();
+    let (k3, t3) = c3[..len].as_chunks::<8>();
+    for ((((&a0, &a1), &a2), &a3), &q) in k0.iter().zip(k1).zip(k2).zip(k3).zip(q_chunks) {
+        for lane in 0..4 {
+            let ql = q[lane];
+            let qh = q[lane + 4];
+            lo0[lane] += a0[lane] * ql;
+            hi0[lane] += a0[lane + 4] * qh;
+            lo1[lane] += a1[lane] * ql;
+            hi1[lane] += a1[lane + 4] * qh;
+            lo2[lane] += a2[lane] * ql;
+            hi2[lane] += a2[lane + 4] * qh;
+            lo3[lane] += a3[lane] * ql;
+            hi3[lane] += a3[lane + 4] * qh;
+        }
+    }
+    let mut tail = [0.0_f32; 4];
+    for ((((&v0, &v1), &v2), &v3), &qv) in t0.iter().zip(t1).zip(t2).zip(t3).zip(q_tail) {
+        tail[0] += v0 * qv;
+        tail[1] += v1 * qv;
+        tail[2] += v2 * qv;
+        tail[3] += v3 * qv;
+    }
+    [
+        (lo0[0] + hi0[0]) + (lo0[1] + hi0[1]) + (lo0[2] + hi0[2]) + (lo0[3] + hi0[3]) + tail[0],
+        (lo1[0] + hi1[0]) + (lo1[1] + hi1[1]) + (lo1[2] + hi1[2]) + (lo1[3] + hi1[3]) + tail[1],
+        (lo2[0] + hi2[0]) + (lo2[1] + hi2[1]) + (lo2[2] + hi2[2]) + (lo2[3] + hi2[3]) + tail[2],
+        (lo3[0] + hi3[0]) + (lo3[1] + hi3[1]) + (lo3[2] + hi3[2]) + (lo3[3] + hi3[3]) + tail[3],
+    ]
+}
+
 pub(crate) fn normalised(vector: &[f32]) -> Vec<f32> {
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm == 0.0 {
