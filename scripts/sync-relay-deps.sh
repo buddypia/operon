@@ -6,10 +6,12 @@
 #   bash scripts/sync-relay-deps.sh --best-effort  warn and exit 0 on offline/missing toolchain
 #   bash scripts/sync-relay-deps.sh --dir <path>   target an explicit relay directory
 #
-# `make wt.new` runs this with --best-effort so the main checkout's existing
-# relay/node_modules stays aligned after merges that bump relay/package-lock.json.
-# All output goes to stderr so `make wt.new`'s JSON stdout stays clean.
+# `make wt.new`, `ops.mjs cleanup-worktree` (and `finalize`), and `make relay.sync`
+# run this so the main checkout's existing relay/node_modules stays aligned after
+# merges that bump relay/package-lock.json.
+# All output goes to stderr so JSON stdout callers stay clean.
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX
 
 here=$(cd "$(dirname "$0")" && pwd)
 install=0

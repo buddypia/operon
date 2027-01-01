@@ -135662,6 +135662,434 @@ pub(crate) fn relay_457_guards_against_stale_node_modules() {
     );
 }
 
+#[test]
+pub(crate) fn relay_458_trunk_sync_and_cleanup_worktree_auto_sync() {
+    use std::os::unix::fs::symlink;
+
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let ops = repository.join(".claude/scripts/create-pr/ops.mjs");
+    let sync_src = repository.join("scripts/sync-relay-deps.sh");
+    let bounded_src = repository.join("scripts/run-bounded.sh");
+    let check_deps_src = repository.join("relay/scripts/check-deps.mjs");
+
+    // 1. worktree-policy-guard.mjs allows exact `make relay.sync` on main and rejects overrides/redirects.
+    let policy_root = worktree_fixture_repository("relay-458-policy");
+    fs::create_dir_all(policy_root.join(".claude/config")).unwrap();
+    fs::copy(
+        repository.join(".claude/config/worktree-policy.json"),
+        policy_root.join(".claude/config/worktree-policy.json"),
+    )
+    .unwrap();
+    let policy_project = fs::canonicalize(&policy_root).unwrap();
+    let allowed = [
+        "make relay.sync",
+        "make relay.sync 2>&1",
+        "make -C /tmp/operon relay.sync",
+    ];
+    let denied = [
+        "make relay.sync SHELL=/tmp/sh",
+        "make relay.sync --eval=x",
+        "make --eval=x relay.sync",
+        "make relay.sync BR=feature/x",
+        "make relay.sync > out.txt",
+        "make relay.sync; cargo build",
+    ];
+    let script = format!(
+        "globalThis.__HOOK_ORCHESTRATOR__ = true;\n\
+         const {{ run: policy }} = await import({policy:?});\n\
+         const decide = (r) => r?.hookSpecificOutput?.permissionDecision || r?.decision || 'allow';\n\
+         const out = {{}};\n\
+         for (const command of {cases})\n\
+           out[command] = decide(await policy({{ tool_name: 'Bash', tool_input: {{ command }}, cwd: {project:?}, session_id: 'this-session', hook_event_name: 'PreToolUse' }}));\n\
+         console.log(JSON.stringify(out));",
+        policy = repository
+            .join(".cli/hooks/worktree-policy-guard.mjs")
+            .to_str()
+            .unwrap(),
+        cases = serde_json::to_string(&[allowed.as_slice(), denied.as_slice()].concat()).unwrap(),
+        project = policy_project.to_str().unwrap(),
+    );
+    let mut guard_cmd = node_in(&policy_project);
+    guard_cmd
+        .args(["--input-type=module", "-e", &script])
+        .stdin(Stdio::null());
+    let guard_out = run_command_with_timeout(&mut guard_cmd, NODE_HOOK_TEST_TIMEOUT);
+    discard_worktree_fixture(&policy_root);
+    let guard_out = guard_out.expect("node が見つからないか、時間内に終わりませんでした");
+    assert!(guard_out.status.success(), "{}", both_streams(&guard_out));
+    let verdicts: serde_json::Value = serde_json::from_slice(&guard_out.stdout)
+        .unwrap_or_else(|_| panic!("{}", both_streams(&guard_out)));
+    for command in allowed {
+        assert_eq!(
+            verdicts[command].as_str(),
+            Some("allow"),
+            "main で make relay.sync が拒否されました ({command}): {verdicts}"
+        );
+    }
+    for command in denied {
+        assert_eq!(
+            verdicts[command].as_str(),
+            Some("deny"),
+            "main で危険な make relay.sync 形式が通りました ({command}): {verdicts}"
+        );
+    }
+
+    // 2. Both scripts executed on main by relay.sync / wt.new / cleanup-worktree are gate-configuration.
+    let risk = fs::read_to_string(repository.join("docs/sdlc/risk.yaml")).unwrap();
+    let gate = risk
+        .lines()
+        .find(|line| line.trim_start().starts_with("gate-configuration:"))
+        .expect("docs/sdlc/risk.yaml に gate-configuration の行がありません");
+    for required_path in ["scripts/sync-relay-deps.sh", "relay/scripts/check-deps.mjs"] {
+        assert!(
+            gate.split([',', ' ', '"'])
+                .any(|entry| entry == required_path),
+            "{required_path} が gate-configuration に入っていません: {gate}"
+        );
+    }
+
+    // Helper to write relay manifests + lockfile and matching/drifted node_modules.
+    let write_relay_spec = |dir: &Path, version: &str, integrity: &str| {
+        let relay = dir.join("relay");
+        fs::create_dir_all(&relay).unwrap();
+        fs::write(
+            relay.join("package.json"),
+            format!(
+                r#"{{"name":"fixture","version":"1.0.0","devDependencies":{{"cf":"{version}"}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            relay.join("package-lock.json"),
+            format!(
+                r#"{{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{{"":{{"name":"fixture","version":"1.0.0","devDependencies":{{"cf":"{version}"}}}},"node_modules/cf":{{"version":"{version}","integrity":"{integrity}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    let seed_node_modules = |dir: &Path, version: &str, integrity: &str| {
+        let nm = dir.join("relay/node_modules");
+        fs::create_dir_all(nm.join("cf")).unwrap();
+        fs::create_dir_all(nm.join(".bin")).unwrap();
+        fs::write(nm.join(".bin/cf"), "#!/bin/sh\n").unwrap();
+        fs::write(
+            nm.join(".package-lock.json"),
+            format!(
+                r#"{{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{{"node_modules/cf":{{"version":"{version}","integrity":"{integrity}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            nm.join("cf/package.json"),
+            format!(r#"{{"name":"cf","version":"{version}","bin":{{"cf":"./bin/cf"}}}}"#),
+        )
+        .unwrap();
+    };
+    let init_fixture = |root: &Path| {
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::create_dir_all(root.join("relay/scripts")).unwrap();
+        for (src, dst) in [
+            (&sync_src, root.join("scripts/sync-relay-deps.sh")),
+            (&bounded_src, root.join("scripts/run-bounded.sh")),
+        ] {
+            fs::copy(src, &dst).unwrap();
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::copy(&check_deps_src, root.join("relay/scripts/check-deps.mjs")).unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "relay/node_modules/\n.worktrees/\n",
+        )
+        .unwrap();
+        write_relay_spec(root, "1.1.0", "sha512-v1");
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-q", "-m", "seed relay 1.1.0"]);
+        seed_node_modules(root, "1.1.0", "sha512-v1");
+    };
+    let parse_single_line_json = |output: &std::process::Output| -> serde_json::Value {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stdout.trim();
+        assert_eq!(
+            trimmed.lines().count(),
+            1,
+            "ops.mjs stdout must be single-line JSON, got: {stdout:?} (stderr: {})",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_str(trimmed)
+            .unwrap_or_else(|err| panic!("ops.mjs stdout is not valid JSON ({err}): {stdout:?}"))
+    };
+    let check_deps_passes = |root: &Path| -> bool {
+        let mut cmd = node_in(root);
+        cmd.args([
+            root.join("relay/scripts/check-deps.mjs").to_str().unwrap(),
+            "--dir",
+            root.join("relay").to_str().unwrap(),
+        ]);
+        cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    };
+    let make_fake_npm_bin = |label: &str| -> (PathBuf, PathBuf) {
+        let dir = temporary_directory(label);
+        let log = dir.join("npm-calls.log");
+        let npm = dir.join("npm");
+        fs::write(
+            &npm,
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> \"$FAKE_NPM_LOG\"\n\
+             prefix=\"\"\n\
+             prev=\"\"\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$prev\" = \"--prefix\" ]; then prefix=\"$arg\"; fi\n\
+               prev=\"$arg\"\n\
+             done\n\
+             case \" $* \" in *\" ci \"*) ;; *) echo \"expected ci\" >&2; exit 2 ;; esac\n\
+             case \" $* \" in *\" --ignore-scripts \"*) ;; *) echo \"expected --ignore-scripts\" >&2; exit 2 ;; esac\n\
+             [ -n \"$prefix\" ] || { echo \"missing --prefix\" >&2; exit 2; }\n\
+             mkdir -p \"$prefix/node_modules/cf\" \"$prefix/node_modules/.bin\"\n\
+             printf '#!/bin/sh\\n' > \"$prefix/node_modules/.bin/cf\"\n\
+             printf '{\"name\":\"fixture\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{\"node_modules/cf\":{\"version\":\"1.4.0\",\"integrity\":\"sha512-v2\"}}}\\n' > \"$prefix/node_modules/.package-lock.json\"\n\
+             printf '{\"name\":\"cf\",\"version\":\"1.4.0\",\"bin\":{\"cf\":\"./bin/cf\"}}\\n' > \"$prefix/node_modules/cf/package.json\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, log)
+    };
+    let path_with_prefix = |prefix: &Path| -> std::ffi::OsString {
+        let mut paths = vec![prefix.to_path_buf()];
+        if let Some(current) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&current));
+        }
+        std::env::join_paths(paths).unwrap()
+    };
+
+    let (fake_bin, npm_log) = make_fake_npm_bin("relay-458-fake-npm");
+    let fake_path = path_with_prefix(&fake_bin);
+
+    let root = worktree_fixture_repository_with_origin("relay-458-origin");
+    init_fixture(&root);
+    git_in(&root, &["push", "-q", "origin", "main"]);
+
+    // Subcase A: origin/main bumped to 1.4.0; cleanup-worktree fast-forwards main and auto-syncs.
+    let wt_bump = fixture_worktree(&root, "feature/bump-cf");
+    write_relay_spec(&wt_bump, "1.4.0", "sha512-v2");
+    git_in(&wt_bump, &["add", "-A"]);
+    git_in(&wt_bump, &["commit", "-q", "-m", "bump cf to 1.4.0"]);
+    git_in(&wt_bump, &["push", "-q", "origin", "feature/bump-cf:main"]);
+    let mut cmd_a = node_in(&root);
+    cmd_a
+        .env("PATH", &fake_path)
+        .env("FAKE_NPM_LOG", &npm_log)
+        .arg(&ops)
+        .args(["cleanup-worktree", "--worktree", wt_bump.to_str().unwrap()]);
+    let out_a = run_command_with_timeout(&mut cmd_a, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_a = parse_single_line_json(&out_a);
+    let npm_called_a = npm_log.exists();
+    let synced_a = check_deps_passes(&root);
+    assert!(
+        out_a.status.success()
+            && json_a["ok"] == true
+            && json_a["sync_status"] == "synced"
+            && json_a["worktree_cleaned"] == true,
+        "Subcase A failed: {json_a} / {}",
+        both_streams(&out_a)
+    );
+    assert!(
+        npm_called_a && synced_a,
+        "Subcase A did not sync relay/node_modules (npm_called={npm_called_a}, synced={synced_a})"
+    );
+    assert!(
+        json_a["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("sync-relay-deps"))),
+        "Subcase A expected sync-relay-deps notice in warnings: {json_a}"
+    );
+
+    // Subcase B: already synced -> silent no-op without calling npm.
+    let _ = fs::remove_file(&npm_log);
+    let wt_noop = fixture_worktree_with_a_commit(&root, "feature/noop");
+    git_in(&wt_noop, &["push", "-q", "origin", "feature/noop:main"]);
+    let mut cmd_b = node_in(&root);
+    cmd_b
+        .env("PATH", &fake_path)
+        .env("FAKE_NPM_LOG", &npm_log)
+        .arg(&ops)
+        .args(["cleanup-worktree", "--worktree", wt_noop.to_str().unwrap()]);
+    let out_b = run_command_with_timeout(&mut cmd_b, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_b = parse_single_line_json(&out_b);
+    assert!(
+        out_b.status.success() && json_b["ok"] == true && !npm_log.exists(),
+        "Subcase B should be a no-op when synced: {json_b}"
+    );
+    assert!(
+        !json_b["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("sync-relay-deps"))),
+        "Subcase B should not emit sync-relay-deps warnings: {json_b}"
+    );
+
+    // Subcase C: missing npm -> best-effort warning captured on stderr, cleanup still succeeds.
+    seed_node_modules(&root, "1.1.0", "sha512-v1");
+    let no_npm_bin = temporary_directory("relay-458-no-npm");
+    for tool in [
+        "bash", "sh", "node", "git", "perl", "dirname", "mktemp", "sleep", "kill", "awk", "sed",
+        "grep", "cat", "rm", "mv", "cp", "stat", "date", "tr", "tail", "head", "wc", "ls", "env",
+    ] {
+        let which = Command::new("which").arg(tool).output().unwrap();
+        if which.status.success() {
+            let target = String::from_utf8_lossy(&which.stdout).trim().to_owned();
+            if !target.is_empty() {
+                let _ = symlink(target, no_npm_bin.join(tool));
+            }
+        }
+    }
+    let wt_offline = fixture_worktree_with_a_commit(&root, "feature/offline");
+    git_in(
+        &wt_offline,
+        &["push", "-q", "origin", "feature/offline:main"],
+    );
+    let mut cmd_c = node_in(&root);
+    cmd_c.env("PATH", &no_npm_bin).arg(&ops).args([
+        "cleanup-worktree",
+        "--worktree",
+        wt_offline.to_str().unwrap(),
+    ]);
+    let out_c = run_command_with_timeout(&mut cmd_c, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_c = parse_single_line_json(&out_c);
+    let _ = fs::remove_dir_all(&no_npm_bin);
+    assert!(
+        out_c.status.success()
+            && json_c["ok"] == true
+            && json_c["sync_status"] == "synced"
+            && json_c["worktree_cleaned"] == true,
+        "Subcase C failed: {json_c} / {}",
+        both_streams(&out_c)
+    );
+    assert!(
+        json_c["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w
+                .as_str()
+                .is_some_and(|s| s.contains("npm --prefix relay ci"))),
+        "Subcase C expected remediation warning in warnings: {json_c}"
+    );
+
+    // Subcase E: dirty main -> syncMainAfterCleanup returns local_changes, relay sync is skipped.
+    let _ = fs::remove_file(&npm_log);
+    seed_node_modules(&root, "1.1.0", "sha512-v1");
+    let wt_dirty = fixture_worktree_with_a_commit(&root, "feature/dirty");
+    git_in(&wt_dirty, &["push", "-q", "origin", "feature/dirty"]);
+    fs::write(root.join("README.md"), "dirty main\n").unwrap();
+    let mut cmd_e = node_in(&root);
+    cmd_e
+        .env("PATH", &fake_path)
+        .env("FAKE_NPM_LOG", &npm_log)
+        .arg(&ops)
+        .args(["cleanup-worktree", "--worktree", wt_dirty.to_str().unwrap()]);
+    let out_e = run_command_with_timeout(&mut cmd_e, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_e = parse_single_line_json(&out_e);
+    git_in(&root, &["checkout", "--", "README.md"]);
+    assert!(
+        !out_e.status.success()
+            && json_e["ok"] == false
+            && json_e["sync_status"] == "local_changes"
+            && !npm_log.exists(),
+        "Subcase E must skip relay sync on dirty main: {json_e}"
+    );
+
+    // Subcase F: absent relay/node_modules -> skipped without calling npm.
+    let _ = fs::remove_file(&npm_log);
+    fs::remove_dir_all(root.join("relay/node_modules")).unwrap();
+    let wt_absent = fixture_worktree_with_a_commit(&root, "feature/absent");
+    git_in(&wt_absent, &["push", "-q", "origin", "feature/absent:main"]);
+    let mut cmd_f = node_in(&root);
+    cmd_f
+        .env("PATH", &fake_path)
+        .env("FAKE_NPM_LOG", &npm_log)
+        .arg(&ops)
+        .args([
+            "cleanup-worktree",
+            "--worktree",
+            wt_absent.to_str().unwrap(),
+        ]);
+    let out_f = run_command_with_timeout(&mut cmd_f, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_f = parse_single_line_json(&out_f);
+    assert!(
+        out_f.status.success()
+            && json_f["ok"] == true
+            && !npm_log.exists()
+            && !root.join("relay/node_modules").exists(),
+        "Subcase F must skip relay sync when node_modules is absent: {json_f}"
+    );
+
+    // Subcase G: scripts/sync-relay-deps.sh ignores inherited GIT_DIR / GIT_COMMON_DIR.
+    seed_node_modules(&root, "1.4.0", "sha512-v2");
+    let out_g = Command::new("bash")
+        .arg(root.join("scripts/sync-relay-deps.sh"))
+        .current_dir(&root)
+        .env("GIT_DIR", "/nonexistent-operon-git-dir")
+        .env("GIT_COMMON_DIR", "/nonexistent-operon-git-dir")
+        .output()
+        .unwrap();
+    assert!(
+        out_g.status.success() && both_streams(&out_g).trim().is_empty(),
+        "Subcase G failed (GIT_* leak): {}",
+        both_streams(&out_g)
+    );
+    discard_worktree_fixture(&root);
+
+    // Subcase D: no_remote local merge -> still auto-syncs relay/node_modules.
+    let _ = fs::remove_file(&npm_log);
+    let no_remote_root = worktree_fixture_repository("relay-458-no-remote");
+    init_fixture(&no_remote_root);
+    let wt_local = fixture_worktree(&no_remote_root, "feature/local-bump");
+    write_relay_spec(&wt_local, "1.4.0", "sha512-v2");
+    git_in(&wt_local, &["add", "-A"]);
+    git_in(&wt_local, &["commit", "-q", "-m", "local bump cf to 1.4.0"]);
+    git_in(
+        &no_remote_root,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "land local bump",
+            "feature/local-bump",
+        ],
+    );
+    let mut cmd_d = node_in(&no_remote_root);
+    cmd_d
+        .env("PATH", &fake_path)
+        .env("FAKE_NPM_LOG", &npm_log)
+        .arg(&ops)
+        .args(["cleanup-worktree", "--worktree", wt_local.to_str().unwrap()]);
+    let out_d = run_command_with_timeout(&mut cmd_d, NODE_HOOK_TEST_TIMEOUT)
+        .expect("cleanup-worktree timed out");
+    let json_d = parse_single_line_json(&out_d);
+    let npm_called_d = npm_log.exists();
+    let synced_d = check_deps_passes(&no_remote_root);
+    discard_worktree_fixture(&no_remote_root);
+    let _ = fs::remove_dir_all(&fake_bin);
+    assert!(
+        out_d.status.success()
+            && json_d["ok"] == true
+            && json_d["sync_status"] == "no_remote"
+            && json_d["worktree_cleaned"] == true
+            && npm_called_d
+            && synced_d,
+        "Subcase D failed (npm_called={npm_called_d}, synced={synced_d}): {json_d} / {}",
+        both_streams(&out_d)
+    );
+}
+
 /// Sends `event` through the bridge's own sender over a real socket and reads
 /// it back as the client would. `None` when nothing was sent; then the error
 /// the host kept is returned instead.
