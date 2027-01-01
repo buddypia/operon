@@ -35,6 +35,8 @@ const CLIENT_FINISH_PREFIX: &[u8] = concat!("operon", "-client-finish-v1\0").as_
 const PAIR_PROOF_PREFIX: &[u8] = concat!("operon", "-pair-proof-v1\0").as_bytes();
 const HKDF_INFO_H2C: &[u8] = concat!("operon", "-h2c-v1").as_bytes();
 const HKDF_INFO_C2H: &[u8] = concat!("operon", "-c2h-v1").as_bytes();
+const HKDF_INFO_RESUME: &[u8] = concat!("operon", "-resume-v1").as_bytes();
+const RESUME_MIX_PREFIX: &[u8] = concat!("operon", "-resume-mix-v1\0").as_bytes();
 
 pub(crate) fn encode_b64url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -254,6 +256,9 @@ pub(crate) struct ClientHelloMsg {
     pub(crate) mode: HandshakeMode,
     #[serde(default)]
     pub(crate) device_name: Option<String>,
+    /// Pair: this client can keep a resume secret. Session: it holds one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) resume: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +268,9 @@ pub(crate) struct ServerHelloMsg {
     pub(crate) host_eph_pub: String,
     pub(crate) host_nonce: String,
     pub(crate) host_sig: String,
+    /// Pair only: the host keeps the resume secret the client offered to keep.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) resume: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +280,10 @@ pub(crate) struct ClientFinishPayload {
     pub(crate) pair_proof: Option<String>,
     #[serde(default)]
     pub(crate) device_name: Option<String>,
+    /// Pair only: whether the client saw the host agree. Neither hello flag is
+    /// signed, so this encrypted copy is what shows that a relay changed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resume: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -346,15 +358,46 @@ pub(crate) fn compute_pair_proof(pairing_code: &[u8; 32], t1: &[u8; 32]) -> Resu
     Ok(mac.finalize().into_bytes().into())
 }
 
+/// The secret both sides keep from a pairing. It depends on the pairing code,
+/// which only the QR code carries, so a recorded reconnect stays closed even to
+/// someone who later breaks the P-256 exchange (change 459).
+pub(crate) fn derive_resume_secret(
+    t1: &[u8; 32],
+    shared_secret32: &[u8],
+    pairing_code: &[u8; 32],
+) -> Result<[u8; 32]> {
+    let mut ikm = Vec::with_capacity(shared_secret32.len() + 32);
+    ikm.extend_from_slice(shared_secret32);
+    ikm.extend_from_slice(pairing_code);
+    let hk = Hkdf::<Sha256>::new(Some(t1), &ikm);
+    ikm.zeroize();
+    let mut secret = [0u8; 32];
+    hk.expand(HKDF_INFO_RESUME, &mut secret)
+        .map_err(|_| anyhow!("hkdf expand resume failed"))?;
+    Ok(secret)
+}
+
+/// What the resume secret adds to one session's keys. A MAC rather than the
+/// secret itself, so a browser can hold the secret as a key it cannot export.
+pub(crate) fn compute_resume_mix(resume_secret: &[u8; 32], t1: &[u8; 32]) -> Result<[u8; 32]> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(resume_secret)
+        .map_err(|_| anyhow!("invalid HMAC key length"))?;
+    mac.update(RESUME_MIX_PREFIX);
+    mac.update(t1);
+    Ok(mac.finalize().into_bytes().into())
+}
+
+/// `mixed_in` is the pairing code when pairing, and the resume mix when a
+/// session has one.
 pub(crate) fn derive_session_keys(
     t1: &[u8; 32],
     shared_secret32: &[u8],
-    pairing_code: Option<&[u8; 32]>,
+    mixed_in: Option<&[u8; 32]>,
 ) -> Result<([u8; 32], [u8; 32])> {
     let mut ikm = Vec::with_capacity(shared_secret32.len() + 32);
     ikm.extend_from_slice(shared_secret32);
-    if let Some(code) = pairing_code {
-        ikm.extend_from_slice(code);
+    if let Some(secret) = mixed_in {
+        ikm.extend_from_slice(secret);
     }
     let hk = Hkdf::<Sha256>::new(Some(t1), &ikm);
     let mut k_h2c = [0u8; 32];
@@ -548,6 +591,8 @@ pub(crate) struct PendingHostHandshake {
     pub(crate) device_name: String,
     t1: [u8; 32],
     pairing_code: Option<[u8; 32]>,
+    /// Pair only, and only for a client that offered to keep it.
+    resume_secret: Option<[u8; 32]>,
     session: Option<E2eeSession>,
 }
 
@@ -557,6 +602,9 @@ impl Drop for PendingHostHandshake {
         if let Some(code) = &mut self.pairing_code {
             code.zeroize();
         }
+        if let Some(secret) = &mut self.resume_secret {
+            secret.zeroize();
+        }
     }
 }
 
@@ -564,6 +612,11 @@ impl PendingHostHandshake {
     pub(crate) fn pairing_code(&self) -> Option<&[u8; 32]> {
         self.pairing_code.as_ref()
     }
+
+    pub(crate) fn resume_secret(&self) -> Option<&[u8; 32]> {
+        self.resume_secret.as_ref()
+    }
+
     pub(crate) fn accept_client_hello(
         identity: &HostIdentity,
         hello: &ClientHelloMsg,
@@ -601,12 +654,12 @@ impl PendingHostHandshake {
         let (client_eph_pub, client_eph_pub65) = decode_p256_public_key_65(&hello.client_eph_pub)?;
         let client_nonce = decode_nonce_32(&hello.client_nonce)?;
 
-        let pairing_code = match hello.mode {
+        let (pairing_code, mut known_resume_secret) = match hello.mode {
             HandshakeMode::Pair => {
                 let offer = active_offer
                     .filter(|o| o.is_active(now_secs))
                     .ok_or_else(|| anyhow!("no active pairing offer"))?;
-                Some(offer.pairing_code)
+                (Some(offer.pairing_code), None)
             }
             HandshakeMode::Session => {
                 let known = paired_devices
@@ -619,7 +672,18 @@ impl PendingHostHandshake {
                 if known.public_key_b64 != hello.client_pub {
                     return Err(anyhow!("client public key mismatch"));
                 }
-                None
+                // Never fall back: a relay that drops the flag would otherwise
+                // choose the weaker keys for both sides.
+                match (&known.resume_secret, hello.resume) {
+                    (Some(secret), true) => (None, Some(secret.to_bytes()?)),
+                    (None, false) => (None, None),
+                    (Some(_), false) => {
+                        return Err(anyhow!("client did not use its resume secret"));
+                    }
+                    (None, true) => {
+                        return Err(anyhow!("no resume secret for this client; pair again"));
+                    }
+                }
             }
         };
 
@@ -647,8 +711,23 @@ impl PendingHostHandshake {
             host_eph_secret.to_nonzero_scalar(),
             client_eph_pub.as_affine(),
         );
-        let (mut k_h2c, mut k_c2h) =
-            derive_session_keys(&t1, &shared.raw_secret_bytes()[..], pairing_code.as_ref())?;
+        let shared_bytes = shared.raw_secret_bytes();
+        let mut resume_mix = known_resume_secret
+            .as_ref()
+            .map(|secret| compute_resume_mix(secret, &t1))
+            .transpose()?;
+        known_resume_secret.zeroize();
+        let (mut k_h2c, mut k_c2h) = derive_session_keys(
+            &t1,
+            &shared_bytes[..],
+            pairing_code.as_ref().or(resume_mix.as_ref()),
+        )?;
+        resume_mix.zeroize();
+        let resume_secret = pairing_code
+            .as_ref()
+            .filter(|_| hello.resume)
+            .map(|code| derive_resume_secret(&t1, &shared_bytes[..], code))
+            .transpose()?;
 
         let device_name = hello
             .device_name
@@ -665,6 +744,7 @@ impl PendingHostHandshake {
             host_eph_pub: encode_b64url(&host_eph_pub65),
             host_nonce: encode_b64url(&host_nonce),
             host_sig: encode_b64url(&host_sig.to_bytes()),
+            resume: resume_secret.is_some(),
         };
         let session = E2eeSession::new_host(identity.channel_id.clone(), k_h2c, k_c2h, 0);
         k_h2c.zeroize();
@@ -677,6 +757,7 @@ impl PendingHostHandshake {
             device_name,
             t1,
             pairing_code,
+            resume_secret,
             session: Some(session),
         };
         Ok((server_hello, pending))
@@ -715,6 +796,9 @@ impl PendingHostHandshake {
             if proof_bytes.len() != 32 || !bool::from(expected.ct_eq(&proof_bytes)) {
                 return Err(anyhow!("invalid pair_proof"));
             }
+            if finish.resume != self.resume_secret.is_some().then_some(true) {
+                return Err(anyhow!("resume offer was changed on the way"));
+            }
         }
 
         let name = finish
@@ -740,10 +824,32 @@ pub(crate) struct ClientHandshake {
     mode: HandshakeMode,
     pairing_code: Option<[u8; 32]>,
     device_name: String,
+    /// What this client does about the resume secret: a client from before
+    /// change 459 says nothing.
+    resume: ClientResume,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum ClientResume {
+    Silent,
+    Offer,
+    Hold([u8; 32]),
 }
 
 #[cfg(test)]
 impl ClientHandshake {
+    /// Joins change 459: offers to keep a secret when pairing, uses the held
+    /// one in a session.
+    pub(crate) fn with_resume(
+        (mut hello, mut state): (ClientHelloMsg, Self),
+        resume: ClientResume,
+    ) -> (ClientHelloMsg, Self) {
+        hello.resume = !matches!(resume, ClientResume::Silent);
+        state.resume = resume;
+        (hello, state)
+    }
+
     pub(crate) fn start(
         channel_id: String,
         host_pub65: Vec<u8>,
@@ -800,6 +906,7 @@ impl ClientHandshake {
             client_nonce: encode_b64url(&client_nonce),
             mode,
             device_name: Some(device_name.clone()),
+            resume: false,
         };
         let state = Self {
             channel_id,
@@ -811,6 +918,7 @@ impl ClientHandshake {
             mode,
             pairing_code,
             device_name,
+            resume: ClientResume::Silent,
         };
         (hello, state)
     }
@@ -819,6 +927,14 @@ impl ClientHandshake {
         &self,
         server_hello: &ServerHelloMsg,
     ) -> Result<(EncryptedEnvelope, E2eeSession)> {
+        let (env, session, _) = self.finish_keeping_resume(server_hello)?;
+        Ok((env, session))
+    }
+
+    pub(crate) fn finish_keeping_resume(
+        &self,
+        server_hello: &ServerHelloMsg,
+    ) -> Result<(EncryptedEnvelope, E2eeSession, Option<[u8; 32]>)> {
         if server_hello.msg_type != "server_hello" {
             return Err(anyhow!("unexpected server_hello message type"));
         }
@@ -863,11 +979,23 @@ impl ClientHandshake {
             self.client_eph_secret.to_nonzero_scalar(),
             host_eph_pub.as_affine(),
         );
+        let shared_bytes = shared.raw_secret_bytes();
+        let resume_mix = match self.resume {
+            ClientResume::Hold(secret) => Some(compute_resume_mix(&secret, &t1)?),
+            ClientResume::Silent | ClientResume::Offer => None,
+        };
         let (k_h2c, k_c2h) = derive_session_keys(
             &t1,
-            &shared.raw_secret_bytes()[..],
-            self.pairing_code.as_ref(),
+            &shared_bytes[..],
+            self.pairing_code.as_ref().or(resume_mix.as_ref()),
         )?;
+        let offered = matches!(self.resume, ClientResume::Offer);
+        let resume_secret = self
+            .pairing_code
+            .as_ref()
+            .filter(|_| offered && server_hello.resume)
+            .map(|code| derive_resume_secret(&t1, &shared_bytes[..], code))
+            .transpose()?;
 
         let mut session = E2eeSession::new_client(self.channel_id.clone(), k_h2c, k_c2h, 0);
         let finish_msg = compute_client_finish_message(&t1);
@@ -882,8 +1010,9 @@ impl ClientHandshake {
             client_sig: encode_b64url(&client_sig.to_bytes()),
             pair_proof,
             device_name: Some(self.device_name.clone()),
+            resume: offered.then_some(resume_secret.is_some()),
         };
         let finish_env = session.encrypt_json(&payload)?;
-        Ok((finish_env, session))
+        Ok((finish_env, session, resume_secret))
     }
 }

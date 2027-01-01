@@ -147,8 +147,40 @@ export async function computePairProof(pairingCode32, t1) {
   return new Uint8Array(mac);
 }
 
-export async function deriveSessionKeys(t1, sharedSecret32, pairingCode32 = null) {
-  const ikm = pairingCode32 ? concatBytes([sharedSecret32, pairingCode32]) : new Uint8Array(sharedSecret32);
+/**
+ * The secret a pairing leaves on both sides, as an HMAC key this page can use
+ * but not read. It depends on the pairing code, which only the QR code carries,
+ * so breaking the P-256 exchange later does not open a recorded reconnect.
+ */
+export async function deriveResumeKey(t1, sharedSecret32, pairingCode32) {
+  const ikm = concatBytes([sharedSecret32, pairingCode32]);
+  try {
+    const baseKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: t1, info: TE.encode("operon-resume-v1") },
+      baseKey,
+      { name: "HMAC", hash: "SHA-256", length: 256 },
+      false,
+      ["sign"],
+    );
+  } finally {
+    ikm.fill(0);
+  }
+}
+
+/** What the resume key adds to one session's keys. */
+export async function computeResumeMix(resumeKey, t1) {
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    resumeKey,
+    concatBytes([TE.encode("operon-resume-mix-v1\0"), t1]),
+  );
+  return new Uint8Array(mac);
+}
+
+/** `mixedIn32` is the pairing code when pairing, and the resume mix when a session has one. */
+export async function deriveSessionKeys(t1, sharedSecret32, mixedIn32 = null) {
+  const ikm = mixedIn32 ? concatBytes([sharedSecret32, mixedIn32]) : new Uint8Array(sharedSecret32);
   try {
     const baseKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
     const h2cBits = await crypto.subtle.deriveBits(
@@ -309,6 +341,7 @@ export async function startClientHandshake({
   mode,
   pairingCode32 = null,
   deviceName = "Mobile Browser",
+  resumeKey = null,
   ephemeralPair = null,
   clientNonce = null,
 }) {
@@ -328,6 +361,8 @@ export async function startClientHandshake({
     mode,
     device_name: deviceName,
   };
+  // Pairing: this client can keep a resume key. Session: it holds one.
+  if (mode === "pair" || resumeKey) hello.resume = true;
 
   return {
     hello,
@@ -387,14 +422,24 @@ export async function startClientHandshake({
       );
       let kH2c;
       let kC2h;
+      let newResumeKey = null;
+      let resumeMix = null;
       try {
+        if (mode === "session" && resumeKey) {
+          resumeMix = await computeResumeMix(resumeKey, t1);
+        }
         ({ kH2c, kC2h } = await deriveSessionKeys(
           t1,
           sharedBytes,
-          mode === "pair" ? pairingCode32 : null,
+          mode === "pair" ? pairingCode32 : resumeMix,
         ));
+        // An older Mac does not answer the offer, and would not know the key.
+        if (mode === "pair" && pairingCode32 && serverHello.resume === true) {
+          newResumeKey = await deriveResumeKey(t1, sharedBytes, pairingCode32);
+        }
       } finally {
         sharedBytes.fill(0);
+        resumeMix?.fill(0);
       }
 
       let session;
@@ -415,13 +460,16 @@ export async function startClientHandshake({
           ? toBase64Url(await computePairProof(pairingCode32, t1))
           : null;
 
-      const finishEnv = await session.encryptJson({
+      const finish = {
         client_sig: toBase64Url(new Uint8Array(clientSigBuf)),
         pair_proof: pairProof,
         device_name: deviceName,
-      });
+      };
+      // Encrypted, so the Mac learns here if a relay changed either hello.
+      if (mode === "pair") finish.resume = newResumeKey !== null;
+      const finishEnv = await session.encryptJson(finish);
 
-      return { finishEnv, session };
+      return { finishEnv, session, resumeKey: newResumeKey };
     },
   };
 }

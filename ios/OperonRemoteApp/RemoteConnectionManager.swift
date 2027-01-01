@@ -896,6 +896,7 @@ final class RemoteConnectionManager: ObservableObject {
                 clientPrivateKey: identity.signingKey,
                 mode: mode,
                 pairingCode32: pairingCode32,
+                resumeSecret32: try host.resumeSecretB64.map { try Data(base64UrlEncoded: $0) },
                 deviceName: host.deviceName
             )
         } catch {
@@ -968,9 +969,10 @@ final class RemoteConnectionManager: ObservableObject {
 
                 if msgType == "server_hello", e2eeSession == nil {
                     let serverHello = try JSONDecoder().decode(ServerHelloMsg.self, from: data)
-                    let (finishEnv, session) = try handshake.finish(serverHello)
+                    let (finishEnv, session, resumeSecret) = try handshake.finish(serverHello)
                     e2eeSession = session
                     if mode == .pair {
+                        workingHost.resumeSecretB64 = resumeSecret?.base64UrlEncodedString()
                         try keychain.savePairedHost(workingHost)
                         self.pairedHost = workingHost
                     }
