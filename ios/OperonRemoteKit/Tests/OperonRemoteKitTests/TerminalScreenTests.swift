@@ -133,8 +133,6 @@ final class TerminalScreenTests: XCTestCase {
         XCTAssertFalse(screen.isAlternate)
     }
 
-    /// A colour left on at the end of a line goes on below it, across the
-    /// boundary between what scrolled out and what is live.
     func testTrailingBlankLinesAreNotShown() {
         func shown(_ capture: String) -> TerminalFrame {
             var screen = TerminalScreen()
@@ -153,6 +151,8 @@ final class TerminalScreenTests: XCTestCase {
         XCTAssertEqual(shown("prompt\n\u{1B}[44m   \u{1B}[0m\n\n").rows.count, 2)
     }
 
+    /// A colour left on at the end of a line goes on below it, across the
+    /// boundary between what scrolled out and what is live.
     func testStyleCarriesOnFromTheLinesAbove() {
         var screen = TerminalScreen()
         let block = (1...40).map { "row \($0)" }

@@ -46,7 +46,7 @@
 # The screens of both builds were compared picture by picture on an iPhone and
 # on an iPad; pairing, a dropped connection and the reconnect with the secret of
 # change 459 were run against the stand-in Mac.
-digest: "fd132f68b59f1bff"
+digest: "772f3af4bbb9a3f6"
 
 obligations:
   - F1 empirical-test :: cargo test --locked remote_464_
