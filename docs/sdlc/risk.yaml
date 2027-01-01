@@ -65,7 +65,10 @@ surfaces:
   # gate runs goes through them: a script that stopped exec-ing, or lost the
   # exit status, would turn the suite green for every gate, and no test inside
   # the suite could notice (change 380, #61).
-  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/check-public.py,scripts/publish-release.sh,scripts/ci-reuse.py,scripts/check-landing.sh,scripts/check-records.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml"
+  # scripts/sync-relay-deps.sh and relay/scripts/check-deps.mjs are here because
+  # `make relay.sync` (admitted on main by trunk_bash_allowlist), `make wt.new`,
+  # and `ops.mjs cleanup-worktree` run them on the main checkout (change 458).
+  gate-configuration: "high paused no .claude/settings.json,.claude/hooks,.claude/hooks.json,.claude/config,.claude/scripts,.cli,.codex/hooks.json,.githooks,.github/workflows,scripts/check-review.sh,docs/sdlc/verification-methods.yaml,scripts/run-obligations.sh,scripts/check-release-preconditions.sh,scripts/ci-verified.sh,scripts/check-public.py,scripts/publish-release.sh,scripts/ci-reuse.py,scripts/check-landing.sh,scripts/check-records.sh,scripts/run-bounded.sh,scripts/check-readiness.sh,docs/sdlc/routes.yaml,docs/sdlc/risk.yaml,scripts/check-approvals.sh,scripts/backlog.py,scripts/suite-tmux.sh,.cargo/config.toml,scripts/sync-relay-deps.sh,relay/scripts/check-deps.mjs"
 
   # Local-first is a promise a dependency can break on its own.
   dependencies: "high paused no Cargo.toml,Cargo.lock"

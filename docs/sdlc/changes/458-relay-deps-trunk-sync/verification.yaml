@@ -1,0 +1,10 @@
+digest: "db29158c492e314e"
+# Evidence for change 458: allow make relay.sync on main, auto-sync relay deps in ops cleanup, and protect sync scripts as gate-configuration.
+
+obligations:
+  - R1 empirical-test :: cargo test --locked relay_458_trunk_sync_and_cleanup_worktree_auto_sync
+  - R2 empirical-test :: cargo test --locked the_trunk_allowlist_and_the_ownership_check_are_switched_on_here
+  - R3 empirical-test :: cargo test --locked cleanup_removes_a_merged_worktree_in_a_repository_with_no_remote
+  - R4 empirical-test :: cargo test --locked every_risk_surface_names_paths_that_exist
+  - R5 empirical-test :: cargo test --locked relay_457_guards_against_stale_node_modules
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/458-relay-deps-trunk-sync/mutations.py

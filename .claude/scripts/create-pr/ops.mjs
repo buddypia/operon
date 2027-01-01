@@ -29,7 +29,7 @@
  *   cmdFinalize / cmdCleanupWorktree automatically remove the flag upon completion.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { basename, join, resolve, dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -988,7 +988,10 @@ function cmdFinalize() {
       sync_status: 'ff_failed',
     };
   }
-  return { ok: true, sync_status: 'synced' };
+  const warnings = syncRelayDepsBestEffort(PROJECT_DIR);
+  return warnings.length > 0
+    ? { ok: true, sync_status: 'synced', warnings }
+    : { ok: true, sync_status: 'synced' };
 }
 
 // ═ Mode B: Worktree ═
@@ -2371,6 +2374,38 @@ function syncMainAfterCleanup(worktreeCleaned, warnings) {
 }
 
 /**
+ * Best-effort resync of an already-installed relay/node_modules after main advances.
+ * Uses spawnSync so stderr notices/warnings from `sync-relay-deps.sh --best-effort`
+ * are captured even on exit 0 while keeping ops.mjs stdout strictly single-line JSON.
+ */
+export function syncRelayDepsBestEffort(projectDir = PROJECT_DIR) {
+  const syncScript = join(projectDir, 'scripts', 'sync-relay-deps.sh');
+  const relayDir = join(projectDir, 'relay');
+  if (!existsSync(syncScript) || !existsSync(join(relayDir, 'node_modules'))) return [];
+  try {
+    const res = spawnSync('bash', [syncScript, '--best-effort', '--dir', relayDir], {
+      cwd: projectDir,
+      encoding: 'utf8',
+      timeout: 150_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: withoutInheritedRepository(),
+    });
+    const messages = [res.stderr, res.stdout]
+      .flatMap((stream) => String(stream || '').split(/\r?\n/))
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (res.error) {
+      messages.push(`relay deps sync failed: ${res.error.message}`);
+    } else if (res.status !== 0) {
+      messages.push(`relay deps sync exited with status ${res.status ?? 'signal'}`);
+    }
+    return messages;
+  } catch (e) {
+    return [`relay deps sync failed: ${e.message}`];
+  }
+}
+
+/**
  * Path compared resolved through symlinks (git prints /private/var where a caller may say /var) and,
  * via `.native`, in the filesystem's own case, so a case-differing path to a real worktree matches
  * on a case-insensitive filesystem. A path that no longer exists keeps its missing tail and resolves
@@ -2565,10 +2600,10 @@ function cmdCleanupWorktree(args, { verifiedMerged = false } = {}) {
 
   clearWorktreeFromContext(wtPath, warnings);
 
-  return (
-    syncMainAfterCleanup(worktreeCleaned, warnings) ??
-    { ok: true, sync_status: 'synced', worktree_cleaned: worktreeCleaned, warnings }
-  );
+  const syncResult = syncMainAfterCleanup(worktreeCleaned, warnings);
+  if (syncResult && syncResult.ok !== true) return syncResult;
+  warnings.push(...syncRelayDepsBestEffort(PROJECT_DIR));
+  return syncResult ?? { ok: true, sync_status: 'synced', worktree_cleaned: worktreeCleaned, warnings };
 }
 
 export function cmdResetHistory() {
