@@ -24,6 +24,7 @@
 21. 「モデル」 is chosen beside the agent, under 「アカウント」 and outside the folded section, for every agent that takes a model (`agent_accepts_model`). The field names the model in use with its `--model` value beside it, 「既定（CLI に任せる）」 when the CLI is left to choose. Pressing it opens one list, shared with the Handoff card and the + menu: a search field, 「既定（CLI に任せる）」, then the models under the sections their CLI files them in. Claude Code has no command that lists its models, so each alias (`fable`, `opus`, `sonnet`, `haiku`) is named by the newest version in the price table (`MODEL_PRICING`) under 「最新」 and still started by the alias; the two versions before each are offered by full ID under 「以前のバージョン」. A CLI that serves several vendors is filed by vendor. A list longer than 8 is led by up to 3 「最近使ったモデル」. Typing narrows the list by name, ID or description, and what is typed — one safe word no CLI listed — can be used as the ID. ↑↓ and Enter choose from the keyboard; 「モデル一覧を再取得」 fetches the lists again. Pinned by `picker_373_claude_aliases_are_named_by_their_newest_version`, `picker_373_rows_are_sectioned_searched_and_led_by_recent_models`, `picker_373_what_is_typed_can_be_used_as_an_id`, `picker_373_the_launch_sheet_chooses_a_model_beside_the_agent`, `picker_373_a_typed_id_is_chosen_from_the_keyboard`, `picker_373_the_plus_menu_lists_models_and_starts_the_one_chosen`.
 22. Change 410. The launch sheet's project picker places 「フォルダなしで作成…」 (`LaunchProjectPick::NewPathless`) before 「プロジェクトを追加…」, and the last row of the sheet without a project offers 「フォルダなしで作成…」 (behaviour 3). When a pathless project is selected, 「作業場所」 shows 「ホームフォルダ（~）」 with 「フォルダ未設定」, and Git/folder-only controls (arena, GitHub Issue fetch, `@` context mentions and autocomplete) are omitted.
 23. Change 429. `AgentModelCatalog::start_refresh` runs per-CLI discovery in parallel via `std::thread::scope`, and `AgentModelCatalog::revision` increments whenever `poll` (or `set_for_test`) updates the catalog so callers such as `sync_remote_bridge` publish freshly discovered models without waiting for the next snapshot interval. Pinned by `remote_429_get_terminal_history_and_refresh_models_permissions`.
+24. Change 454. Default numbered session names (`next_session_name`, `unused_session_name`, `session_name_number`) allocate the smallest unused number starting from 1 within the project across all UI languages (trimming surrounding whitespace when parsing saved names), avoiding collisions with every session record still in `store.sessions` — open tabs, closed-tab/background live sessions, archived sessions, and ended historical records — and reusing a number only after the session holding it is deleted/pruned or renamed. Pinned by `session_454_avoids_background_and_hidden_session_names`, `session_reuses_closed_numbers`, and `session_253_numbered_defaults`.
 
 ## States
 - tmux missing: launch and 「ターミナルだけ開く」 are refused with the reason; the + menu still lists 「ターミナル」 and reports the missing tmux when chosen.
@@ -44,6 +45,7 @@
 
 ## Code and tests
 - Symbols:
+  - `src/app.rs::next_session_name`, `unused_session_name`, `session_name_number`: default numbered session name allocation and cross-language parsing.
   - `src/app/screens.rs::ui_launch_sheet`: the sheet, Esc and ⌘↩ handling.
   - `src/ui/dialog.rs::dialog`, `dialog_title`, `dialog_buttons`: the frame, title line and button row every sheet shares.
   - `src/app/screens.rs::ui_launch_form`, `ui_launch_options`, `ui_launch_footer`: form, option pickers, footer.
@@ -63,6 +65,7 @@
   - `src/util.rs::arena_candidates`, `parallel_arena_agents`, `arena_worktree_branch_name`: the arena's agents and branches.
   - `src/config.rs::PROMPT_TEMPLATES_RELATIVE_DIR`, `LAUNCH_EXTRA_ARGS_MAX_CHARS`: template directory and argument ceiling.
 - Tests:
+  - `session_253_numbered_defaults`, `session_reuses_closed_numbers`, `session_454_avoids_background_and_hidden_session_names`: default numbered session naming avoiding background, closed-tab, archived, and ended historical sessions while reusing deleted or renamed numbers from 1.
   - `the_launch_screen_offers_every_mode_and_switch_the_agent_has`: catalogue on screen.
   - `a_dangerous_switch_cannot_be_launched_without_the_acknowledgement`: danger gate.
   - `a_dangerous_switch_typed_into_a_custom_command_still_asks`: custom command gate.
