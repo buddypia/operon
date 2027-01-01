@@ -35,6 +35,7 @@ impl OperonApp {
             || self.pr_feedback_modal.is_some()
             || self.pending_run_script.is_some()
             || self.pending_port_stop.is_some()
+            || self.pending_session_stop.is_some()
             || self.knowledge.promotion_draft.is_some()
     }
 
@@ -78,6 +79,7 @@ impl OperonApp {
         self.ui_pr_feedback_modal(ctx, palette);
         self.ui_run_script_modal(ctx, palette);
         self.ui_port_stop_modal(ctx, palette);
+        self.ui_session_stop_modal(ctx, palette);
         self.ui_knowledge_promote_modal(ctx, palette);
         if self.dialog_is_open() {
             self.keyboard_before_dialog.get_or_insert(keyboard);
@@ -676,6 +678,281 @@ impl OperonApp {
                     p0 = RUN_SCRIPT_RELATIVE_PATH
                 ));
             }
+        }
+    }
+
+    /// Ask for confirmation before stopping a running session from the UI.
+    /// Non-active sessions delegate directly so existing refusal notices stay
+    /// intact, and already-pending cancellations retry without re-asking.
+    pub(crate) fn request_stop_session(&mut self, session_id: Uuid) {
+        let Some(session) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        if session.status != SessionStatus::Active {
+            self.stop_session(session_id);
+            return;
+        }
+        if self
+            .background_tasks
+            .contains(&BackgroundKey::SessionStop(session_id))
+            || ((self.idle_stop_running() || self.auto_idle_stop_running())
+                && self.cancellation_pending(session_id))
+        {
+            return;
+        }
+        if self.cancellation_pending(session_id) {
+            self.stop_session(session_id);
+            return;
+        }
+        self.pending_session_stop = Some(session_id);
+    }
+
+    /// Confirmation modal shown before stopping a running session: session
+    /// identity, live state, contextual interruption/port/dependency/pin
+    /// warnings, and whether the conversation can be resumed from History.
+    pub(crate) fn ui_session_stop_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(session_id) = self.pending_session_stop else {
+            return;
+        };
+        let Some(session) = self
+            .store
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .cloned()
+        else {
+            self.pending_session_stop = None;
+            return;
+        };
+        if session.status != SessionStatus::Active || self.cancellation_pending(session_id) {
+            self.pending_session_stop = None;
+            return;
+        }
+        let title = self.shown_title(&session);
+        let status_kind = self.session_status_kind_for(&session);
+        let status_view = session_status_view(&self.store.sessions, &session, status_kind);
+        let project_name = self
+            .store
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .map(session_order::project_display_name)
+            .unwrap_or_default();
+        let agent_label = agent_choice_copy(&session.agent).0;
+        let account = self
+            .accounts
+            .account_of_session(session.id)
+            .and_then(|id| self.accounts.get(id))
+            .cloned();
+        let mut own_ports: Vec<u16> = self
+            .session_ports(&session)
+            .own
+            .into_iter()
+            .map(|entry| entry.port.port)
+            .collect();
+        own_ports.sort_unstable();
+        own_ports.dedup();
+        let port_list = own_ports
+            .iter()
+            .map(|port| format!(":{port}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let dependent_count = queued_dependency_count(&self.store.sessions, session.id);
+        let pinned = self.is_session_pinned(session.id);
+        let resumable = session.native_session_id.is_some();
+        let interruption_warning = match status_view.kind {
+            SessionStatusKind::Working => Some(tr(
+                "エージェントが応答を生成中です。終了すると進行中の処理が中断されます。",
+            )),
+            SessionStatusKind::RunningCommand => Some(tr(
+                "ターミナルでコマンドを実行中です。終了すると実行中のプロセスが中断されます。",
+            )),
+            SessionStatusKind::Waiting => Some(tr(
+                "エージェントが回答を待っています。終了すると現在のやり取りが中断されます。",
+            )),
+            SessionStatusKind::Running => Some(tr(
+                "ターミナルが稼働中です。終了すると実行中のプロセスが中断されます。",
+            )),
+            _ => None,
+        };
+        let mut close = dialog_escape(ctx, "session-stop");
+        let mut confirmed = false;
+        dialog(ctx, palette, "session-stop", DIALOG_WIDTH, |ui| {
+            close |= dialog_title(
+                ui,
+                palette,
+                DialogMark::Plain,
+                tr("セッションを終了しますか？"),
+                |_| {},
+            );
+            ui.add_space(SPACE_SM);
+            dialog_body(ui, f32::INFINITY, |ui| {
+                card_frame(palette).fill(palette.card).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        session_badge_with_account(
+                            ui,
+                            palette,
+                            &session.agent,
+                            status_view.kind,
+                            18.0,
+                            palette.card,
+                            account.as_ref(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            status_chip(ui, &status_view, 12.5, palette);
+                            ui.add_space(SPACE_SM);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&title)
+                                                .size(15.0)
+                                                .strong()
+                                                .color(palette.text_strong),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&title);
+                                },
+                            );
+                        });
+                    });
+                    ui.add_space(SPACE_XS);
+                    ui.horizontal_wrapped(|ui| {
+                        let mut has_fact = false;
+                        let mut push_fact = |ui: &mut egui::Ui, text: &str, color: Color32| {
+                            if has_fact {
+                                meta_fact(ui, palette, text, color);
+                            } else {
+                                ui.label(RichText::new(text).size(12.0).color(color));
+                                has_fact = true;
+                            }
+                        };
+                        if !project_name.is_empty() {
+                            push_fact(ui, &project_name, palette.text_muted);
+                        }
+                        push_fact(ui, agent_label, palette.text_muted);
+                        if let Some(account) = &account {
+                            push_fact(ui, &account.name, account.ink(palette));
+                        }
+                        if let Some(branch) = &session.branch {
+                            push_fact(ui, &format!("{ICON_BRANCH} {branch}"), palette.branch);
+                        }
+                    });
+                    if let Some(path) = &session.worktree_path {
+                        ui.add_space(SPACE_XS);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(friendly_path(path))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(palette.text_faint),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(path.display().to_string());
+                    }
+                });
+                if let Some(warning) = interruption_warning {
+                    ui.add_space(SPACE_SM);
+                    banner(ui, palette, ICON_ATTENTION, palette.warning, warning);
+                }
+                if !own_ports.is_empty() {
+                    ui.add_space(SPACE_SM);
+                    banner(
+                        ui,
+                        palette,
+                        ICON_ATTENTION,
+                        palette.warning,
+                        &tf!(
+                            "このフォルダでポート（{ports}）が稼働しています。終了するとサーバーも止まる場合があります。",
+                            ports = port_list
+                        ),
+                    );
+                }
+                if dependent_count > 0 {
+                    ui.add_space(SPACE_SM);
+                    banner(
+                        ui,
+                        palette,
+                        ICON_ATTENTION,
+                        palette.warning,
+                        &tf!(
+                            "このセッションの完了を待つ順番待ちセッションが {count} 件あります。終了するとブロック状態になります。",
+                            count = dependent_count
+                        ),
+                    );
+                }
+                if pinned {
+                    ui.add_space(SPACE_SM);
+                    banner(
+                        ui,
+                        palette,
+                        ICON_NOTICE,
+                        palette.info,
+                        tr("このセッションはピン留めされています。終了してもタブは開いたまま残ります。"),
+                    );
+                }
+                ui.add_space(SPACE_SM);
+                if resumable {
+                    banner(
+                        ui,
+                        palette,
+                        ICON_NOTICE,
+                        palette.info,
+                        tr("会話履歴は保存されており、あとから「履歴」から再開できます。ファイルや worktree は削除されません。"),
+                    );
+                } else if session.agent == "terminal" {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                "ターミナルプロセスを終了します。フォルダ内のファイルや worktree はそのまま残ります。",
+                            ))
+                            .size(12.5)
+                            .color(palette.text_muted),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                "実行中の CLI を終了します。ファイルや worktree はそのまま残りますが、会話 ID がないため履歴からは再開できません。",
+                            ))
+                            .size(12.5)
+                            .color(palette.text_muted),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+            dialog_rule(ui, palette);
+            let (_, (pressed, cancelled)) = dialog_buttons(
+                ui,
+                |_| {},
+                |ui| {
+                    (
+                        danger_button(ui, palette, tr("終了する")).clicked(),
+                        secondary_button(ui, tr("キャンセル")).clicked(),
+                    )
+                },
+            );
+            confirmed = pressed;
+            close |= cancelled;
+        });
+        if confirmed {
+            self.pending_session_stop = None;
+            self.stop_session(session_id);
+        } else if close {
+            self.pending_session_stop = None;
         }
     }
 }
