@@ -1,0 +1,8 @@
+# Evidence for change 456: permanently disable preview URLs and close workers.dev
+# when a custom domain is configured via OPERON_RELAY_CUSTOM_DOMAIN.
+digest: "a08d9079d616965f"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked relay_456_disables_preview_urls_and_closes_workers_dev_for_custom_domains
+  - R2 empirical-test :: cargo test --locked relay_431_cf_version_is_pinned_and_locked
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/456-relay-disable-preview-urls/mutations.py

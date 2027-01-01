@@ -135439,6 +135439,40 @@ pub(crate) fn relay_431_cf_version_is_pinned_and_locked() {
     );
 }
 
+#[test]
+pub(crate) fn relay_456_disables_preview_urls_and_closes_workers_dev_for_custom_domains() {
+    let relay = Path::new(env!("CARGO_MANIFEST_DIR")).join("relay");
+    let read = |file: &str| fs::read_to_string(relay.join(file)).unwrap_or_default();
+    let config = read("cloudflare.config.ts");
+    assert!(
+        config.contains("previewUrls: false"),
+        "relay/cloudflare.config.ts must permanently set previewUrls: false"
+    );
+    assert!(
+        config.contains("OPERON_RELAY_CUSTOM_DOMAIN"),
+        "relay/cloudflare.config.ts must support opt-in OPERON_RELAY_CUSTOM_DOMAIN"
+    );
+    assert!(
+        config.contains("workersDev: false"),
+        "relay/cloudflare.config.ts must set workersDev: false when a custom domain is configured"
+    );
+    let readme = read("README.md");
+    for needle in [
+        "OPERON_RELAY_CUSTOM_DOMAIN",
+        "previewUrls: false",
+        "workersDev: false",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "relay/README.md must document {needle}"
+        );
+    }
+    assert!(
+        relay.join("tests/config.test.mjs").is_file(),
+        "relay/tests/config.test.mjs is missing"
+    );
+}
+
 /// Sends `event` through the bridge's own sender over a real socket and reads
 /// it back as the client would. `None` when nothing was sent; then the error
 /// the host kept is returned instead.
