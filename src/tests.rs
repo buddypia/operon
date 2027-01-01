@@ -146610,6 +146610,7 @@ fn auto_cleanup_423_stops_idle_cli_archived_and_plain_terminal_sessions() {
     let day = 24 * 60 * 60;
     app.tools.tmux = true;
     app.auto_cleanup.idle_stop_hours = 24;
+    app.auto_cleanup.include_open_sessions = true;
 
     // CLI agent idle via meter timestamp, plus an older plain terminal via window_activity.
     let plain_id = Uuid::new_v4();
@@ -146743,6 +146744,7 @@ fn auto_cleanup_423_protects_active_pinned_port_dependent_and_open_custom() {
     for (name, change) in cases {
         let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-423-protect");
         app.tools.tmux = true;
+        app.auto_cleanup.include_open_sessions = true;
         change(&mut app, first);
         let (cli, plain) = app.auto_idle_stop_candidates(at);
         assert_eq!(cli, vec![second], "{name}");
@@ -146926,20 +146928,23 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
         app.auto_cleanup.prune_ended_days,
         DEFAULT_AUTO_PRUNE_ENDED_DAYS
     );
-    assert!(app.set_auto_cleanup_policy(12, 3));
+    assert!(!app.auto_cleanup.include_open_sessions);
+    assert!(app.set_auto_cleanup_policy(12, 3, true));
     let (loaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
     assert!(aside.is_none());
     assert_eq!(loaded.idle_stop_hours, 12);
     assert_eq!(loaded.prune_ended_days, 3);
     assert!(loaded.policy_customized);
+    assert!(loaded.include_open_sessions);
 
     // Reverting on save failure leaves policy unchanged and surfaces a notice.
     let bad_root = root.join("not-a-dir");
     fs::write(&bad_root, b"file").unwrap();
     app.data_file = bad_root.join("store-v2.json");
-    assert!(!app.set_auto_cleanup_policy(1, 1));
+    assert!(!app.set_auto_cleanup_policy(1, 1, false));
     assert_eq!(app.auto_cleanup.idle_stop_hours, 12);
     assert_eq!(app.auto_cleanup.prune_ended_days, 3);
+    assert!(app.auto_cleanup.include_open_sessions);
     assert!(app.notice.is_some());
     app.data_file = data_file;
 
@@ -146951,6 +146956,9 @@ fn auto_cleanup_423_settings_ui_and_sidecar_round_trip() {
             assert!(texts
                 .iter()
                 .any(|t| t == tr("使っていないセッションを自動終了・削除")));
+            assert!(texts
+                .iter()
+                .any(|t| t == tr("セッション一覧に表示中のセッションも自動終了の対象にする")));
             assert!(texts
                 .iter()
                 .any(|t| t == tr("終了済みセッションの記録を自動削除")));
@@ -146998,6 +147006,7 @@ fn auto_cleanup_452_stops_abandoned_unread_waiting_hidden_and_unowned_port_sessi
     let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-452-abandoned");
     app.tools.tmux = true;
     app.auto_cleanup.idle_stop_hours = 6;
+    app.auto_cleanup.include_open_sessions = true;
     let old = at - 7 * 60 * 60;
     let project_id = app.store.sessions[0].project_id;
     let shared_folder = app.store.projects[0].path.join("shared-452");
@@ -147123,6 +147132,7 @@ fn auto_cleanup_452_persists_last_active_and_resists_window_activity_noise() {
     let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-452-persist");
     app.tools.tmux = true;
     app.auto_cleanup.idle_stop_hours = 6;
+    app.auto_cleanup.include_open_sessions = true;
     let old = at - 8 * 60 * 60;
     idle_392_answered(&mut app, first, Some(old));
     idle_392_answered(&mut app, second, Some(old));
@@ -147314,6 +147324,224 @@ fn auto_cleanup_452_idle_shell_probe_allows_background_helpers_and_rejects_foreg
     ));
     assert!(!pane_foreground_is_idle_shell(""));
     assert!(!pane_foreground_is_idle_shell("not a ps line\n"));
+}
+
+#[test]
+fn auto_cleanup_455_excludes_open_left_pane_sessions_by_default_and_includes_when_checked() {
+    let (root, mut app, first, second, at) = idle_392_app("auto-cleanup-455-open-left-pane");
+    let day = 24 * 60 * 60;
+    app.tools.tmux = true;
+    app.auto_cleanup.idle_stop_hours = 6;
+    assert!(!app.auto_cleanup.include_open_sessions);
+
+    // (a) Open CLI tab in the active workspace.
+    app.workspace.open(WorkspaceTab::Session(first));
+    app.workspace_seen_sessions.insert(first);
+    idle_392_answered(&mut app, first, Some(at - 6 * day));
+    assert!(app.session_is_open(first));
+
+    // (d) Unplaced live CLI session (not yet seen by workspace sync).
+    idle_392_answered(&mut app, second, Some(at - 5 * day));
+    assert!(app.session_is_open(second));
+
+    // (b) Open CLI tab in another project's workspace.
+    let other_project_id = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: other_project_id,
+        path: root.join("other-455"),
+        name: "other".to_owned(),
+        added_at: at,
+    });
+    let other_open = Uuid::new_v4();
+    let mut other_session = app.store.sessions[0].clone();
+    other_session.id = other_open;
+    other_session.project_id = other_project_id;
+    other_session.name = "other-open-455".into();
+    other_session.tmux_name = "operon-other-open-455".into();
+    app.store.sessions.push(other_session);
+    idle_392_answered(&mut app, other_open, Some(at - 4 * day));
+    let mut other_tabs = WorkspaceTabs::default();
+    other_tabs.open(WorkspaceTab::Session(other_open));
+    app.project_workspaces
+        .insert(other_project_id, (other_tabs, Some(other_open)));
+    app.workspace_seen_sessions.insert(other_open);
+    assert!(app.session_is_open(other_open));
+
+    // (e) Archived CLI session (placed once, tab closed).
+    let archived_cli = Uuid::new_v4();
+    let mut archived = app.store.sessions[0].clone();
+    archived.id = archived_cli;
+    archived.name = "archived-cli-455".into();
+    archived.tmux_name = "operon-arch-cli-455".into();
+    app.store.sessions.push(archived);
+    idle_392_answered(&mut app, archived_cli, Some(at - 3 * day));
+    app.workspace_seen_sessions.insert(archived_cli);
+    assert!(!app.session_is_open(archived_cli));
+
+    // (c) Open plain terminal in the active workspace.
+    let open_plain = Uuid::new_v4();
+    let mut plain_open = app.store.sessions[0].clone();
+    plain_open.id = open_plain;
+    plain_open.name = "open-plain-455".into();
+    plain_open.agent = "terminal".into();
+    plain_open.tmux_name = "operon-open-plain-455".into();
+    plain_open.native_session_id = None;
+    plain_open.origin = Some(SessionOrigin::PlainTerminal);
+    app.store.sessions.push(plain_open);
+    app.session_last_output.insert(open_plain, at - 2 * day);
+    app.workspace.open(WorkspaceTab::Session(open_plain));
+    app.workspace_seen_sessions.insert(open_plain);
+    assert!(app.session_is_open(open_plain));
+
+    // (f) Archived plain terminal (placed once, tab closed).
+    let archived_plain = Uuid::new_v4();
+    let mut plain_arch = app.store.sessions[0].clone();
+    plain_arch.id = archived_plain;
+    plain_arch.name = "archived-plain-455".into();
+    plain_arch.agent = "terminal".into();
+    plain_arch.tmux_name = "operon-arch-plain-455".into();
+    plain_arch.native_session_id = None;
+    plain_arch.origin = Some(SessionOrigin::PlainTerminal);
+    app.store.sessions.push(plain_arch);
+    app.session_last_output.insert(archived_plain, at - day);
+    app.workspace_seen_sessions.insert(archived_plain);
+    assert!(!app.session_is_open(archived_plain));
+
+    // By default, only archived sessions are eligible.
+    let (cli, plain) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![archived_cli]);
+    assert_eq!(
+        plain,
+        vec![(archived_plain, "operon-arch-plain-455".to_owned())]
+    );
+
+    // Direct start_auto_idle_stop also refuses open/unplaced sessions.
+    assert_eq!(
+        app.start_auto_idle_stop(vec![first, second, other_open, open_plain]),
+        0
+    );
+    for id in [first, second, other_open, open_plain] {
+        assert!(!app.cancellation_pending(id));
+    }
+
+    // Reopening an archived plain terminal's tab before probe finishes protects it.
+    app.workspace.open(WorkspaceTab::Session(archived_plain));
+    app.finish_auto_idle_terminal_probe(vec![archived_plain], at);
+    assert!(!app.cancellation_pending(archived_plain));
+    app.workspace.close(&WorkspaceTab::Session(archived_plain));
+
+    // Checking the setting makes open and unplaced sessions eligible too.
+    app.auto_cleanup.include_open_sessions = true;
+    let (cli, plain) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![first, second, other_open, archived_cli]);
+    assert_eq!(
+        plain,
+        vec![
+            (open_plain, "operon-open-plain-455".to_owned()),
+            (archived_plain, "operon-arch-plain-455".to_owned()),
+        ]
+    );
+
+    // Pinned open sessions stay protected even when open sessions are included.
+    app.session_arrangement.pinned.push(first);
+    let (cli, _) = app.auto_idle_stop_candidates(at);
+    assert_eq!(cli, vec![second, other_open, archived_cli]);
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn auto_cleanup_455_settings_checkbox_persists_and_rolls_back_include_open_sessions() {
+    let root = temporary_directory("auto-cleanup-455-settings-checkbox");
+    let data_file = root.join("store-v2.json");
+    let mut app = test_app(data_file.clone());
+    assert!(!app.auto_cleanup.include_open_sessions);
+
+    // Legacy sidecars without `include_open_sessions` default to false.
+    let path = auto_cleanup::auto_cleanup_path(&data_file);
+    fs::write(
+        &path,
+        r#"{"idle_stop_hours":6,"prune_ended_days":1,"policy_customized":true,"ended_at":{}}"#,
+    )
+    .unwrap();
+    let (legacy, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+    assert!(aside.is_none());
+    assert!(!legacy.include_open_sessions);
+
+    app.page = Page::Settings;
+    app.settings_section = SettingsSection::Data;
+    let context = egui::Context::default();
+    let input = |events: Vec<egui::Event>| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let draw = |app: &mut OperonApp, events: Vec<egui::Event>| {
+        context.run_ui(input(events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| app.ui_settings(ui));
+            });
+        })
+    };
+    let click_checkbox = |app: &mut OperonApp| {
+        let label = tr("セッション一覧に表示中のセッションも自動終了の対象にする");
+        let _ = draw(app, Vec::new());
+        let output = draw(app, Vec::new());
+        let pos = drawn_text_rect(&output, |text| text == label)
+            .unwrap_or_else(|| {
+                panic!(
+                    "「{label}」が描かれていません: {:?}",
+                    painted_texts(&output)
+                )
+            })
+            .center();
+        let button = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let _ = draw(app, button(true));
+        let _ = draw(app, button(false));
+        let _ = draw(app, Vec::new());
+    };
+
+    // Clicking checks and persists true.
+    click_checkbox(&mut app);
+    assert!(app.auto_cleanup.include_open_sessions);
+    let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+    assert!(aside.is_none());
+    assert!(reloaded.include_open_sessions);
+
+    // Clicking again unchecks and persists false.
+    click_checkbox(&mut app);
+    assert!(!app.auto_cleanup.include_open_sessions);
+    let (reloaded, aside) = auto_cleanup::load_auto_cleanup_reporting(&data_file);
+    assert!(aside.is_none());
+    assert!(!reloaded.include_open_sessions);
+
+    // When idle auto-stop is off (0), the checkbox is disabled and ignores clicks.
+    assert!(app.set_auto_cleanup_policy(0, 1, false));
+    click_checkbox(&mut app);
+    assert!(!app.auto_cleanup.include_open_sessions);
+
+    // Save failure rolls back `include_open_sessions` and surfaces a notice.
+    let bad_root = root.join("not-a-dir");
+    fs::write(&bad_root, b"file").unwrap();
+    app.data_file = bad_root.join("store-v2.json");
+    assert!(!app.set_auto_cleanup_policy(6, 1, true));
+    assert!(!app.auto_cleanup.include_open_sessions);
+    assert!(app.notice.is_some());
+
+    fs::remove_dir_all(&root).ok();
 }
 
 struct PairedLoopback424 {
@@ -153977,6 +154205,7 @@ fn status_433_only_an_agent_at_rest_is_written_to() {
     let (root, mut app, first, second, at) = idle_392_app("status-433-send");
     app.tools.tmux = true;
     app.auto_cleanup.idle_stop_hours = 24;
+    app.auto_cleanup.include_open_sessions = true;
     let session = |app: &OperonApp, id| {
         let found = app.store.sessions.iter().find(|session| session.id == id);
         found.unwrap().clone()

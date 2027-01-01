@@ -1,9 +1,11 @@
-//! Automatic session cleanup (change 423, updated in 452): stopping and
-//! removing unused live/archived sessions (idle or abandoned CLI agents,
-//! `NotStarted` sessions, closed-tab sessions, and idle plain terminals) and
-//! pruning old ended session records (`Exited`, `Cancelled`, `Failed`, `Lost`)
-//! while keeping pinned, working, command-running, own-port-owning, dependent,
-//! and open non-resumable custom sessions safe.
+//! Automatic session cleanup (change 423, updated in 452 and 455): stopping and
+//! removing unused archived sessions (and open sessions shown in the left
+//! session list when `include_open_sessions` is enabled, `false` by default)
+//! — idle or abandoned CLI agents, `NotStarted` sessions, closed-tab sessions,
+//! and idle plain terminals — and pruning old ended session records (`Exited`,
+//! `Cancelled`, `Failed`, `Lost`) while keeping open sessions (by default),
+//! pinned, working, command-running, own-port-owning, dependent, and open
+//! non-resumable custom sessions safe.
 
 use crate::*;
 
@@ -27,6 +29,8 @@ pub(crate) struct AutoCleanupState {
     #[serde(default)]
     pub(crate) policy_customized: bool,
     #[serde(default)]
+    pub(crate) include_open_sessions: bool,
+    #[serde(default)]
     pub(crate) ended_at: HashMap<Uuid, u64>,
     #[serde(default)]
     pub(crate) last_active_at: HashMap<Uuid, u64>,
@@ -38,6 +42,7 @@ impl Default for AutoCleanupState {
             idle_stop_hours: DEFAULT_AUTO_STOP_IDLE_HOURS,
             prune_ended_days: DEFAULT_AUTO_PRUNE_ENDED_DAYS,
             policy_customized: false,
+            include_open_sessions: false,
             ended_at: HashMap::new(),
             last_active_at: HashMap::new(),
         }
@@ -359,6 +364,7 @@ impl OperonApp {
 
     fn session_eligible_for_auto_idle_stop(&self, session: &Session) -> bool {
         session.status == SessionStatus::Active
+            && (self.auto_cleanup.include_open_sessions || !self.session_is_open(session.id))
             && !self.setup_sessions.contains(&session.id)
             && !self.cancellation_pending(session.id)
             && !self
@@ -690,15 +696,18 @@ impl OperonApp {
         &mut self,
         idle_stop_hours: u64,
         prune_ended_days: u64,
+        include_open_sessions: bool,
     ) -> bool {
         let previous = (
             self.auto_cleanup.idle_stop_hours,
             self.auto_cleanup.prune_ended_days,
             self.auto_cleanup.policy_customized,
+            self.auto_cleanup.include_open_sessions,
         );
         self.auto_cleanup.idle_stop_hours = idle_stop_hours;
         self.auto_cleanup.prune_ended_days = prune_ended_days;
         self.auto_cleanup.policy_customized = true;
+        self.auto_cleanup.include_open_sessions = include_open_sessions;
         match save_auto_cleanup(&self.data_file, &self.auto_cleanup) {
             Ok(()) => {
                 self.auto_cleanup_dirty = false;
@@ -708,6 +717,7 @@ impl OperonApp {
                 self.auto_cleanup.idle_stop_hours = previous.0;
                 self.auto_cleanup.prune_ended_days = previous.1;
                 self.auto_cleanup.policy_customized = previous.2;
+                self.auto_cleanup.include_open_sessions = previous.3;
                 self.notice_failed(tf!(
                     "データを保存できませんでした。直前の変更は適用されていません: {error}",
                     error = error
