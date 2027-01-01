@@ -81798,19 +81798,22 @@ pub(crate) fn session_reuses_closed_numbers() {
         app.select_workspace_project(project_a);
         assert_eq!(app.next_session_name(project_a), "セッション4");
 
-        // 2. Closing セッション2 via close_session_tab while Active releases 2
+        // 2. Closing セッション2 via close_session_tab while Active (background) still holds 2
         app.close_session_tab(id2);
-        assert_eq!(app.next_session_name(project_a), "セッション2");
+        assert!(!app.session_has_a_tab(id2));
+        assert_eq!(app.next_session_name(project_a), "セッション4");
 
-        // 3. Closing セッション1 via close_workspace_tab releases 1 (smallest wins)
+        // 3. Closing セッション1 via close_workspace_tab while Active still holds 1
         app.close_workspace_tab(&WorkspaceTab::Session(id1));
-        assert_eq!(app.next_session_name(project_a), "セッション1");
+        assert!(!app.session_has_a_tab(id1));
+        assert_eq!(app.next_session_name(project_a), "セッション4");
 
-        // 4. Reopening セッション1 tab via reopen_closed_tab reserves 1 again
+        // 4. Reopening セッション1 tab via reopen_closed_tab keeps 1 without collision
         app.reopen_closed_tab();
-        assert_eq!(app.next_session_name(project_a), "セッション2");
+        assert!(app.session_has_a_tab(id1));
+        assert_eq!(app.next_session_name(project_a), "セッション4");
 
-        // 5. 42 finished/historical sessions without tabs + open セッション43 -> next is 1
+        // 5. 42 finished/historical sessions without tabs + open セッション43 -> next is 44
         app.close_session_tab(id1);
         app.close_session_tab(id3);
         app.store.sessions.clear();
@@ -81830,30 +81833,30 @@ pub(crate) fn session_reuses_closed_numbers() {
         let id43 = push_session(&mut app, project_a, "セッション43", SessionStatus::Active);
         app.select_workspace_project(project_a);
         assert!(app.session_has_a_tab(id43));
+        assert_eq!(app.next_session_name(project_a), "セッション44");
+
+        // 6. Deleting sessions (remove_session_record) releases their numbers from 1
+        let id1_to_delete = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.project_id == project_a && s.name == "セッション1")
+            .unwrap()
+            .id;
+        let id2_to_delete = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.project_id == project_a && s.name == "セッション2")
+            .unwrap()
+            .id;
+        app.remove_session_record(id2_to_delete);
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+        app.remove_session_record(id1_to_delete);
         assert_eq!(app.next_session_name(project_a), "セッション1");
 
-        // 6. A pinned Exited session whose tab remains open still holds its number until unpinned and closed
-        let pinned_exited = push_session(&mut app, project_a, "セッション1", SessionStatus::Exited);
-        app.select_session(pinned_exited);
-        app.toggle_session_pin(pinned_exited);
-        assert_eq!(app.next_session_name(project_a), "セッション2");
-        app.close_session_tab(pinned_exited);
-        assert!(app.session_has_a_tab(pinned_exited));
-        assert_eq!(app.next_session_name(project_a), "セッション2");
-        app.toggle_session_pin(pinned_exited);
-        app.close_session_tab(pinned_exited);
-        assert!(!app.session_has_a_tab(pinned_exited));
-        assert_eq!(app.next_session_name(project_a), "セッション1");
-
-        // 7. Deleting a session (remove_session_record) releases its number
-        let id_to_delete = push_session(&mut app, project_a, "セッション1", SessionStatus::Exited);
-        app.select_session(id_to_delete);
-        assert_eq!(app.next_session_name(project_a), "セッション2");
-        app.remove_session_record(id_to_delete);
-        assert_eq!(app.next_session_name(project_a), "セッション1");
-
-        // 8. Non-active project (project_workspaces) after switching workspace project behaves identically
-        // and does not collide across projects
+        // 7. Non-active project (project_workspaces) preserves project isolation and holds
+        // background/ended numbers independently
         let b1 = push_session(&mut app, project_b, "セッション1", SessionStatus::Active);
         let b2 = push_session(&mut app, project_b, "セッション2", SessionStatus::Active);
         app.select_workspace_project(project_b);
@@ -81863,22 +81866,196 @@ pub(crate) fn session_reuses_closed_numbers() {
         assert!(app.project_workspaces.contains_key(&project_b));
         assert_eq!(app.next_session_name(project_b), "セッション3");
         app.close_session_tab(b1);
-        assert_eq!(app.next_session_name(project_b), "セッション1");
-        // project_a's open セッション43 doesn't affect project_b, and closing b1 doesn't affect project_a
+        assert_eq!(app.next_session_name(project_b), "セッション3");
+        // project_a's freed slot 1 is unaffected by project_b
         assert_eq!(app.next_session_name(project_a), "セッション1");
         app.close_session_tab(b2);
 
-        // 9. Cross-language recognition: closed "Session 1" releases 1, open "세션 2" holds 2
+        // 8. Cross-language hidden/ended sessions hold their numbers independently
+        for s in &mut app.store.sessions {
+            if s.id == b1 || s.id == b2 {
+                s.status = SessionStatus::Exited;
+            }
+        }
+        app.remove_session_record(b1);
+        app.remove_session_record(b2);
+        assert!(!app.store.sessions.iter().any(|s| s.id == b1 || s.id == b2));
         let en_closed = push_session(&mut app, project_b, "Session 1", SessionStatus::Exited);
         let ko_open = push_session(&mut app, project_b, "세션 2", SessionStatus::Active);
         app.select_workspace_project(project_b);
         assert!(!app.session_has_a_tab(en_closed));
         assert!(app.session_has_a_tab(ko_open));
-        assert_eq!(app.next_session_name(project_b), "セッション1");
-        let reopened_one = push_session(&mut app, project_b, "セッション1", SessionStatus::Active);
-        app.select_session(reopened_one);
+        app.close_session_tab(ko_open);
+        assert!(!app.session_has_a_tab(ko_open));
         assert_eq!(app.next_session_name(project_b), "セッション3");
 
+        fs::remove_dir_all(root).unwrap();
+    });
+}
+
+#[test]
+pub(crate) fn session_454_avoids_background_and_hidden_session_names() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let root = temporary_directory("session-454-unique-numbers");
+        let mut app = test_app(root.join("store-v2.json"));
+        let project_a = Uuid::new_v4();
+        let project_b = Uuid::new_v4();
+        app.store.projects.push(Project {
+            id: project_a,
+            path: root.join("proj-a"),
+            name: "proj-a".to_owned(),
+            added_at: now(),
+        });
+        app.store.projects.push(Project {
+            id: project_b,
+            path: root.join("proj-b"),
+            name: "proj-b".to_owned(),
+            added_at: now(),
+        });
+        let push_hidden =
+            |app: &mut OperonApp, project_id: Uuid, name: &str, status: SessionStatus| {
+                let mut s = test_session(Uuid::new_v4(), status);
+                s.project_id = project_id;
+                s.name = name.to_owned();
+                let id = s.id;
+                app.store.sessions.push(s);
+                app.workspace_seen_sessions.insert(id);
+                id
+            };
+
+        app.select_workspace_project(project_a);
+
+        // Background live sessions with closed tabs (no open tab, already seen)
+        let _active = push_hidden(&mut app, project_a, "セッション1", SessionStatus::Active);
+        let starting = push_hidden(&mut app, project_a, "セッション2", SessionStatus::Starting);
+        let _queued = push_hidden(&mut app, project_a, "セッション3", SessionStatus::Queued);
+        let _unknown = push_hidden(&mut app, project_a, "セッション4", SessionStatus::Unknown);
+        assert!(app
+            .store
+            .sessions
+            .iter()
+            .all(|s| !app.session_has_a_tab(s.id)));
+        assert_eq!(app.next_session_name(project_a), "セッション5");
+
+        // Ended historical records without tabs
+        let exited = push_hidden(&mut app, project_a, "セッション5", SessionStatus::Exited);
+        let _failed = push_hidden(&mut app, project_a, "セッション6", SessionStatus::Failed);
+        let _cancelled = push_hidden(&mut app, project_a, "セッション7", SessionStatus::Cancelled);
+        let _lost = push_hidden(&mut app, project_a, "セッション8", SessionStatus::Lost);
+        assert_eq!(app.next_session_name(project_a), "セッション9");
+
+        // Cross-language and whitespace-padded names held by invisible sessions
+        let _en_hidden = push_hidden(&mut app, project_a, "Session 9", SessionStatus::Exited);
+        let _ko_hidden = push_hidden(&mut app, project_a, "세션 10", SessionStatus::Active);
+        let _ws_hidden = push_hidden(
+            &mut app,
+            project_a,
+            " セッション11 ",
+            SessionStatus::Cancelled,
+        );
+        assert_eq!(app.next_session_name(project_a), "セッション12");
+
+        // Project isolation: invisible sessions in project_a do not block project_b
+        assert_eq!(app.next_session_name(project_b), "セッション1");
+
+        // Renaming an invisible session away from its numbered name frees that number
+        app.store
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == starting)
+            .unwrap()
+            .name = "custom-task".to_owned();
+        assert_eq!(app.next_session_name(project_a), "セッション2");
+        app.store
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == starting)
+            .unwrap()
+            .name = "セッション2".to_owned();
+        assert_eq!(app.next_session_name(project_a), "セッション12");
+
+        // Auto-pruning an expired ended record releases its number for reuse
+        let at = now().max(20 * 24 * 60 * 60);
+        app.auto_cleanup.prune_ended_days = 1;
+        for s in &mut app.store.sessions {
+            s.created_at = at - 60;
+            s.launched_at = Some(at - 60);
+        }
+        app.auto_cleanup
+            .ended_at
+            .insert(exited, at - 2 * 24 * 60 * 60);
+        assert_eq!(app.prune_expired_ended_sessions(at), 1);
+        assert_eq!(app.next_session_name(project_a), "セッション5");
+
+        // Deleting an ended session record releases the smallest freed number
+        let first_id = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.project_id == project_a && s.name == "セッション1")
+            .unwrap()
+            .id;
+        app.store
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == first_id)
+            .unwrap()
+            .status = SessionStatus::Exited;
+        app.remove_session_record(first_id);
+        assert_eq!(app.next_session_name(project_a), "セッション1");
+        fs::remove_dir_all(root).unwrap();
+
+        // Launching via open_workspace_agent_session and launch_empty_session_at avoids
+        // a background session whose tab was closed
+        let (mut app, project, root) = launch_screen_fixture("session-454-launch");
+        let bg_id = push_hidden(&mut app, project.id, "セッション1", SessionStatus::Active);
+        app.select_workspace_project(project.id);
+        app.close_session_tab(bg_id);
+        assert!(!app.session_has_a_tab(bg_id));
+
+        let start = launch_menu::PaneAgentStart {
+            project: project.clone(),
+            worktree_path: project.path.clone(),
+            agent: "gemini",
+            command: "agy".to_owned(),
+            account: None,
+        };
+        let agent_id = app
+            .open_workspace_agent_session(None, &start)
+            .expect("agent session created");
+        assert_eq!(
+            app.store
+                .sessions
+                .iter()
+                .find(|s| s.id == agent_id)
+                .unwrap()
+                .name,
+            "セッション2"
+        );
+
+        app.launch_empty_session_at(project.clone(), Some(project.id), "");
+        let empty = app
+            .store
+            .sessions
+            .last()
+            .expect("empty session created")
+            .clone();
+        assert_eq!(empty.name, "セッション3");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match app.background_receiver.recv_timeout(remaining) {
+                Ok(BackgroundResult::EmptySessionStarted { session_id, .. })
+                    if session_id == empty.id =>
+                {
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = close_tmux_session_confirming_gone(&empty.tmux_name);
         fs::remove_dir_all(root).unwrap();
     });
 }

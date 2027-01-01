@@ -6775,7 +6775,9 @@ impl OperonApp {
         self.palette_cache.invalidate();
     }
 
-    /// Allocate within a project, respecting numbers saved in every UI language.
+    /// Allocate within a project, respecting numbers saved in every UI language
+    /// across every session record still in the project (open tabs, closed-tab
+    /// background live sessions, archived sessions, and ended history).
     pub(crate) fn unused_session_name(&self, project: Uuid, mut number: usize) -> String {
         while self.store.sessions.iter().any(|session| {
             session.project_id == project && session_name_number(&session.name) == Some(number)
@@ -6785,32 +6787,13 @@ impl OperonApp {
         tf!("セッション{p0}", p0 = number)
     }
 
-    /// Whether `session` is still open (has a workspace tab, or is a live
-    /// session waiting for its first workspace sync) and therefore holds its
-    /// numbered default name. Closed tabs and finished historical records
-    /// release their numbers so new sessions reuse them.
-    pub(crate) fn session_holds_number(&self, session: &Session) -> bool {
-        self.session_has_a_tab(session.id)
-            || (!self.workspace_seen_sessions.contains(&session.id)
-                && matches!(
-                    session.status,
-                    SessionStatus::Queued
-                        | SessionStatus::Starting
-                        | SessionStatus::Active
-                        | SessionStatus::Unknown
-                ))
-    }
-
+    /// Allocates the smallest unused default session number starting from 1
+    /// within `project`, avoiding collisions with any session still recorded
+    /// in the project (open tabs, closed-tab/background live sessions, archived
+    /// sessions, and ended historical records). Numbers are reused from 1 only
+    /// after the session holding them is deleted/pruned or renamed.
     pub(crate) fn next_session_name(&self, project: Uuid) -> String {
-        let mut number = 1;
-        while self.store.sessions.iter().any(|session| {
-            session.project_id == project
-                && self.session_holds_number(session)
-                && session_name_number(&session.name) == Some(number)
-        }) {
-            number += 1;
-        }
-        tf!("セッション{p0}", p0 = number)
+        self.unused_session_name(project, 1)
     }
 
     /// Rewrite only the old automatic launch fallback; no store shape changes.
@@ -9321,6 +9304,7 @@ pub(crate) fn attention_wait_label(waited: Duration) -> String {
 /// Recognise previously saved numbered names even after changing UI language.
 pub(crate) fn session_name_number(name: &str) -> Option<usize> {
     const TEMPLATE: &str = "セッション{p0}";
+    let name = name.trim();
     Language::all().into_iter().find_map(|language| {
         let template = crate::i18n_tables::translation_for(language, TEMPLATE).unwrap_or(TEMPLATE);
         let (prefix, suffix) = template.split_once("{p0}")?;
