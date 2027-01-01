@@ -5008,7 +5008,7 @@ impl OperonApp {
             section_title(ui, palette, tr("セッションの自動整理"));
             ui.label(
                 RichText::new(tr(
-                    "一定時間使っていないセッションを自動終了して一覧から削除し、終了済みセッションの古い記録も整理します。ピン留め中・作業中・コマンド実行中・サーバー稼働中のセッションは終了せず、CLI 本体の会話履歴は残ります。",
+                    "一定時間使っていないセッションを自動終了して一覧から削除し、終了済みセッションの古い記録も整理します。既定ではセッション一覧に表示中のセッションは対象外で、ピン留め中・作業中・コマンド実行中・サーバー稼働中のセッションも終了せず、CLI 本体の会話履歴は残ります。",
                 ))
                 .small()
                 .color(palette.text_muted),
@@ -5040,6 +5040,15 @@ impl OperonApp {
                     );
                 },
             );
+            let mut next_include_open = self.auto_cleanup.include_open_sessions;
+            ui.add_enabled_ui(next_idle_hours > 0, |ui| {
+                choice_mark(ui, palette, |ui| {
+                    ui.checkbox(
+                        &mut next_include_open,
+                        tr("セッション一覧に表示中のセッションも自動終了の対象にする"),
+                    )
+                });
+            });
             let mut next_prune_days = self.auto_cleanup.prune_ended_days;
             title_row(
                 ui,
@@ -5066,8 +5075,9 @@ impl OperonApp {
             );
             if next_idle_hours != self.auto_cleanup.idle_stop_hours
                 || next_prune_days != self.auto_cleanup.prune_ended_days
+                || next_include_open != self.auto_cleanup.include_open_sessions
             {
-                self.set_auto_cleanup_policy(next_idle_hours, next_prune_days);
+                self.set_auto_cleanup_policy(next_idle_hours, next_prune_days, next_include_open);
             }
         });
         ui.add_space(SPACE_MD);

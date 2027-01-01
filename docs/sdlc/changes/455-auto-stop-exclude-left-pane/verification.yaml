@@ -1,0 +1,17 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+digest: "50f55c02d275c3d3"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked auto_cleanup_455_excludes_open_left_pane_sessions_by_default_and_includes_when_checked
+  - F2 empirical-test :: cargo test --locked auto_cleanup_455_settings_checkbox_persists_and_rolls_back_include_open_sessions
+  - R1 empirical-test :: cargo test --locked auto_cleanup_423_
+  - R2 empirical-test :: cargo test --locked auto_cleanup_452_
+  - R3 empirical-test :: cargo test --locked idle_392_
+  - R4 empirical-test :: cargo test --locked every_translation
+  - R5 empirical-test :: cargo test --locked every_setting_is_in_one_section
+  - R6 empirical-test :: cargo test --locked every_japanese_literal_is_a_message_or_named_data
+  - R7 empirical-test :: cargo test --locked no_screen_word_uses_a_word_the_glossary_avoids
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/455-auto-stop-exclude-left-pane/mutations.py
