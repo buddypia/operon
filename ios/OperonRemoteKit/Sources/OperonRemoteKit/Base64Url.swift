@@ -21,7 +21,7 @@ public extension Data {
     func base64UrlEncodedString() -> String {
         let size = count / 3 * 4 + [0, 2, 3][count % 3]
         guard size > 0 else { return "" }
-        return withUnsafeBytes { input in
+        return withUnsafeBytes { (input: UnsafeRawBufferPointer) -> String in
             String(unsafeUninitializedCapacity: size) { output in
                 var out = 0
                 var at = 0
@@ -57,8 +57,9 @@ public extension Data {
             throw EncodingError.invalidBase64Url
         }
         var decoded = Data(count: size / 4 * 3 + Swift.max(rest - 1, 0))
-        let valid = decoded.withUnsafeMutableBytes { output in
-            Base64Url.values.withUnsafeBufferPointer { values in
+        // Older compilers cannot tell Foundation's two versions of this apart without the types.
+        let valid = decoded.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) -> Bool in
+            Base64Url.values.withUnsafeBufferPointer { values -> Bool in
                 var out = 0
                 var at = 0
                 // 0xFF marks a byte outside the alphabet; no value has its top bits.
