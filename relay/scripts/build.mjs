@@ -10,9 +10,12 @@ import {
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
 import { SettingsSchema, loadAndParseConfig } from "@cloudflare/config";
+import { assertRelayDepsInSync } from "./check-deps.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
+
+assertRelayDepsInSync(root);
 
 const loaded = await loadAndParseConfig(path.join(root, "cloudflare.config.ts"), {
   isPreview: false,

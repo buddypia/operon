@@ -34,7 +34,7 @@ Install dependencies:
 
 ```sh
 cd relay
-npm install
+npm ci --ignore-scripts
 ```
 
 Authenticate `cf` once:
@@ -137,8 +137,13 @@ npx cf workers secrets update VAPID_SUBJECT --worker operon-remote-relay --type 
 
 ```sh
 cd relay
+npm run deps:check  # Verify node_modules matches package-lock.json
+npm run deps:sync   # Sync node_modules via npm ci --ignore-scripts when stale
+npm run cf -- --version  # Run the locked cf CLI after verifying node_modules
 npm run dev         # Local dev server (cf dev → Vite + workerd) at http://localhost:5173
 npm run typecheck   # TypeScript strict check
 npm test            # Node built-in test runner: E2EE test vectors + ChannelRelay DO integration tests
 npm run build       # TypeScript emit + .cloudflare/output/v1 asset & manifest bundle
 ```
+
+Every `npm run` script verifies `node_modules` against `package-lock.json` via `scripts/check-deps.mjs` and refuses to run against stale dependencies. From the repository root, `make relay.sync` installs or resyncs `relay/node_modules`.

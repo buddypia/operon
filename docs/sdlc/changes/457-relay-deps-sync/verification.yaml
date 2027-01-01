@@ -1,0 +1,8 @@
+digest: "00cfc8c190a28f15"
+# Evidence for change 457: fail closed on stale relay/node_modules and auto-sync main checkout.
+
+obligations:
+  - R1 empirical-test :: cargo test --locked relay_457_guards_against_stale_node_modules
+  - R2 empirical-test :: cargo test --locked relay_431_cf_version_is_pinned_and_locked
+  - R3 empirical-test :: cargo test --locked relay_389_npm_run_dev_has_the_dev_server_cf_needs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/457-relay-deps-sync/mutations.py

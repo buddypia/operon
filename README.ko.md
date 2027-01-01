@@ -171,7 +171,7 @@ cargo run --release
   일치하는 API 키와 토큰을 Mac에서 보내기 전에 가립니다([프로토콜](docs/REMOTE_PROTOCOL.md)).
 - **권한 관리.** 읽기 전용, 대화 및 승인, 전체 제어의 세 단계 중에서 고릅니다. 기기별 **폐기**와, 모든
   연결을 끊고 원격 접속을 끄는 **지금 모두 끊기**도 있습니다.
-- **직접 운영하는 릴레이.** `cd relay && npm install && npx cf login && npm run deploy`로 Cloudflare
+- **직접 운영하는 릴레이.** `cd relay && npm ci --ignore-scripts && npx cf login && npm run deploy`로 Cloudflare
   Workers에 배포합니다([릴레이 안내](relay/README.md)).
 
 ### 에이전트가 에이전트에게 지시

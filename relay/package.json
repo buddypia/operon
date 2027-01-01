@@ -5,12 +5,23 @@
   "type": "module",
   "description": "Self-hostable zero-knowledge Cloudflare Workers + Durable Objects relay and mobile PWA for Operon",
   "scripts": {
+    "deps:check": "node scripts/check-deps.mjs",
+    "deps:sync": "node scripts/check-deps.mjs --sync",
+    "precf": "node scripts/check-deps.mjs",
+    "cf": "cf",
+    "predev": "node scripts/check-deps.mjs",
     "dev": "cf dev",
+    "prebuild": "node scripts/check-deps.mjs",
     "build": "node scripts/build.mjs",
+    "predeploy": "node scripts/check-deps.mjs",
     "deploy": "npm run build && cf deploy --prebuilt",
+    "pretypecheck": "node scripts/check-deps.mjs",
     "typecheck": "tsc --noEmit",
+    "pretest": "node scripts/check-deps.mjs",
     "test": "node --test tests/*.test.mjs",
+    "preauth:hash": "node scripts/check-deps.mjs",
     "auth:hash": "node scripts/auth-setup.mjs hash-password",
+    "preauth:set-password": "node scripts/check-deps.mjs",
     "auth:set-password": "node scripts/auth-setup.mjs set-password"
   },
   "devDependencies": {
