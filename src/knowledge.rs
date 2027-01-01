@@ -335,10 +335,376 @@ pub(crate) fn add_verified_column(connection: &rusqlite::Connection) -> Result<(
 /// `(PRAGMA data_version, PRAGMA schema_version, total_changes())` when the
 /// connection is in autocommit mode so any local or cross-connection write
 /// invalidates it immediately.
+struct CachedEntriesVectors {
+    all_ids: Vec<i64>,
+    all_flat: Vec<f32>,
+    unpinned_ids: Vec<i64>,
+    unpinned_flat: Vec<f32>,
+}
+
+struct CachedSessionsVectors {
+    rowids: Vec<i64>,
+    flat: Vec<f32>,
+}
+
 struct CachedEntryVectors {
     version: (i64, i64, i64),
-    ids: Vec<i64>,
-    flat: Vec<f32>,
+    entries: Arc<CachedEntriesVectors>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbFileIdentity {
+    dev: u64,
+    ino: u64,
+    created_nanos: u128,
+}
+
+fn db_file_identity(path: &Path) -> Option<DbFileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path).ok()?;
+    let created_nanos = metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    Some(DbFileIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        created_nanos,
+    })
+}
+
+const VERIFIED_SCHEMA_CACHE_MAX: usize = 64;
+static VERIFIED_SCHEMA_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(DbFileIdentity, i64, i64)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+fn schema_already_verified(
+    identity: DbFileIdentity,
+    sqlite_schema_version: i64,
+    user_version: i64,
+) -> bool {
+    let guard = VERIFIED_SCHEMA_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .iter()
+        .any(|&(id, sv, uv)| id == identity && sv == sqlite_schema_version && uv == user_version)
+}
+
+fn record_schema_verified(identity: DbFileIdentity, sqlite_schema_version: i64, user_version: i64) {
+    let mut guard = VERIFIED_SCHEMA_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|&(id, _, _)| id != identity);
+    if guard.len() >= VERIFIED_SCHEMA_CACHE_MAX {
+        guard.remove(0);
+    }
+    guard.push((identity, sqlite_schema_version, user_version));
+}
+
+const READ_POOL_MAX_ENTRIES: usize = 32;
+
+struct PooledReadDb {
+    identity: DbFileIdentity,
+    connection: rusqlite::Connection,
+    version: (i64, i64),
+    meta_loaded: bool,
+    schema_version_ok: bool,
+    enabled: bool,
+    model_matches: bool,
+    entries: Option<Arc<CachedEntriesVectors>>,
+    sessions: Option<Arc<CachedSessionsVectors>>,
+}
+
+struct ReadPoolEntry {
+    path: PathBuf,
+    last_used: u64,
+    db: Arc<std::sync::Mutex<PooledReadDb>>,
+}
+
+struct ReadDbPool {
+    next_seq: u64,
+    entries: Vec<ReadPoolEntry>,
+}
+
+static READ_DB_POOL: std::sync::LazyLock<std::sync::Mutex<ReadDbPool>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(ReadDbPool {
+            next_seq: 0,
+            entries: Vec::new(),
+        })
+    });
+
+fn read_pool_version(connection: &rusqlite::Connection) -> rusqlite::Result<(i64, i64)> {
+    let data_version: i64 = connection
+        .prepare_cached("PRAGMA data_version")?
+        .query_row([], |row| row.get(0))?;
+    let schema_version: i64 = connection
+        .prepare_cached("PRAGMA schema_version")?
+        .query_row([], |row| row.get(0))?;
+    Ok((data_version, schema_version))
+}
+
+fn load_entries_vectors(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<CachedEntriesVectors> {
+    let mut all_ids = Vec::new();
+    let mut all_flat = Vec::new();
+    let mut unpinned_ids = Vec::new();
+    let mut unpinned_flat = Vec::new();
+    let mut statement =
+        connection.prepare_cached("SELECT id, pinned, vector FROM entries ORDER BY id")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let pinned = row.get::<_, i64>(1)? != 0;
+        let blob = row
+            .get_ref(2)
+            .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))?;
+        if blob.len() != EMBEDDING_DIMENSIONS * 4 {
+            continue;
+        }
+        all_ids.push(id);
+        let start = all_flat.len();
+        all_flat.reserve(EMBEDDING_DIMENSIONS);
+        for bytes in blob.as_chunks::<4>().0 {
+            all_flat.push(f32::from_le_bytes(*bytes));
+        }
+        if !pinned {
+            unpinned_ids.push(id);
+            unpinned_flat.extend_from_slice(&all_flat[start..]);
+        }
+    }
+    Ok(CachedEntriesVectors {
+        all_ids,
+        all_flat,
+        unpinned_ids,
+        unpinned_flat,
+    })
+}
+
+fn load_sessions_vectors(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<CachedSessionsVectors> {
+    let mut rowids = Vec::new();
+    let mut flat = Vec::new();
+    let mut statement =
+        connection.prepare_cached("SELECT rowid, vector FROM sessions WHERE vector IS NOT NULL")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let rowid: i64 = row.get(0)?;
+        let blob = row
+            .get_ref(1)
+            .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))?;
+        if blob.len() != EMBEDDING_DIMENSIONS * 4 {
+            continue;
+        }
+        rowids.push(rowid);
+        flat.reserve(EMBEDDING_DIMENSIONS);
+        for bytes in blob.as_chunks::<4>().0 {
+            flat.push(f32::from_le_bytes(*bytes));
+        }
+    }
+    Ok(CachedSessionsVectors { rowids, flat })
+}
+
+impl PooledReadDb {
+    fn open(path: &Path, identity: DbFileIdentity) -> rusqlite::Result<Self> {
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = rusqlite::Connection::open_with_flags(path, flags)?;
+        connection.busy_timeout(Duration::from_secs(2))?;
+        Ok(Self {
+            identity,
+            connection,
+            version: (-1, -1),
+            meta_loaded: false,
+            schema_version_ok: false,
+            enabled: false,
+            model_matches: false,
+            entries: None,
+            sessions: None,
+        })
+    }
+
+    fn refresh_meta_in_txn(&mut self) -> rusqlite::Result<()> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT key, value FROM meta WHERE key IN ('schema_version', 'enabled', 'model')",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut schema_version: Option<String> = None;
+        let mut enabled: Option<String> = None;
+        let mut model: Option<String> = None;
+        while let Some(row) = rows.next()? {
+            let key = row.get_ref(0)?.as_str()?;
+            let value = row.get_ref(1)?.as_str()?;
+            match key {
+                "schema_version" => schema_version = Some(value.to_owned()),
+                "enabled" => enabled = Some(value.to_owned()),
+                "model" => model = Some(value.to_owned()),
+                _ => {}
+            }
+        }
+        self.schema_version_ok = schema_version
+            .as_deref()
+            .is_none_or(|v| v.parse::<u32>().unwrap_or(u32::MAX) <= KNOWLEDGE_SCHEMA_VERSION);
+        self.enabled = enabled.as_deref() == Some("1");
+        self.model_matches = model.as_deref() == Some(EMBEDDING_MODEL_ID);
+        self.meta_loaded = true;
+        Ok(())
+    }
+
+    fn entry_vectors(&mut self) -> rusqlite::Result<Arc<CachedEntriesVectors>> {
+        let current = read_pool_version(&self.connection)?;
+        if current == self.version && self.meta_loaded {
+            if let Some(entries) = &self.entries {
+                return Ok(Arc::clone(entries));
+            }
+        } else {
+            self.entries = None;
+            self.sessions = None;
+            self.meta_loaded = false;
+        }
+        self.connection.execute_batch("BEGIN")?;
+        let res = (|| -> rusqlite::Result<Arc<CachedEntriesVectors>> {
+            let snapshot_ver = read_pool_version(&self.connection)?;
+            if snapshot_ver != self.version || !self.meta_loaded {
+                self.refresh_meta_in_txn()?;
+                self.sessions = None;
+            }
+            let loaded = Arc::new(load_entries_vectors(&self.connection)?);
+            self.version = snapshot_ver;
+            self.entries = Some(Arc::clone(&loaded));
+            Ok(loaded)
+        })();
+        match res {
+            Ok(loaded) => {
+                self.connection.execute_batch("COMMIT")?;
+                Ok(loaded)
+            }
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn session_vectors(
+        &mut self,
+    ) -> rusqlite::Result<(bool, bool, bool, Arc<CachedSessionsVectors>)> {
+        let current = read_pool_version(&self.connection)?;
+        if current == self.version && self.meta_loaded {
+            if let Some(sessions) = &self.sessions {
+                return Ok((
+                    self.schema_version_ok,
+                    self.enabled,
+                    self.model_matches,
+                    Arc::clone(sessions),
+                ));
+            }
+        } else {
+            self.entries = None;
+            self.sessions = None;
+            self.meta_loaded = false;
+        }
+        self.connection.execute_batch("BEGIN")?;
+        let res = (|| -> rusqlite::Result<(bool, bool, bool, Arc<CachedSessionsVectors>)> {
+            let snapshot_ver = read_pool_version(&self.connection)?;
+            if snapshot_ver != self.version || !self.meta_loaded {
+                self.refresh_meta_in_txn()?;
+                self.entries = None;
+            }
+            let loaded = if self.schema_version_ok && self.enabled && self.model_matches {
+                Arc::new(load_sessions_vectors(&self.connection)?)
+            } else {
+                Arc::new(CachedSessionsVectors {
+                    rowids: Vec::new(),
+                    flat: Vec::new(),
+                })
+            };
+            self.version = snapshot_ver;
+            self.sessions = Some(Arc::clone(&loaded));
+            Ok((
+                self.schema_version_ok,
+                self.enabled,
+                self.model_matches,
+                loaded,
+            ))
+        })();
+        match res {
+            Ok(out) => {
+                self.connection.execute_batch("COMMIT")?;
+                Ok(out)
+            }
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+}
+
+fn pooled_read_db(path: &Path) -> Option<Arc<std::sync::Mutex<PooledReadDb>>> {
+    let identity = db_file_identity(path)?;
+    {
+        let mut pool = READ_DB_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next_seq = pool.next_seq.wrapping_add(1);
+        pool.next_seq = next_seq;
+        if let Some(idx) = pool.entries.iter().position(|entry| entry.path == path) {
+            let matches = {
+                let guard = pool.entries[idx]
+                    .db
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.identity == identity
+            };
+            if matches {
+                pool.entries[idx].last_used = next_seq;
+                return Some(Arc::clone(&pool.entries[idx].db));
+            }
+            pool.entries.remove(idx);
+        }
+    }
+    let opened = PooledReadDb::open(path, identity).ok()?;
+    let db_arc = Arc::new(std::sync::Mutex::new(opened));
+    let mut pool = READ_DB_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let next_seq = pool.next_seq.wrapping_add(1);
+    pool.next_seq = next_seq;
+    if let Some(idx) = pool.entries.iter().position(|entry| entry.path == path) {
+        let matches = {
+            let guard = pool.entries[idx]
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.identity == identity
+        };
+        if matches {
+            pool.entries[idx].last_used = next_seq;
+            return Some(Arc::clone(&pool.entries[idx].db));
+        }
+        pool.entries.remove(idx);
+    }
+    if pool.entries.len() >= READ_POOL_MAX_ENTRIES {
+        if let Some((oldest_idx, _)) = pool
+            .entries
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, entry)| entry.last_used)
+        {
+            pool.entries.remove(oldest_idx);
+        }
+    }
+    pool.entries.push(ReadPoolEntry {
+        path: path.to_path_buf(),
+        last_used: next_seq,
+        db: Arc::clone(&db_arc),
+    });
+    Some(db_arc)
 }
 
 pub(crate) struct KnowledgeDatabase {
@@ -355,52 +721,133 @@ fn sql_error(error: rusqlite::Error) -> anyhow::Error {
 
 const KNOWLEDGE_USER_VERSION_VERIFIED: i64 = 1;
 
+fn file_is_wal(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).is_ok() && header[18] == 2 && header[19] == 2
+}
+
 impl KnowledgeDatabase {
     /// Open (creating when absent) one project's database. A database written
     /// by a newer Operon is refused rather than read by rules it predates.
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        if !path.is_file() {
+        let existed = path.is_file();
+        if !existed {
             if let Some(directory) = path.parent() {
                 create_private_knowledge_directory(directory)?;
             }
             create_private_knowledge_file(path)?;
         }
+        let is_wal = existed && file_is_wal(path);
         let connection = rusqlite::Connection::open(path).map_err(sql_error)?;
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(sql_error)?;
         // The GUI's runs and the agents' `knowledge search` open one file.
-        let _: String = connection
-            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
-            .map_err(sql_error)?;
-        connection
-            .execute_batch(
-                "PRAGMA synchronous=NORMAL;
-                 PRAGMA foreign_keys=ON;
-                 PRAGMA temp_store=MEMORY;
-                 PRAGMA cache_size=-16000;
-                 PRAGMA mmap_size=67108864;",
+        if !is_wal {
+            let _: String = connection
+                .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+                .map_err(sql_error)?;
+        }
+        if is_wal {
+            connection
+                .execute_batch(
+                    "PRAGMA synchronous=NORMAL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA temp_store=MEMORY;",
+                )
+                .map_err(sql_error)?;
+        } else {
+            connection
+                .execute_batch(
+                    "PRAGMA synchronous=NORMAL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA temp_store=MEMORY;
+                     PRAGMA cache_size=-16000;
+                     PRAGMA mmap_size=67108864;",
+                )
+                .map_err(sql_error)?;
+        }
+        let identity = existed.then(|| db_file_identity(path)).flatten();
+        let (sqlite_schema_version, user_version): (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT schema_version FROM pragma_schema_version),
+                        (SELECT user_version FROM pragma_user_version)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql_error)?;
-        connection
-            .execute_batch(KNOWLEDGE_SCHEMA)
-            .map_err(sql_error)?;
-        let user_version: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(sql_error)?;
-        if user_version < KNOWLEDGE_USER_VERSION_VERIFIED {
-            if !entries_have_verified(&connection).map_err(sql_error)? {
-                add_verified_column(&connection)?;
+        let already_verified = is_wal
+            && identity.is_some_and(|id| {
+                user_version >= KNOWLEDGE_USER_VERSION_VERIFIED
+                    && schema_already_verified(id, sqlite_schema_version, user_version)
+            });
+        if !already_verified {
+            connection
+                .execute_batch(KNOWLEDGE_SCHEMA)
+                .map_err(sql_error)?;
+            if user_version < KNOWLEDGE_USER_VERSION_VERIFIED {
+                if !entries_have_verified(&connection).map_err(sql_error)? {
+                    add_verified_column(&connection)?;
+                }
+                connection
+                    .execute_batch("PRAGMA user_version = 1;")
+                    .map_err(sql_error)?;
             }
             connection
-                .execute_batch("PRAGMA user_version = 1;")
+                .execute_batch(
+                    "CREATE INDEX IF NOT EXISTS entries_brief ON entries(
+                        id, kind, title, created_at, reinforced_at, referenced_at,
+                        reference_count, recurrences, pinned, verified
+                    );",
+                )
                 .map_err(sql_error)?;
+            if let Some(id) = db_file_identity(path) {
+                let sv: i64 = connection
+                    .query_row("PRAGMA schema_version", [], |row| row.get(0))
+                    .map_err(sql_error)?;
+                let uv: i64 = connection
+                    .query_row("PRAGMA user_version", [], |row| row.get(0))
+                    .map_err(sql_error)?;
+                if uv >= KNOWLEDGE_USER_VERSION_VERIFIED {
+                    record_schema_verified(id, sv, uv);
+                }
+            }
         }
         let database = Self {
             connection,
             vector_cache: std::cell::RefCell::new(None),
         };
-        match database.meta("schema_version")? {
+        let (schema_version, model) = {
+            let mut statement = database
+                .connection
+                .prepare_cached(
+                    "SELECT key, value FROM meta WHERE key IN ('schema_version', 'model')",
+                )
+                .map_err(sql_error)?;
+            let mut rows = statement.query([]).map_err(sql_error)?;
+            let mut sv: Option<String> = None;
+            let mut md: Option<String> = None;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let key = row
+                    .get_ref(0)
+                    .and_then(|v| v.as_str().map_err(rusqlite::Error::from))
+                    .map_err(sql_error)?;
+                let value = row
+                    .get_ref(1)
+                    .and_then(|v| v.as_str().map_err(rusqlite::Error::from))
+                    .map_err(sql_error)?;
+                match key {
+                    "schema_version" => sv = Some(value.to_owned()),
+                    "model" => md = Some(value.to_owned()),
+                    _ => {}
+                }
+            }
+            (sv, md)
+        };
+        match schema_version {
             None => database.set_meta("schema_version", &KNOWLEDGE_SCHEMA_VERSION.to_string())?,
             Some(version)
                 if version.parse::<u32>().unwrap_or(u32::MAX) > KNOWLEDGE_SCHEMA_VERSION =>
@@ -411,7 +858,7 @@ impl KnowledgeDatabase {
             }
             Some(_) => {}
         }
-        if database.meta("model")?.is_none() {
+        if model.is_none() {
             database.set_meta("model", EMBEDDING_MODEL_ID)?;
             database.set_meta("dimensions", &EMBEDDING_DIMENSIONS.to_string())?;
         }
@@ -454,7 +901,9 @@ impl KnowledgeDatabase {
 
     fn delete_meta(&self, key: &str) -> Result<()> {
         self.connection
-            .execute("DELETE FROM meta WHERE key = ?1", params![key])
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")
+            .map_err(sql_error)?
+            .execute(params![key])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -498,11 +947,9 @@ impl KnowledgeDatabase {
 
     pub(crate) fn judge_calls_on(&self, day: u64) -> Result<u32> {
         self.connection
-            .query_row(
-                "SELECT count FROM judge_calls WHERE day = ?1",
-                params![day as i64],
-                |row| row.get::<_, i64>(0),
-            )
+            .prepare_cached("SELECT count FROM judge_calls WHERE day = ?1")
+            .map_err(sql_error)?
+            .query_row(params![day as i64], |row| row.get::<_, i64>(0))
             .optional()
             .map(|count| count.unwrap_or(0).max(0) as u32)
             .map_err(sql_error)
@@ -510,11 +957,12 @@ impl KnowledgeDatabase {
 
     pub(crate) fn record_judge_call(&self, day: u64) -> Result<()> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "INSERT INTO judge_calls (day, count) VALUES (?1, 1)
                  ON CONFLICT(day) DO UPDATE SET count = count + 1",
-                params![day as i64],
             )
+            .map_err(sql_error)?
+            .execute(params![day as i64])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -522,7 +970,7 @@ impl KnowledgeDatabase {
     pub(crate) fn entries(&self) -> Result<Vec<KnowledgeEntry>> {
         let mut statement = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT id, kind, title, body, created_at, reinforced_at, referenced_at,
                         reference_count, recurrences, pinned, verified
                  FROM entries ORDER BY id",
@@ -586,7 +1034,7 @@ impl KnowledgeDatabase {
     fn sources(&self) -> Result<HashMap<i64, Vec<KnowledgeSource>>> {
         let mut statement = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT entry_id, provider, session_id, transcript_path, exchange_index, recorded_at
                  FROM sources ORDER BY id",
             )
@@ -750,43 +1198,46 @@ impl KnowledgeDatabase {
         Ok((data_version, schema_version, total_changes))
     }
 
-    fn with_cached_entry_vectors<R>(&self, f: impl FnOnce(&[i64], &[f32]) -> R) -> Result<R> {
-        let version = self.entry_vector_version()?;
+    fn with_autocommit_entry_vectors<R>(
+        &self,
+        f: impl FnOnce(&CachedEntriesVectors) -> R,
+    ) -> Result<R> {
+        if let Some(db_path) = self
+            .connection
+            .path()
+            .filter(|path| !path.is_empty() && *path != ":memory:")
         {
-            let mut slot = self.vector_cache.borrow_mut();
-            let needs_reload = slot.as_ref().is_none_or(|cached| cached.version != version);
-            if needs_reload {
-                let mut ids = Vec::new();
-                let mut flat = Vec::new();
-                let mut statement = self
-                    .connection
-                    .prepare_cached("SELECT id, vector FROM entries")
-                    .map_err(sql_error)?;
-                let mut rows = statement.query([]).map_err(sql_error)?;
-                while let Some(row) = rows.next().map_err(sql_error)? {
-                    let id: i64 = row.get(0).map_err(sql_error)?;
-                    let blob = row
-                        .get_ref(1)
-                        .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
-                        .map_err(sql_error)?;
-                    if blob.len() != EMBEDDING_DIMENSIONS * 4 {
-                        continue;
-                    }
-                    ids.push(id);
-                    flat.reserve(EMBEDDING_DIMENSIONS);
-                    for bytes in blob.as_chunks::<4>().0 {
-                        flat.push(f32::from_le_bytes(*bytes));
-                    }
+            if let Some(pooled) = pooled_read_db(Path::new(db_path)) {
+                let loaded = {
+                    let mut guard = pooled
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.entry_vectors()
+                };
+                if let Ok(entries) = loaded {
+                    return Ok(f(&entries));
                 }
-                *slot = Some(CachedEntryVectors { version, ids, flat });
             }
         }
-        let slot = self.vector_cache.borrow();
-        let (ids, flat) = slot
-            .as_ref()
-            .map(|c| (c.ids.as_slice(), c.flat.as_slice()))
-            .unwrap_or((&[], &[]));
-        Ok(f(ids, flat))
+        let version = self.entry_vector_version()?;
+        let cached = {
+            let mut slot = self.vector_cache.borrow_mut();
+            let existing = slot
+                .as_ref()
+                .filter(|cached| cached.version == version)
+                .map(|cached| Arc::clone(&cached.entries));
+            if let Some(entries) = existing {
+                entries
+            } else {
+                let entries = Arc::new(load_entries_vectors(&self.connection).map_err(sql_error)?);
+                *slot = Some(CachedEntryVectors {
+                    version,
+                    entries: Arc::clone(&entries),
+                });
+                entries
+            }
+        };
+        Ok(f(&cached))
     }
 
     fn vectors(&self, query: &str) -> Result<Vec<(i64, Vec<f32>)>> {
@@ -813,7 +1264,7 @@ impl KnowledgeDatabase {
     pub(crate) fn saved_layout(&self) -> Result<Vec<SavedPosition>> {
         let mut statement = self
             .connection
-            .prepare("SELECT entry_id, x, y, vector_hash FROM layout")
+            .prepare_cached("SELECT entry_id, x, y, vector_hash FROM layout")
             .map_err(sql_error)?;
         let rows = statement
             .query_map([], |row| {
@@ -837,11 +1288,13 @@ impl KnowledgeDatabase {
         self.write_if_enabled(|database| {
             database
                 .connection
-                .execute("DELETE FROM layout", [])
+                .prepare_cached("DELETE FROM layout")
+                .map_err(sql_error)?
+                .execute([])
                 .map_err(sql_error)?;
             let mut statement = database
                 .connection
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO layout (entry_id, x, y, vector_hash) \
                      SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM entries WHERE id = ?1)",
                 )
@@ -864,16 +1317,20 @@ impl KnowledgeDatabase {
         self.vectors("SELECT id, vector FROM sources")
     }
 
+    #[cfg(test)]
     pub(crate) fn conversation(
         &self,
         provider: CliProvider,
         session_id: &str,
     ) -> Result<Option<ConversationRow>> {
         self.connection
-            .query_row(
+            .prepare_cached(
                 "SELECT provider, session_id, transcript_path, mtime, size, cursor, state,
                         attempts, processed_at, paused_at, title, vector IS NOT NULL
                  FROM sessions WHERE provider = ?1 AND session_id = ?2",
+            )
+            .map_err(sql_error)?
+            .query_row(
                 params![provider_key(provider), session_id],
                 conversation_row,
             )
@@ -881,9 +1338,29 @@ impl KnowledgeDatabase {
             .map_err(sql_error)
     }
 
+    pub(crate) fn all_conversations(
+        &self,
+    ) -> Result<HashMap<(CliProvider, String), ConversationRow>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT provider, session_id, transcript_path, mtime, size, cursor, state,
+                        attempts, processed_at, paused_at, title, vector IS NOT NULL
+                 FROM sessions",
+            )
+            .map_err(sql_error)?;
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        let mut map = HashMap::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let parsed = conversation_row(row).map_err(sql_error)?;
+            map.insert((parsed.provider, parsed.session_id.clone()), parsed);
+        }
+        Ok(map)
+    }
+
     pub(crate) fn save_conversation(&self, row: &ConversationRow) -> Result<()> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "INSERT INTO sessions (provider, session_id, transcript_path, mtime, size, cursor,
                                        state, attempts, processed_at, paused_at, title)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -892,20 +1369,21 @@ impl KnowledgeDatabase {
                     size = excluded.size, cursor = excluded.cursor, state = excluded.state,
                     attempts = excluded.attempts, processed_at = excluded.processed_at,
                     paused_at = excluded.paused_at, title = excluded.title",
-                params![
-                    provider_key(row.provider),
-                    row.session_id,
-                    row.transcript_path.to_string_lossy(),
-                    row.mtime as i64,
-                    row.size as i64,
-                    row.cursor as i64,
-                    row.state.key(),
-                    row.attempts,
-                    row.processed_at as i64,
-                    row.paused_at.map(|at| at as i64),
-                    row.title,
-                ],
             )
+            .map_err(sql_error)?
+            .execute(params![
+                provider_key(row.provider),
+                row.session_id,
+                row.transcript_path.to_string_lossy(),
+                row.mtime as i64,
+                row.size as i64,
+                row.cursor as i64,
+                row.state.key(),
+                row.attempts,
+                row.processed_at as i64,
+                row.paused_at.map(|at| at as i64),
+                row.title,
+            ])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -918,10 +1396,16 @@ impl KnowledgeDatabase {
         vector: &[f32],
     ) -> Result<()> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "UPDATE sessions SET text = ?3, vector = ?4 WHERE provider = ?1 AND session_id = ?2",
-                params![provider_key(provider), session_id, text, vector_to_blob(vector)],
             )
+            .map_err(sql_error)?
+            .execute(params![
+                provider_key(provider),
+                session_id,
+                text,
+                vector_to_blob(vector)
+            ])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -933,62 +1417,40 @@ impl KnowledgeDatabase {
         rowid: i64,
         similarity: f32,
     ) -> Result<Option<IndexedSessionHit>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(
-                "SELECT provider, session_id, transcript_path, mtime, title
-                 FROM sessions WHERE rowid = ?1",
-            )
-            .map_err(sql_error)?;
-        let row = statement
-            .query_row(params![rowid], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .optional()
-            .map_err(sql_error)?;
-        Ok(row.map(
-            |(provider, session_id, path, mtime, title)| IndexedSessionHit {
-                project_id,
-                project_name: project_name.to_owned(),
-                provider: provider_from_key(&provider).unwrap_or_default(),
-                session_id,
-                title,
-                transcript_path: PathBuf::from(path),
-                updated_at: mtime.max(0) as u64,
-                similarity,
-            },
-        ))
+        session_hit_by_rowid_from_conn(
+            &self.connection,
+            project_id,
+            project_name,
+            rowid,
+            similarity,
+        )
     }
 
     /// 「処理できなかった会話 … [再試行]」: every `failed` mark, cleared at once.
     pub(crate) fn retry_failed(&self) -> Result<usize> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "UPDATE sessions SET state = 'pending', attempts = 0 WHERE state = 'failed'",
-                [],
             )
+            .map_err(sql_error)?
+            .execute([])
             .map_err(sql_error)
     }
 
     pub(crate) fn set_pinned(&self, entry: i64, pinned: bool) -> Result<()> {
         self.connection
-            .execute(
-                "UPDATE entries SET pinned = ?2 WHERE id = ?1",
-                params![entry, i64::from(pinned)],
-            )
+            .prepare_cached("UPDATE entries SET pinned = ?2 WHERE id = ?1")
+            .map_err(sql_error)?
+            .execute(params![entry, i64::from(pinned)])
             .map(|_| ())
             .map_err(sql_error)
     }
 
     pub(crate) fn delete_entry(&self, entry: i64) -> Result<()> {
         self.connection
-            .execute("DELETE FROM entries WHERE id = ?1", params![entry])
+            .prepare_cached("DELETE FROM entries WHERE id = ?1")
+            .map_err(sql_error)?
+            .execute(params![entry])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -1041,10 +1503,47 @@ impl KnowledgeDatabase {
         may_insert: bool,
     ) -> Result<AddOutcome> {
         let mut nearest: Option<(i64, f32)> = None;
-        {
+        if self.connection.is_autocommit() && entry.vector.len() == EMBEDDING_DIMENSIONS {
+            self.with_autocommit_entry_vectors(|index| {
+                let count = index
+                    .all_ids
+                    .len()
+                    .min(index.all_flat.len() / EMBEDDING_DIMENSIONS);
+                let ids = &index.all_ids[..count];
+                let flat = &index.all_flat[..count * EMBEDDING_DIMENSIONS];
+                let (chunks4, rem) = flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+                let mut idx = 0usize;
+                for block in chunks4 {
+                    let sims = dot4_batch(
+                        &block[0..EMBEDDING_DIMENSIONS],
+                        &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                        &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                        &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                        &entry.vector,
+                    );
+                    for (k, &similarity) in sims.iter().enumerate() {
+                        if nearest.is_none_or(|(_, best)| {
+                            similarity.total_cmp(&best) == std::cmp::Ordering::Greater
+                        }) {
+                            nearest = Some((ids[idx + k], similarity));
+                        }
+                    }
+                    idx += 4;
+                }
+                for vec in rem.as_chunks::<EMBEDDING_DIMENSIONS>().0 {
+                    let similarity = dot_flat(vec, &entry.vector);
+                    if nearest.is_none_or(|(_, best)| {
+                        similarity.total_cmp(&best) == std::cmp::Ordering::Greater
+                    }) {
+                        nearest = Some((ids[idx], similarity));
+                    }
+                    idx += 1;
+                }
+            })?;
+        } else if entry.vector.len() == EMBEDDING_DIMENSIONS {
             let mut statement = self
                 .connection
-                .prepare_cached("SELECT id, vector FROM entries")
+                .prepare_cached("SELECT id, vector FROM entries ORDER BY id")
                 .map_err(sql_error)?;
             let mut rows = statement.query([]).map_err(sql_error)?;
             while let Some(row) = rows.next().map_err(sql_error)? {
@@ -1066,12 +1565,13 @@ impl KnowledgeDatabase {
         let entry_id = match nearest {
             Some((id, similarity)) if similarity >= KNOWLEDGE_DEDUPE_COSINE => {
                 self.connection
-                    .execute(
+                    .prepare_cached(
                         "UPDATE entries SET recurrences = recurrences + 1, reinforced_at = ?2,
                                             verified = MAX(verified, ?3)
                          WHERE id = ?1",
-                        params![id, now as i64, entry.verified],
                     )
+                    .map_err(sql_error)?
+                    .execute(params![id, now as i64, entry.verified])
                     .map_err(sql_error)?;
                 self.insert_source(id, source, now)?;
                 return Ok(AddOutcome::Reinforced(id));
@@ -1079,19 +1579,20 @@ impl KnowledgeDatabase {
             _ if !may_insert => return Ok(AddOutcome::Refused),
             _ => {
                 self.connection
-                    .execute(
+                    .prepare_cached(
                         "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at,
                                               reference_count, recurrences, pinned, verified, vector)
                          VALUES (?1, ?2, ?3, ?4, ?4, ?4, 0, 0, 0, ?5, ?6)",
-                        params![
-                            entry.kind.key(),
-                            entry.title,
-                            entry.body,
-                            now as i64,
-                            entry.verified,
-                            vector_to_blob(&entry.vector)
-                        ],
                     )
+                    .map_err(sql_error)?
+                    .execute(params![
+                        entry.kind.key(),
+                        entry.title,
+                        entry.body,
+                        now as i64,
+                        entry.verified,
+                        vector_to_blob(&entry.vector)
+                    ])
                     .map_err(sql_error)?;
                 self.connection.last_insert_rowid()
             }
@@ -1102,14 +1603,87 @@ impl KnowledgeDatabase {
 
     /// The unpinned entries nearest the query vectors, best first.
     pub(crate) fn related_entries(&self, queries: &[Vec<f32>]) -> Result<Vec<KnownEntry>> {
-        if queries.is_empty() {
+        let valid_queries: Vec<&[f32]> = queries
+            .iter()
+            .filter(|q| q.len() == EMBEDDING_DIMENSIONS)
+            .map(Vec::as_slice)
+            .collect();
+        if valid_queries.is_empty() {
             return Ok(Vec::new());
         }
         let mut heap = std::collections::BinaryHeap::with_capacity(KNOWLEDGE_JUDGE_KNOWN_ENTRIES);
-        {
+        if self.connection.is_autocommit() {
+            self.with_autocommit_entry_vectors(|index| {
+                const TILE_CANDIDATES: usize = 64;
+                let count = index
+                    .unpinned_ids
+                    .len()
+                    .min(index.unpinned_flat.len() / EMBEDDING_DIMENSIONS);
+                let ids = &index.unpinned_ids[..count];
+                let flat = &index.unpinned_flat[..count * EMBEDDING_DIMENSIONS];
+                let mut order = 0usize;
+                let mut tile_start = 0usize;
+                while tile_start < count {
+                    let tile_end = (tile_start + TILE_CANDIDATES).min(count);
+                    let tile_len = tile_end - tile_start;
+                    let tile_flat =
+                        &flat[tile_start * EMBEDDING_DIMENSIONS..tile_end * EMBEDDING_DIMENSIONS];
+                    let mut best = [f32::NEG_INFINITY; TILE_CANDIDATES];
+                    let mut saw_any = [false; TILE_CANDIDATES];
+                    let (chunks4, rem) = tile_flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+                    let rem_start = chunks4.len() * 4;
+                    let rem_cands = rem.as_chunks::<EMBEDDING_DIMENSIONS>().0;
+                    for &query in &valid_queries {
+                        for (b_idx, block) in chunks4.iter().enumerate() {
+                            let sims = dot4_batch(
+                                &block[0..EMBEDDING_DIMENSIONS],
+                                &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                                &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                                &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                                query,
+                            );
+                            let base = b_idx * 4;
+                            for k in 0..4 {
+                                let sim = sims[k];
+                                best[base + k] = if saw_any[base + k] {
+                                    best[base + k].max(sim)
+                                } else {
+                                    saw_any[base + k] = true;
+                                    sim
+                                };
+                            }
+                        }
+                        for (r_idx, cand) in rem_cands.iter().enumerate() {
+                            let sim = dot_flat(cand, query);
+                            let slot = rem_start + r_idx;
+                            best[slot] = if saw_any[slot] {
+                                best[slot].max(sim)
+                            } else {
+                                saw_any[slot] = true;
+                                sim
+                            };
+                        }
+                    }
+                    for local in 0..tile_len {
+                        let similarity = best[local];
+                        if saw_any[local] && similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
+                            push_top_k(
+                                &mut heap,
+                                KNOWLEDGE_JUDGE_KNOWN_ENTRIES,
+                                similarity,
+                                order,
+                                ids[tile_start + local],
+                            );
+                            order += 1;
+                        }
+                    }
+                    tile_start = tile_end;
+                }
+            })?;
+        } else {
             let mut statement = self
                 .connection
-                .prepare_cached("SELECT id, vector FROM entries WHERE pinned = 0")
+                .prepare_cached("SELECT id, vector FROM entries WHERE pinned = 0 ORDER BY id")
                 .map_err(sql_error)?;
             let mut rows = statement.query([]).map_err(sql_error)?;
             let mut order = 0usize;
@@ -1120,7 +1694,7 @@ impl KnowledgeDatabase {
                     .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
                     .map_err(sql_error)?;
                 let mut best: Option<f32> = None;
-                for query in queries {
+                for &query in &valid_queries {
                     if let Some(similarity) = cosine_blob(query, blob) {
                         best = Some(best.map_or(similarity, |prev| prev.max(similarity)));
                     }
@@ -1172,26 +1746,29 @@ impl KnowledgeDatabase {
     ) -> Result<bool> {
         let changed = self
             .connection
-            .execute(
+            .prepare_cached(
                 "UPDATE entries SET kind = ?2, title = ?3, body = ?4, verified = ?5, vector = ?6,
                                     recurrences = recurrences + 1, reinforced_at = ?7
                  WHERE id = ?1 AND pinned = 0",
-                params![
-                    id,
-                    entry.kind.key(),
-                    entry.title,
-                    entry.body,
-                    entry.verified,
-                    vector_to_blob(&entry.vector),
-                    now as i64
-                ],
             )
+            .map_err(sql_error)?
+            .execute(params![
+                id,
+                entry.kind.key(),
+                entry.title,
+                entry.body,
+                entry.verified,
+                vector_to_blob(&entry.vector),
+                now as i64
+            ])
             .map_err(sql_error)?;
         if changed == 0 {
             return Ok(false);
         }
         self.connection
-            .execute("DELETE FROM promotions WHERE entry_id = ?1", params![id])
+            .prepare_cached("DELETE FROM promotions WHERE entry_id = ?1")
+            .map_err(sql_error)?
+            .execute(params![id])
             .map_err(sql_error)?;
         self.insert_source(id, source, now)?;
         Ok(true)
@@ -1199,21 +1776,22 @@ impl KnowledgeDatabase {
 
     fn insert_source(&self, entry: i64, source: &NewSource, now: u64) -> Result<()> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "INSERT INTO sources (entry_id, provider, session_id, transcript_path, exchange_index,
                                       recorded_at, text, vector)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    entry,
-                    provider_key(source.provider),
-                    source.session_id,
-                    source.transcript_path.to_string_lossy(),
-                    source.exchange_index as i64,
-                    now as i64,
-                    source.text,
-                    vector_to_blob(&source.vector),
-                ],
             )
+            .map_err(sql_error)?
+            .execute(params![
+                entry,
+                provider_key(source.provider),
+                source.session_id,
+                source.transcript_path.to_string_lossy(),
+                source.exchange_index as i64,
+                now as i64,
+                source.text,
+                vector_to_blob(&source.vector),
+            ])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -1292,7 +1870,7 @@ impl KnowledgeDatabase {
     pub(crate) fn promotions(&self) -> Result<HashMap<i64, PromotionRecord>> {
         let mut statement = self
             .connection
-            .prepare("SELECT entry_id, state, target, updated_at FROM promotions")
+            .prepare_cached("SELECT entry_id, state, target, updated_at FROM promotions")
             .map_err(sql_error)?;
         let rows = statement
             .query_map([], |row| {
@@ -1333,20 +1911,21 @@ impl KnowledgeDatabase {
         now: u64,
     ) -> Result<()> {
         self.connection
-            .execute(
+            .prepare_cached(
                 "INSERT INTO promotions (entry_id, state, target, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(entry_id) DO UPDATE
                  SET state = excluded.state,
                      target = excluded.target,
                      updated_at = excluded.updated_at",
-                params![
-                    entry_id,
-                    state.key(),
-                    target.map(PromotionTarget::key),
-                    now as i64
-                ],
             )
+            .map_err(sql_error)?
+            .execute(params![
+                entry_id,
+                state.key(),
+                target.map(PromotionTarget::key),
+                now as i64
+            ])
             .map(|_| ())
             .map_err(sql_error)
     }
@@ -1562,6 +2141,23 @@ pub(crate) const DROP_EXEMPLARS: [&str; 10] = [
 pub(crate) struct Exemplars {
     keep: Vec<Vec<f32>>,
     drop: Vec<Vec<f32>>,
+    keep_flat: Vec<f32>,
+    drop_flat: Vec<f32>,
+}
+
+fn flatten_fixed_vectors(vectors: &[Vec<f32>]) -> Vec<f32> {
+    if vectors
+        .iter()
+        .all(|vector| vector.len() == EMBEDDING_DIMENSIONS)
+    {
+        let mut flat = Vec::with_capacity(vectors.len() * EMBEDDING_DIMENSIONS);
+        for vector in vectors {
+            flat.extend_from_slice(vector);
+        }
+        flat
+    } else {
+        Vec::new()
+    }
 }
 
 impl Exemplars {
@@ -1573,9 +2169,13 @@ impl Exemplars {
             .collect::<Vec<_>>();
         let mut vectors = embedder.embed(&inputs)?;
         let drop = vectors.split_off(KEEP_EXEMPLARS.len());
+        let keep_flat = flatten_fixed_vectors(&vectors);
+        let drop_flat = flatten_fixed_vectors(&drop);
         Ok(Self {
             keep: vectors,
             drop,
+            keep_flat,
+            drop_flat,
         })
     }
 
@@ -1584,17 +2184,56 @@ impl Exemplars {
     }
 }
 
-fn mean_top3(vector: &[f32], references: &[Vec<f32>]) -> f32 {
-    let mut similarities = references
-        .iter()
-        .map(|reference| cosine(vector, reference))
-        .collect::<Vec<_>>();
-    similarities.sort_by(|left, right| right.total_cmp(left));
-    let top = &similarities[..similarities.len().min(3)];
-    if top.is_empty() {
+#[inline]
+fn insert_top3(top: &mut [f32; 3], len: &mut usize, sim: f32) {
+    if *len < 3 {
+        top[*len] = sim;
+        *len += 1;
+        let mut i = *len - 1;
+        while i > 0 && top[i].total_cmp(&top[i - 1]) == std::cmp::Ordering::Greater {
+            top.swap(i, i - 1);
+            i -= 1;
+        }
+    } else if sim.total_cmp(&top[2]) == std::cmp::Ordering::Greater {
+        top[2] = sim;
+        if top[2].total_cmp(&top[1]) == std::cmp::Ordering::Greater {
+            top.swap(2, 1);
+            if top[1].total_cmp(&top[0]) == std::cmp::Ordering::Greater {
+                top.swap(1, 0);
+            }
+        }
+    }
+}
+
+fn mean_top3(vector: &[f32], references: &[Vec<f32>], flat: &[f32]) -> f32 {
+    let mut top = [0.0_f32; 3];
+    let mut len = 0usize;
+    if !flat.is_empty() && vector.len() == EMBEDDING_DIMENSIONS {
+        let (chunks4, rem) = flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+        for block in chunks4 {
+            let sims = dot4_batch(
+                &block[0..EMBEDDING_DIMENSIONS],
+                &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                vector,
+            );
+            for &sim in &sims {
+                insert_top3(&mut top, &mut len, sim);
+            }
+        }
+        for vec in rem.as_chunks::<EMBEDDING_DIMENSIONS>().0 {
+            insert_top3(&mut top, &mut len, dot_flat(vec, vector));
+        }
+    } else {
+        for reference in references {
+            insert_top3(&mut top, &mut len, cosine(vector, reference));
+        }
+    }
+    if len == 0 {
         return 0.0;
     }
-    top.iter().sum::<f32>() / top.len() as f32
+    top[..len].iter().sum::<f32>() / len as f32
 }
 
 fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
@@ -1621,7 +2260,9 @@ pub(crate) fn structure_bonus(text: &str) -> f32 {
 }
 
 pub(crate) fn exchange_score(text: &str, vector: &[f32], exemplars: &Exemplars) -> f32 {
-    mean_top3(vector, &exemplars.keep) - mean_top3(vector, &exemplars.drop) + structure_bonus(text)
+    mean_top3(vector, &exemplars.keep, &exemplars.keep_flat)
+        - mean_top3(vector, &exemplars.drop, &exemplars.drop_flat)
+        + structure_bonus(text)
 }
 
 /// An exchange that quotes the knowledge command is the base reading itself
@@ -1654,6 +2295,36 @@ pub(crate) fn rank_candidates(
     rank_candidates_with_texts(exchanges, None, vectors, exemplars, recorded_sources)
 }
 
+fn matches_recorded_source(
+    vector: &[f32],
+    recorded_sources: &[(i64, Vec<f32>)],
+    sources_flat: &[f32],
+) -> bool {
+    if !sources_flat.is_empty() && vector.len() == EMBEDDING_DIMENSIONS {
+        let (chunks4, rem) = sources_flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+        for block in chunks4 {
+            let sims = dot4_batch(
+                &block[0..EMBEDDING_DIMENSIONS],
+                &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                vector,
+            );
+            if sims.iter().any(|&sim| sim >= KNOWLEDGE_COPY_COSINE) {
+                return true;
+            }
+        }
+        return rem
+            .as_chunks::<EMBEDDING_DIMENSIONS>()
+            .0
+            .iter()
+            .any(|src| dot_flat(src, vector) >= KNOWLEDGE_COPY_COSINE);
+    }
+    recorded_sources
+        .iter()
+        .any(|(_, source)| cosine(source, vector) >= KNOWLEDGE_COPY_COSINE)
+}
+
 fn rank_candidates_with_texts(
     exchanges: &[Exchange],
     texts: Option<&[String]>,
@@ -1661,15 +2332,25 @@ fn rank_candidates_with_texts(
     exemplars: &Exemplars,
     recorded_sources: &[(i64, Vec<f32>)],
 ) -> Vec<Candidate> {
+    let sources_flat = if recorded_sources.len() >= 4
+        && vectors.len() >= 2
+        && recorded_sources
+            .iter()
+            .all(|(_, s)| s.len() == EMBEDDING_DIMENSIONS)
+    {
+        let mut flat = Vec::with_capacity(recorded_sources.len() * EMBEDDING_DIMENSIONS);
+        for (_, s) in recorded_sources {
+            flat.extend_from_slice(s);
+        }
+        flat
+    } else {
+        Vec::new()
+    };
     let mut candidates = exchanges
         .iter()
         .enumerate()
         .zip(vectors)
-        .filter(|(_, vector)| {
-            !recorded_sources
-                .iter()
-                .any(|(_, source)| cosine(source, vector) >= KNOWLEDGE_COPY_COSINE)
-        })
+        .filter(|(_, vector)| !matches_recorded_source(vector, recorded_sources, &sources_flat))
         .map(|((index, exchange), vector)| {
             let text = texts
                 .and_then(|texts| texts.get(index))
@@ -2069,6 +2750,7 @@ pub(crate) fn run_project(
     let mut exemplars: Option<Exemplars> = None;
     let mut source_vectors: Option<Vec<(i64, Vec<f32>)>> = None;
 
+    let mut known_conversations = database.all_conversations()?;
     let mut queue = Vec::new();
     for session in sessions.iter().take(KNOWLEDGE_SESSIONS_LISTED_PER_RUN) {
         // Grok Build stores assistant replies remotely rather than locally, so
@@ -2076,8 +2758,10 @@ pub(crate) fn run_project(
         if session.provider == CliProvider::Grok {
             continue;
         }
-        let row = database.conversation(session.provider, &session.id)?;
-        queue.push((session.clone(), row.and_then(|row| row.paused_at)));
+        let paused_at = known_conversations
+            .get(&(session.provider, session.id.clone()))
+            .and_then(|row| row.paused_at);
+        queue.push((session.clone(), paused_at));
     }
     let mut paused_providers = Vec::new();
     let ordered = order_for_run(queue);
@@ -2091,6 +2775,7 @@ pub(crate) fn run_project(
         let outcome = process_conversation(
             database,
             &session,
+            &mut known_conversations,
             embedder,
             judge,
             &mut exemplars,
@@ -2127,6 +2812,7 @@ enum Processed {
 fn process_conversation(
     database: &mut KnowledgeDatabase,
     session: &CliSession,
+    known_conversations: &mut HashMap<(CliProvider, String), ConversationRow>,
     embedder: &dyn Embedder,
     judge: &dyn Judge,
     exemplars: &mut Option<Exemplars>,
@@ -2145,7 +2831,9 @@ fn process_conversation(
     } else {
         session.native_id.as_str()
     };
-    let existing = database.conversation(session.provider, &session.id)?;
+    let existing = known_conversations
+        .get(&(session.provider, session.id.clone()))
+        .cloned();
     let transcript = full_history_restore_transcript(session).ok();
     let stamp = transcript
         .as_deref()
@@ -2484,6 +3172,7 @@ fn process_conversation(
         database.save_conversation(&row)
     })?;
     if stored.is_some() {
+        known_conversations.insert((row.provider, row.session_id.clone()), row);
         if let Some(cached) = source_vectors.as_mut() {
             cached.extend(added_sources);
         }
@@ -2567,10 +3256,12 @@ fn rebuild_vectors(
                 _ => "UPDATE sessions SET vector = ?2 WHERE rowid = ?1",
             };
             database.transaction(|database| {
+                let mut stmt = database
+                    .connection
+                    .prepare_cached(update)
+                    .map_err(sql_error)?;
                 for ((id, _, _), vector) in chunk.iter().zip(&vectors) {
-                    database
-                        .connection
-                        .execute(update, params![id, vector_to_blob(vector)])
+                    stmt.execute(params![id, vector_to_blob(vector)])
                         .map_err(sql_error)?;
                 }
                 Ok(())
@@ -2682,22 +3373,50 @@ pub(crate) fn search_entries(
     let Some(query_vector) = embedder.embed(&[query_input(query.trim())])?.pop() else {
         return Ok(Vec::new());
     };
+    if query_vector.len() != EMBEDDING_DIMENSIONS {
+        return Ok(Vec::new());
+    }
     let mut heap = std::collections::BinaryHeap::with_capacity(limit.min(KNOWLEDGE_MAX_ENTRIES));
-    if database.connection.is_autocommit() && query_vector.len() == EMBEDDING_DIMENSIONS {
-        database.with_cached_entry_vectors(|ids, flat| {
+    if database.connection.is_autocommit() {
+        database.with_autocommit_entry_vectors(|index| {
+            let count = index
+                .all_ids
+                .len()
+                .min(index.all_flat.len() / EMBEDDING_DIMENSIONS);
+            let ids = &index.all_ids[..count];
+            let flat = &index.all_flat[..count * EMBEDDING_DIMENSIONS];
+            let (chunks4, rem) = flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+            let mut idx = 0usize;
             let mut order = 0usize;
-            for (&id, vec) in ids.iter().zip(flat.as_chunks::<EMBEDDING_DIMENSIONS>().0) {
-                let similarity = cosine(vec, &query_vector);
+            for block in chunks4 {
+                let sims = dot4_batch(
+                    &block[0..EMBEDDING_DIMENSIONS],
+                    &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                    &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                    &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                    &query_vector,
+                );
+                for (k, &similarity) in sims.iter().enumerate() {
+                    if similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
+                        push_top_k(&mut heap, limit, similarity, order, ids[idx + k]);
+                        order += 1;
+                    }
+                }
+                idx += 4;
+            }
+            for vec in rem.as_chunks::<EMBEDDING_DIMENSIONS>().0 {
+                let similarity = dot_flat(vec, &query_vector);
                 if similarity >= KNOWLEDGE_SEARCH_MIN_COSINE {
-                    push_top_k(&mut heap, limit, similarity, order, id);
+                    push_top_k(&mut heap, limit, similarity, order, ids[idx]);
                     order += 1;
                 }
+                idx += 1;
             }
         })?;
     } else {
         let mut statement = database
             .connection
-            .prepare_cached("SELECT id, vector FROM entries")
+            .prepare_cached("SELECT id, vector FROM entries ORDER BY id")
             .map_err(sql_error)?;
         let mut rows = statement.query([]).map_err(sql_error)?;
         let mut order = 0usize;
@@ -2731,6 +3450,45 @@ pub(crate) fn search_entries(
     Ok(hits)
 }
 
+fn session_hit_by_rowid_from_conn(
+    connection: &rusqlite::Connection,
+    project_id: Uuid,
+    project_name: &str,
+    rowid: i64,
+    similarity: f32,
+) -> Result<Option<IndexedSessionHit>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT provider, session_id, transcript_path, mtime, title
+             FROM sessions WHERE rowid = ?1",
+        )
+        .map_err(sql_error)?;
+    let row = statement
+        .query_row(params![rowid], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .optional()
+        .map_err(sql_error)?;
+    Ok(row.map(
+        |(provider, session_id, path, mtime, title)| IndexedSessionHit {
+            project_id,
+            project_name: project_name.to_owned(),
+            provider: provider_from_key(&provider).unwrap_or_default(),
+            session_id,
+            title,
+            transcript_path: PathBuf::from(path),
+            updated_at: mtime.max(0) as u64,
+            similarity,
+        },
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IndexedSessionHit {
     pub(crate) project_id: Uuid,
@@ -2755,43 +3513,130 @@ pub(crate) fn search_indexed_sessions(
     if query.trim().is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let mut databases = Vec::new();
+    enum ProjectSessionSource {
+        Pooled(
+            Arc<std::sync::Mutex<PooledReadDb>>,
+            Arc<CachedSessionsVectors>,
+        ),
+        Fallback(KnowledgeDatabase),
+    }
+    let mut sources: Vec<(Uuid, String, ProjectSessionSource)> = Vec::new();
     for (project_id, name) in projects {
-        let Some(database) =
-            KnowledgeDatabase::open_existing(&knowledge_database_path(root, *project_id))?
-        else {
+        let db_path = knowledge_database_path(root, *project_id);
+        if !db_path.is_file() {
             continue;
-        };
-        if database.enabled()? && database.model_matches()? {
-            databases.push((*project_id, name.clone(), database));
+        }
+        let pooled_result = pooled_read_db(&db_path).map(|pooled| {
+            let loaded = {
+                let mut guard = pooled
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.session_vectors()
+            };
+            (pooled, loaded)
+        });
+        match pooled_result {
+            Some((pooled, Ok((schema_ok, enabled, model_ok, sessions)))) => {
+                if !schema_ok {
+                    return Err(anyhow!(tr(
+                        "このナレッジは新しい Operon で作られています。Operon を更新してください。"
+                    )));
+                }
+                if enabled && model_ok {
+                    sources.push((
+                        *project_id,
+                        name.clone(),
+                        ProjectSessionSource::Pooled(pooled, sessions),
+                    ));
+                }
+            }
+            _ => {
+                let Some(database) = KnowledgeDatabase::open_existing(&db_path)? else {
+                    continue;
+                };
+                if database.enabled()? && database.model_matches()? {
+                    sources.push((
+                        *project_id,
+                        name.clone(),
+                        ProjectSessionSource::Fallback(database),
+                    ));
+                }
+            }
         }
     }
-    if databases.is_empty() {
+    if sources.is_empty() {
         return Ok(Vec::new());
     }
     let Some(query_vector) = embedder.embed(&[query_input(query.trim())])?.pop() else {
         return Ok(Vec::new());
     };
+    if query_vector.len() != EMBEDDING_DIMENSIONS {
+        return Ok(Vec::new());
+    }
     let mut heap = std::collections::BinaryHeap::with_capacity(limit.min(256));
     let mut order = 0usize;
-    for (db_index, (_, _, database)) in databases.iter().enumerate() {
-        let mut statement = database
-            .connection
-            .prepare_cached("SELECT rowid, vector FROM sessions WHERE vector IS NOT NULL")
-            .map_err(sql_error)?;
-        let mut rows = statement.query([]).map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let rowid: i64 = row.get(0).map_err(sql_error)?;
-            let blob = row
-                .get_ref(1)
-                .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
-                .map_err(sql_error)?;
-            let Some(similarity) = cosine_blob(&query_vector, blob) else {
-                continue;
-            };
-            if similarity >= KNOWLEDGE_SESSION_MIN_COSINE {
-                push_top_k(&mut heap, limit, similarity, order, (db_index, rowid));
-                order += 1;
+    for (db_index, (_, _, source)) in sources.iter().enumerate() {
+        match source {
+            ProjectSessionSource::Pooled(_, sessions) => {
+                let count = sessions
+                    .rowids
+                    .len()
+                    .min(sessions.flat.len() / EMBEDDING_DIMENSIONS);
+                let rowids = &sessions.rowids[..count];
+                let flat = &sessions.flat[..count * EMBEDDING_DIMENSIONS];
+                let (chunks4, rem) = flat.as_chunks::<{ EMBEDDING_DIMENSIONS * 4 }>();
+                let mut idx = 0usize;
+                for block in chunks4 {
+                    let sims = dot4_batch(
+                        &block[0..EMBEDDING_DIMENSIONS],
+                        &block[EMBEDDING_DIMENSIONS..EMBEDDING_DIMENSIONS * 2],
+                        &block[EMBEDDING_DIMENSIONS * 2..EMBEDDING_DIMENSIONS * 3],
+                        &block[EMBEDDING_DIMENSIONS * 3..EMBEDDING_DIMENSIONS * 4],
+                        &query_vector,
+                    );
+                    for (k, &similarity) in sims.iter().enumerate() {
+                        if similarity >= KNOWLEDGE_SESSION_MIN_COSINE {
+                            push_top_k(
+                                &mut heap,
+                                limit,
+                                similarity,
+                                order,
+                                (db_index, rowids[idx + k]),
+                            );
+                            order += 1;
+                        }
+                    }
+                    idx += 4;
+                }
+                for vec in rem.as_chunks::<EMBEDDING_DIMENSIONS>().0 {
+                    let similarity = dot_flat(vec, &query_vector);
+                    if similarity >= KNOWLEDGE_SESSION_MIN_COSINE {
+                        push_top_k(&mut heap, limit, similarity, order, (db_index, rowids[idx]));
+                        order += 1;
+                    }
+                    idx += 1;
+                }
+            }
+            ProjectSessionSource::Fallback(database) => {
+                let mut statement = database
+                    .connection
+                    .prepare_cached("SELECT rowid, vector FROM sessions WHERE vector IS NOT NULL")
+                    .map_err(sql_error)?;
+                let mut rows = statement.query([]).map_err(sql_error)?;
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    let rowid: i64 = row.get(0).map_err(sql_error)?;
+                    let blob = row
+                        .get_ref(1)
+                        .and_then(|value| value.as_blob().map_err(rusqlite::Error::from))
+                        .map_err(sql_error)?;
+                    let Some(similarity) = cosine_blob(&query_vector, blob) else {
+                        continue;
+                    };
+                    if similarity >= KNOWLEDGE_SESSION_MIN_COSINE {
+                        push_top_k(&mut heap, limit, similarity, order, (db_index, rowid));
+                        order += 1;
+                    }
+                }
             }
         }
     }
@@ -2799,10 +3644,25 @@ pub(crate) fn search_indexed_sessions(
     let mut hits = Vec::with_capacity(top.len());
     for candidate in top {
         let (db_index, rowid) = candidate.item;
-        let (project_id, name, database) = &databases[db_index];
-        if let Some(hit) =
-            database.session_hit_by_rowid(*project_id, name, rowid, candidate.similarity)?
-        {
+        let (project_id, name, source) = &sources[db_index];
+        let hit = match source {
+            ProjectSessionSource::Pooled(pooled, _) => {
+                let guard = pooled
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                session_hit_by_rowid_from_conn(
+                    &guard.connection,
+                    *project_id,
+                    name,
+                    rowid,
+                    candidate.similarity,
+                )?
+            }
+            ProjectSessionSource::Fallback(database) => {
+                database.session_hit_by_rowid(*project_id, name, rowid, candidate.similarity)?
+            }
+        };
+        if let Some(hit) = hit {
             hits.push(hit);
         }
     }
@@ -3638,16 +4498,18 @@ pub(crate) fn knowledge_cli(
 // ---------------------------------------------------------------------------
 // `Operon knowledge brief`: what the SessionStart hook hands an agent (change 258).
 
-/// The few lines an agent starts a session with: what the knowledge is for,
-/// how to search it, and the titles worth knowing now — never a body, which
-/// search returns on demand. `None` when there is nothing to tell, or when even
-/// the header would not fit `KNOWLEDGE_BRIEF_MAX_CHARS`.
-pub(crate) fn knowledge_brief(
-    entries: &[KnowledgeEntry],
+struct BriefLineEntry<'a> {
+    kind: KnowledgeKind,
+    title: &'a str,
+    verified: bool,
+}
+
+fn format_knowledge_brief<'a>(
+    total_count: usize,
+    top_entries: impl IntoIterator<Item = BriefLineEntry<'a>>,
     executable: &Path,
-    now: u64,
 ) -> Option<String> {
-    if entries.is_empty() {
+    if total_count == 0 {
         return None;
     }
     let command = format!(
@@ -3662,7 +4524,7 @@ pub(crate) fn knowledge_brief(
          {verified} entries were confirmed by a test, command output, or the person; \
          check {unverified} ones before relying on them.\n\
          Entries worth knowing now:\n",
-        count = entries.len(),
+        count = total_count,
         verified = verified_label(true),
         unverified = verified_label(false),
     );
@@ -3670,17 +4532,7 @@ pub(crate) fn knowledge_brief(
     if length > KNOWLEDGE_BRIEF_MAX_CHARS {
         return None;
     }
-    let mut ranked: Vec<(&KnowledgeEntry, f64)> = entries
-        .iter()
-        .map(|entry| (entry, entry.freshness(now)))
-        .collect();
-    ranked.sort_by(|(a, a_fresh), (b, b_fresh)| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then(b.verified.cmp(&a.verified))
-            .then(b_fresh.total_cmp(a_fresh))
-    });
-    for (entry, _) in ranked.into_iter().take(KNOWLEDGE_BRIEF_ENTRIES) {
+    for entry in top_entries.into_iter().take(KNOWLEDGE_BRIEF_ENTRIES) {
         let line = format!(
             "- [{}] {}\n",
             tf!(
@@ -3701,6 +4553,213 @@ pub(crate) fn knowledge_brief(
     Some(brief)
 }
 
+/// The few lines an agent starts a session with: what the knowledge is for,
+/// how to search it, and the titles worth knowing now — never a body, which
+/// search returns on demand. `None` when there is nothing to tell, or when even
+/// the header would not fit `KNOWLEDGE_BRIEF_MAX_CHARS`.
+pub(crate) fn knowledge_brief(
+    entries: &[KnowledgeEntry],
+    executable: &Path,
+    now: u64,
+) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut ranked: Vec<(&KnowledgeEntry, f64)> = entries
+        .iter()
+        .map(|entry| (entry, entry.freshness(now)))
+        .collect();
+    ranked.sort_by(|(a, a_fresh), (b, b_fresh)| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.verified.cmp(&a.verified))
+            .then(b_fresh.total_cmp(a_fresh))
+    });
+    format_knowledge_brief(
+        entries.len(),
+        ranked
+            .into_iter()
+            .take(KNOWLEDGE_BRIEF_ENTRIES)
+            .map(|(entry, _)| BriefLineEntry {
+                kind: entry.kind,
+                title: &entry.title,
+                verified: entry.verified,
+            }),
+        executable,
+    )
+}
+
+struct BriefHeapItem {
+    pinned: bool,
+    verified: bool,
+    fresh: f64,
+    order: usize,
+    kind: KnowledgeKind,
+    title: String,
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn brief_rank_cmp(
+    a_pinned: bool,
+    a_verified: bool,
+    a_fresh: f64,
+    a_order: usize,
+    b_pinned: bool,
+    b_verified: bool,
+    b_fresh: f64,
+    b_order: usize,
+) -> std::cmp::Ordering {
+    a_pinned
+        .cmp(&b_pinned)
+        .then_with(|| a_verified.cmp(&b_verified))
+        .then_with(|| a_fresh.total_cmp(&b_fresh))
+        .then_with(|| b_order.cmp(&a_order))
+}
+
+impl PartialEq for BriefHeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.pinned == other.pinned
+            && self.verified == other.verified
+            && self.fresh.total_cmp(&other.fresh) == std::cmp::Ordering::Equal
+            && self.order == other.order
+    }
+}
+
+impl Eq for BriefHeapItem {}
+
+impl PartialOrd for BriefHeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for BriefHeapItem {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Reverse order so BinaryHeap's max element is the worst item in top-K.
+        brief_rank_cmp(
+            other.pinned,
+            other.verified,
+            other.fresh,
+            other.order,
+            self.pinned,
+            self.verified,
+            self.fresh,
+            self.order,
+        )
+    }
+}
+
+fn brief_read_only(
+    path: &Path,
+    executable: &Path,
+    current_now: u64,
+) -> rusqlite::Result<Option<String>> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = rusqlite::Connection::open_with_flags(path, flags)?;
+    connection.busy_timeout(Duration::from_secs(2))?;
+    let _ = connection.execute_batch("PRAGMA mmap_size=67108864;");
+    let mut meta_stmt = connection
+        .prepare("SELECT key, value FROM meta WHERE key IN ('schema_version', 'enabled')")?;
+    let mut meta_rows = meta_stmt.query([])?;
+    let mut schema_version: Option<String> = None;
+    let mut enabled: Option<String> = None;
+    while let Some(row) = meta_rows.next()? {
+        let key = row.get_ref(0)?.as_str()?;
+        let value = row.get_ref(1)?.as_str()?;
+        match key {
+            "schema_version" => schema_version = Some(value.to_owned()),
+            "enabled" => enabled = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    drop(meta_rows);
+    drop(meta_stmt);
+    if schema_version
+        .as_deref()
+        .is_some_and(|v| v.parse::<u32>().unwrap_or(u32::MAX) > KNOWLEDGE_SCHEMA_VERSION)
+    {
+        return Ok(None);
+    }
+    if enabled.as_deref() != Some("1") {
+        return Ok(None);
+    }
+
+    let mut stmt = connection.prepare(
+        "SELECT id, kind, title, created_at, reinforced_at, referenced_at,
+                reference_count, recurrences, pinned, verified
+         FROM entries ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut heap = std::collections::BinaryHeap::with_capacity(KNOWLEDGE_BRIEF_ENTRIES);
+    let mut total_count = 0usize;
+    while let Some(row) = rows.next()? {
+        let created_at = row.get::<_, i64>(3)?.max(0) as u64;
+        let reinforced_at = row.get::<_, i64>(4)?.max(0) as u64;
+        let referenced_at = row.get::<_, i64>(5)?.max(0) as u64;
+        let reference_count = row.get::<_, i64>(6)?.max(0) as u32;
+        let recurrences = row.get::<_, i64>(7)?.max(0) as u32;
+        let pinned = row.get::<_, i64>(8)? != 0;
+        let verified = row.get::<_, i64>(9)? != 0;
+        let fresh = freshness(
+            created_at.max(reinforced_at).max(referenced_at),
+            reference_count,
+            recurrences,
+            current_now,
+        );
+        let order = total_count;
+        total_count += 1;
+        let qualifies = heap.len() < KNOWLEDGE_BRIEF_ENTRIES
+            || heap.peek().is_some_and(|worst: &BriefHeapItem| {
+                brief_rank_cmp(
+                    pinned,
+                    verified,
+                    fresh,
+                    order,
+                    worst.pinned,
+                    worst.verified,
+                    worst.fresh,
+                    worst.order,
+                ) == std::cmp::Ordering::Greater
+            });
+        if qualifies {
+            let kind_str = row.get_ref(1)?.as_str()?;
+            let title = row.get_ref(2)?.as_str()?.to_owned();
+            let kind = KnowledgeKind::from_key(kind_str).unwrap_or(KnowledgeKind::Fact);
+            if heap.len() == KNOWLEDGE_BRIEF_ENTRIES {
+                heap.pop();
+            }
+            heap.push(BriefHeapItem {
+                pinned,
+                verified,
+                fresh,
+                order,
+                kind,
+                title,
+            });
+        }
+    }
+    if total_count == 0 {
+        return Ok(None);
+    }
+    let mut ranked = heap.into_vec();
+    ranked.sort_by(|a, b| {
+        brief_rank_cmp(
+            b.pinned, b.verified, b.fresh, b.order, a.pinned, a.verified, a.fresh, a.order,
+        )
+    });
+    Ok(format_knowledge_brief(
+        total_count,
+        ranked.iter().map(|entry| BriefLineEntry {
+            kind: entry.kind,
+            title: &entry.title,
+            verified: entry.verified,
+        }),
+        executable,
+    ))
+}
+
 /// The brief for the project `directory` is in, as the SessionStart hook's JSON
 /// answer, or nothing at all. The project is found by path alone — no `git`
 /// call, so nothing here can hold a session start — and the store is opened
@@ -3711,15 +4770,22 @@ pub(crate) fn knowledge_brief_cli(
     root: &Path,
     executable: &Path,
 ) -> CliOutcome {
-    let brief = project_containing(directory, projects)
-        .and_then(|project| {
-            KnowledgeDatabase::open_existing(&knowledge_database_path(root, project.id))
+    let brief = project_containing(directory, projects).and_then(|project| {
+        let path = knowledge_database_path(root, project.id);
+        if !path.is_file() {
+            return None;
+        }
+        let current_now = now();
+        match brief_read_only(&path, executable, current_now) {
+            Ok(result) => result,
+            Err(_) => KnowledgeDatabase::open_existing(&path)
                 .ok()
                 .flatten()
-        })
-        .filter(|database| database.enabled().unwrap_or(false))
-        .and_then(|database| database.entries().ok())
-        .and_then(|entries| knowledge_brief(&entries, executable, now()));
+                .filter(|database| database.enabled().unwrap_or(false))
+                .and_then(|database| database.entries().ok())
+                .and_then(|entries| knowledge_brief(&entries, executable, current_now)),
+        }
+    });
     let stdout = brief.map_or_else(String::new, |brief| {
         format!(
             "{}\n",

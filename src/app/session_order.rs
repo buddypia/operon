@@ -112,6 +112,67 @@ pub(crate) struct SidebarViewCache {
     pub(crate) hits: usize,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TerminalTabRowData {
+    pub(crate) session: Session,
+    pub(crate) shown_title: String,
+    pub(crate) static_status: Option<SessionStatusView>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TerminalTabProjectData {
+    pub(crate) project_id: Uuid,
+    pub(crate) proj_idx: usize,
+    pub(crate) rows: Vec<TerminalTabRowData>,
+    pub(crate) pinned_here: usize,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct TerminalTabsData {
+    pub(crate) matching_indices: Vec<usize>,
+    pub(crate) group_counts: [usize; 3],
+    pub(crate) pinning: bool,
+    pub(crate) filtering: bool,
+    pub(crate) project_columns: Vec<TerminalTabProjectData>,
+}
+
+#[derive(Default)]
+pub(crate) struct TerminalTabsCache {
+    fingerprint: Option<u64>,
+    data: Arc<TerminalTabsData>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SessionGridEntry {
+    pub(crate) session: Session,
+    pub(crate) shown_title: String,
+    pub(crate) static_status: Option<SessionStatusView>,
+    pub(crate) failed_dependency: Option<String>,
+    pub(crate) depends_labels: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SessionGridProjectData {
+    pub(crate) project: Project,
+    pub(crate) path_summary: String,
+    pub(crate) sessions: Vec<SessionGridEntry>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct SessionGridData {
+    pub(crate) has_any_projects: bool,
+    pub(crate) has_any_filter_matches: bool,
+    pub(crate) filtering: bool,
+    pub(crate) search_empty: bool,
+    pub(crate) projects: Vec<SessionGridProjectData>,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionGridCache {
+    fingerprint: Option<u64>,
+    data: Arc<SessionGridData>,
+}
+
 fn hash_workspace_tabs(tabs: &WorkspaceTabs, h: &mut impl Hasher) {
     tabs.focused.hash(h);
     tabs.groups.len().hash(h);
@@ -134,7 +195,7 @@ fn hash_workspace_tabs(tabs: &WorkspaceTabs, h: &mut impl Hasher) {
     }
 }
 
-fn hash_session_origin(origin: Option<SessionOrigin>, h: &mut impl Hasher) {
+pub(crate) fn hash_session_origin(origin: Option<SessionOrigin>, h: &mut impl Hasher) {
     match origin {
         None => 0u8.hash(h),
         Some(SessionOrigin::Restored { from }) => {
@@ -148,6 +209,27 @@ fn hash_session_origin(origin: Option<SessionOrigin>, h: &mut impl Hasher) {
         Some(SessionOrigin::Adopted) => 3u8.hash(h),
         Some(SessionOrigin::PlainTerminal) => 4u8.hash(h),
     }
+}
+
+fn hash_session_for_view(s: &Session, h: &mut impl Hasher) {
+    s.id.hash(h);
+    s.project_id.hash(h);
+    s.name.hash(h);
+    s.goal.hash(h);
+    s.agent.hash(h);
+    s.tmux_name.hash(h);
+    s.created_at.hash(h);
+    s.launched_at.hash(h);
+    std::mem::discriminant(&s.status).hash(h);
+    s.worktree_path.hash(h);
+    s.branch.hash(h);
+    s.agent_command.hash(h);
+    s.native_session_id.hash(h);
+    s.native_session_path.hash(h);
+    s.native_session_cwd.hash(h);
+    hash_session_origin(s.origin, h);
+    s.depends_on.hash(h);
+    s.auto_named.hash(h);
 }
 
 impl Project {
@@ -2146,4 +2228,319 @@ impl OperonApp {
         }
         self.commit_session_arrangement(arrangement);
     }
+
+    fn compute_tabs_and_grid_common_fingerprint(
+        &self,
+        include_arrangement_and_attention: bool,
+    ) -> u64 {
+        let mut h = FastHasher::new();
+        std::mem::discriminant(&crate::i18n::active_language()).hash(&mut h);
+        std::mem::discriminant(&self.store.language).hash(&mut h);
+        self.search.hash(&mut h);
+        self.agent_filter.hash(&mut h);
+        self.status_filter.hash(&mut h);
+        if include_arrangement_and_attention {
+            self.session_arrangement.projects.hash(&mut h);
+            self.session_arrangement.sessions.hash(&mut h);
+            self.session_arrangement.pinned.hash(&mut h);
+            let mut attn_hash = UnorderedHash::default();
+            for id in self.attention_since.keys() {
+                attn_hash.insert(id);
+            }
+            attn_hash.finish(&mut h);
+        }
+        self.store.projects.len().hash(&mut h);
+        for p in &self.store.projects {
+            p.id.hash(&mut h);
+            p.name.hash(&mut h);
+            p.path.hash(&mut h);
+        }
+        self.store.sessions.len().hash(&mut h);
+        for s in &self.store.sessions {
+            hash_session_for_view(s, &mut h);
+            std::mem::discriminant(&self.session_status_kind_for(s)).hash(&mut h);
+            self.is_session_unread(s.id).hash(&mut h);
+            self.session_prompt_turns
+                .get(&s.id)
+                .and_then(|turns| turns.first())
+                .map(|turn| turn.prompt.as_str())
+                .hash(&mut h);
+        }
+        self.workspace.groups.len().hash(&mut h);
+        for g in &self.workspace.groups {
+            for tab in &g.tabs {
+                if let WorkspaceTab::Session(id) = tab {
+                    id.hash(&mut h);
+                }
+            }
+        }
+        let mut pw_hash = UnorderedHash::default();
+        for (owner, (tabs, _)) in &self.project_workspaces {
+            let mut eh = FastHasher::new();
+            owner.hash(&mut eh);
+            for id in tabs.session_ids() {
+                id.hash(&mut eh);
+            }
+            pw_hash.insert_hash(eh.finish());
+        }
+        pw_hash.finish(&mut h);
+        h.finish()
+    }
+
+    pub(crate) fn ensure_terminal_tabs_cache(&mut self) -> Arc<TerminalTabsData> {
+        let fp = self.compute_tabs_and_grid_common_fingerprint(true);
+        if self.terminal_tabs_cache.fingerprint == Some(fp) {
+            return Arc::clone(&self.terminal_tabs_cache.data);
+        }
+        struct IndexedProj<'a>(usize, &'a Project);
+        impl std::borrow::Borrow<Project> for IndexedProj<'_> {
+            fn borrow(&self) -> &Project {
+                self.1
+            }
+        }
+        let mut indexed_projects: Vec<IndexedProj<'_>> = self
+            .store
+            .projects
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| IndexedProj(idx, p))
+            .collect();
+        sort_column_projects(&mut indexed_projects, &self.session_arrangement);
+        let project_indices: Vec<(Uuid, usize)> = indexed_projects
+            .into_iter()
+            .map(|IndexedProj(idx, p)| (p.id, idx))
+            .collect();
+        let needle = self.search.trim().to_lowercase();
+        let matching_indices: Vec<usize> = self
+            .store
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| self.session_matches_agent_filter(session))
+            .filter(|(_, session)| self.session_matches_search(session, &needle))
+            .map(|(idx, _)| idx)
+            .collect();
+        let mut group_counts = [0usize; 3];
+        for &idx in &matching_indices {
+            let session = &self.store.sessions[idx];
+            let kind = self.session_status_kind_for(session);
+            for group in SessionStatusGroup::GROUPS {
+                group_counts[group.index()] +=
+                    usize::from(self.kind_in_status_group(kind, session, group));
+            }
+        }
+        let filtering = self.has_session_filters();
+        let pinning = !self.status_filter.iter().any(|selected| *selected)
+            || self.status_filter[SessionStatusGroup::NeedsYou.index()];
+        let mut column = self.column_rows_by_project(&matching_indices, pinning);
+        let mut project_columns = Vec::with_capacity(project_indices.len());
+        for (project_id, proj_idx) in project_indices {
+            let ColumnRows {
+                rows,
+                pinned: pinned_here,
+            } = column.remove(&project_id).unwrap_or_default();
+            if filtering && rows.is_empty() && pinned_here == 0 {
+                continue;
+            }
+            let row_entries = rows
+                .into_iter()
+                .filter_map(|(at, id)| {
+                    let session = self.session_at(at, id)?.clone();
+                    let kind = self.session_status_kind_for(&session);
+                    let static_status = (kind != SessionStatusKind::Working)
+                        .then(|| session_status_view(&self.store.sessions, &session, kind));
+                    let shown_title = self.shown_title(&session);
+                    Some(TerminalTabRowData {
+                        session,
+                        shown_title,
+                        static_status,
+                    })
+                })
+                .collect();
+            project_columns.push(TerminalTabProjectData {
+                project_id,
+                proj_idx,
+                rows: row_entries,
+                pinned_here,
+            });
+        }
+        let data = Arc::new(TerminalTabsData {
+            matching_indices,
+            group_counts,
+            pinning,
+            filtering,
+            project_columns,
+        });
+        self.terminal_tabs_cache.fingerprint = Some(fp);
+        self.terminal_tabs_cache.data = Arc::clone(&data);
+        data
+    }
+
+    pub(crate) fn ensure_session_grid_cache(&mut self) -> Arc<SessionGridData> {
+        let fp = self.compute_tabs_and_grid_common_fingerprint(false);
+        if self.session_grid_cache.fingerprint == Some(fp) {
+            return Arc::clone(&self.session_grid_cache.data);
+        }
+        let needle = self.search.trim().to_lowercase();
+        let search_empty = needle.is_empty();
+        let filtering = self.has_session_filters();
+        let has_any_filter_matches = !filtering
+            || self
+                .store
+                .sessions
+                .iter()
+                .any(|session| self.session_matches_filters(session));
+        let session_names: HashMap<Uuid, String> = self
+            .store
+            .sessions
+            .iter()
+            .map(|session| (session.id, self.shown_title(session)))
+            .collect();
+        let mut grouped: HashMap<Uuid, Vec<&Session>> = HashMap::new();
+        for session in &self.store.sessions {
+            if self.session_matches_filters(session)
+                && self.session_matches_search(session, &needle)
+            {
+                grouped.entry(session.project_id).or_default().push(session);
+            }
+        }
+        let mut has_any_projects = false;
+        let mut projects = Vec::new();
+        for project in registered_projects(&self.store.projects) {
+            has_any_projects = true;
+            let mut project_sessions = grouped.remove(&project.id).unwrap_or_default();
+            if filtering && project_sessions.is_empty() {
+                continue;
+            }
+            project_sessions.sort_by_key(|session| session.created_at);
+            let sessions = project_sessions
+                .into_iter()
+                .map(|session| {
+                    let kind = self.session_status_kind_for(session);
+                    let static_status = (kind != SessionStatusKind::Working)
+                        .then(|| session_status_view(&self.store.sessions, session, kind));
+                    let shown_title = session_names
+                        .get(&session.id)
+                        .cloned()
+                        .unwrap_or_else(|| self.shown_title(session));
+                    let failed_dependency =
+                        blocking_dependency_label(&self.store.sessions, session);
+                    let depends_labels = (!session.depends_on.is_empty()).then(|| {
+                        let parents = session
+                            .depends_on
+                            .iter()
+                            .filter_map(|id| session_names.get(id))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{ICON_DEPENDS_ON} {parents}")
+                    });
+                    SessionGridEntry {
+                        session: session.clone(),
+                        shown_title,
+                        static_status,
+                        failed_dependency,
+                        depends_labels,
+                    }
+                })
+                .collect();
+            projects.push(SessionGridProjectData {
+                project: project.clone(),
+                path_summary: project.path_summary(),
+                sessions,
+            });
+        }
+        let data = Arc::new(SessionGridData {
+            has_any_projects,
+            has_any_filter_matches,
+            filtering,
+            search_empty,
+            projects,
+        });
+        self.session_grid_cache.fingerprint = Some(fp);
+        self.session_grid_cache.data = Arc::clone(&data);
+        data
+    }
+
+    pub(crate) fn skip_unseen_grid_project(
+        &self,
+        ui: &mut egui::Ui,
+        proj_data: &SessionGridProjectData,
+        avail_w: f32,
+        search_empty: bool,
+    ) -> bool {
+        if let Some(pending) = self.pending_session_close {
+            if proj_data.sessions.iter().any(|e| e.session.id == pending) {
+                return false;
+            }
+        }
+        let key = egui::Id::unique((
+            "grid-project-height",
+            proj_data.project.id,
+            avail_w.round() as i32,
+            proj_data.sessions.len(),
+            search_empty,
+        ));
+        let Some(height) = ui.data(|data| data.get_temp::<f32>(key)) else {
+            return false;
+        };
+        let top = ui.cursor().top();
+        let view = ui.clip_rect();
+        if top <= view.bottom() + SESSION_ROW_OVERSCAN
+            && top + height >= view.top() - SESSION_ROW_OVERSCAN
+        {
+            return false;
+        }
+        ui.allocate_space(egui::vec2(avail_w, height));
+        ui.add_space(SPACE_SM);
+        true
+    }
+}
+
+pub(crate) fn remember_grid_project_height(
+    ui: &egui::Ui,
+    project_id: Uuid,
+    avail_w: f32,
+    session_count: usize,
+    search_empty: bool,
+    height: f32,
+) {
+    let key = egui::Id::unique((
+        "grid-project-height",
+        project_id,
+        avail_w.round() as i32,
+        session_count,
+        search_empty,
+    ));
+    ui.data_mut(|data| data.insert_temp(key, height));
+}
+
+pub(crate) fn remember_sidebar_row_height(ui: &egui::Ui, session_id: Uuid, height: f32) {
+    ui.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(("sidebar-row-height", session_id)), height)
+    });
+}
+
+pub(crate) fn skip_unseen_sidebar_row(
+    ui: &mut egui::Ui,
+    session_id: Uuid,
+    renaming: bool,
+    column_reveal: Option<Uuid>,
+) -> Option<egui::Rect> {
+    if renaming || column_reveal == Some(session_id) {
+        return None;
+    }
+    let height =
+        ui.data(|data| data.get_temp::<f32>(egui::Id::unique(("sidebar-row-height", session_id))))?;
+    let top = ui.cursor().top();
+    let view = ui.clip_rect();
+    if top <= view.bottom() + SESSION_ROW_OVERSCAN
+        && top + height >= view.top() - SESSION_ROW_OVERSCAN
+    {
+        return None;
+    }
+    Some(
+        ui.allocate_space(egui::vec2(ui.available_width(), height))
+            .1,
+    )
 }

@@ -266,8 +266,8 @@ pub(crate) fn parse_claude_cli_session_limited(
         };
     }
     let read_limit = metadata.len();
-    let mut reader = BufReader::new(file.take(read_limit));
-    let mut line = String::new();
+    let mut reader = BufReader::with_capacity(256 * 1024, file.take(read_limit));
+    let mut line_buf = Vec::with_capacity(4096);
     let mut title = None;
     let mut last_user_message = None;
     let mut branch = None;
@@ -278,55 +278,54 @@ pub(crate) fn parse_claude_cli_session_limited(
     let mut reached_eof = false;
     let mut unreadable = false;
     while lines_read < max_lines {
-        line.clear();
-        match reader.read_line(&mut line) {
+        line_buf.clear();
+        match reader.read_until(b'\n', &mut line_buf) {
             Ok(0) => {
                 reached_eof = true;
                 break;
             }
-            Ok(_) => lines_read += 1,
+            Ok(_) => {
+                if std::str::from_utf8(&line_buf).is_err() {
+                    unreadable = true;
+                    break;
+                }
+                lines_read += 1;
+            }
             Err(_) => {
                 unreadable = true;
                 break;
             }
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(parsed) = parse_claude_session_line(&line_buf) else {
             continue;
         };
         if started_at.is_none() {
-            started_at = value
-                .get("timestamp")
-                .and_then(|value| value.as_str())
+            started_at = parsed
+                .timestamp
+                .as_deref()
                 .and_then(parse_rfc3339_utc_seconds);
         }
         if cwd.is_none() {
-            cwd = value
-                .get("cwd")
-                .and_then(|value| value.as_str())
+            cwd = parsed
+                .cwd
+                .as_deref()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from);
         }
-        match value.get("type").and_then(|value| value.as_str()) {
+        match parsed.record_type.as_deref() {
             Some("custom-title") => {
-                title = value
-                    .get("customTitle")
-                    .and_then(|value| value.as_str())
-                    .map(ToOwned::to_owned)
-                    .or(title);
+                title = parsed.custom_title.or(title);
             }
             Some("ai-title") if title.is_none() => {
-                title = value
-                    .get("aiTitle")
-                    .and_then(|value| value.as_str())
-                    .map(ToOwned::to_owned);
+                title = parsed.ai_title;
             }
             Some("user") => {
                 saw_message = true;
-                if let Some(message) = claude_message_text(&value) {
+                if let Some(message) = parsed.user_message {
                     last_user_message = Some(message);
                 }
-                if let Some(value) = value.get("gitBranch").and_then(|value| value.as_str()) {
-                    branch = Some(value.to_owned());
+                if let Some(value) = parsed.git_branch {
+                    branch = Some(value);
                 }
             }
             _ => {}
@@ -372,20 +371,29 @@ pub(crate) fn parse_claude_cli_session_limited(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn scan_gemini_cli_sessions_in(
     history_path: &Path,
     project: &Path,
     limit: usize,
 ) -> CliSessionScan {
-    let store = history_path.parent().unwrap_or(Path::new("."));
     let allowed_paths = project_and_worktree_paths(project);
-    let index = read_antigravity_history_index(history_path, &allowed_paths);
+    scan_gemini_cli_sessions_in_with_paths(history_path, &allowed_paths, limit)
+}
+
+fn scan_gemini_cli_sessions_in_with_paths(
+    history_path: &Path,
+    allowed_paths: &HashSet<PathBuf>,
+    limit: usize,
+) -> CliSessionScan {
+    let store = history_path.parent().unwrap_or(Path::new("."));
+    let index = read_antigravity_history_index(history_path, allowed_paths);
     // `agy` writes a conversation's first turn to the index before the
     // conversation has an ID, so a conversation that never received a second
     // turn is missing from the index entirely. Its process log names it.
     let logs = scan_antigravity_log_conversations(
         &store.join(ANTIGRAVITY_LOG_DIRECTORY_NAME),
-        &allowed_paths,
+        allowed_paths,
     );
     let mut conversations = index.conversations;
     let truncated = index.truncated || logs.truncated;
@@ -518,6 +526,16 @@ pub(crate) fn search_transcript_file(path: &Path, words: &[String]) -> Option<St
     search_transcript_hit(path, words).map(|hit| hit.snippet)
 }
 
+#[derive(Deserialize)]
+struct CodexTitleLine<'a> {
+    #[serde(borrow, default)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    thread_name: Option<Cow<'a, str>>,
+}
+
+const WHOLE_FILE_FAST_LIMIT: u64 = 4 * 1024 * 1024;
+
 pub(crate) fn read_codex_session_titles(
     path: &Path,
     max_bytes: u64,
@@ -551,36 +569,84 @@ pub(crate) fn read_codex_session_titles(
         };
     }
     let read_limit = metadata.len();
-    let mut reader = BufReader::new(file.take(read_limit));
-    let mut line = String::new();
-    let mut scan = CodexTitleScan::default();
     let line_limit = max_lines.min(TRANSCRIPT_FILE_LINE_LIMIT);
+    let mut scan = CodexTitleScan::default();
     let mut reached_eof = false;
+    let parse_codex_title_line = |line_bytes: &[u8], titles: &mut HashMap<String, String>| {
+        let pair = match serde_json::from_slice::<CodexTitleLine<'_>>(line_bytes) {
+            Ok(parsed) => match (parsed.id, parsed.thread_name) {
+                (Some(id), Some(title)) => Some((id.into_owned(), title.into_owned())),
+                _ => None,
+            },
+            Err(_) => serde_json::from_slice::<serde_json::Value>(line_bytes)
+                .ok()
+                .and_then(|value| {
+                    Some((
+                        value.get("id")?.as_str()?.to_owned(),
+                        value.get("thread_name")?.as_str()?.to_owned(),
+                    ))
+                }),
+        };
+        if let Some((id, title)) = pair {
+            titles.insert(id, title);
+        }
+    };
+
+    if read_limit <= WHOLE_FILE_FAST_LIMIT && (read_limit <= 256 * 1024 || line_limit >= 1_000) {
+        let mut buf = Vec::with_capacity(read_limit as usize);
+        let mut take = file.take(read_limit);
+        if take.read_to_end(&mut buf).is_err() {
+            scan.scanned_bytes = read_limit.saturating_sub(take.limit());
+            scan.unreadable = true;
+            scan.truncated = true;
+            return scan;
+        }
+        scan.scanned_bytes = read_limit.saturating_sub(take.limit());
+        let grew_while_reading = take
+            .into_inner()
+            .metadata()
+            .map(|latest| latest.len() > read_limit)
+            .unwrap_or(true);
+        let all_utf8 = std::str::from_utf8(&buf).is_ok();
+        let mut iter = LineSliceIter { rest: &buf };
+        while scan.scanned_lines < line_limit {
+            let Some(line_bytes) = iter.next() else {
+                reached_eof = true;
+                break;
+            };
+            if !all_utf8 && std::str::from_utf8(line_bytes).is_err() {
+                scan.unreadable = true;
+                break;
+            }
+            scan.scanned_lines += 1;
+            parse_codex_title_line(line_bytes, &mut scan.titles);
+        }
+        scan.truncated = !reached_eof || grew_while_reading;
+        return scan;
+    }
+
+    let mut reader = BufReader::with_capacity(256 * 1024, file.take(read_limit));
+    let mut line_buf = Vec::with_capacity(1024);
     while scan.scanned_lines < line_limit {
-        line.clear();
-        match reader.read_line(&mut line) {
+        line_buf.clear();
+        match reader.read_until(b'\n', &mut line_buf) {
             Ok(0) => {
                 reached_eof = true;
                 break;
             }
-            Ok(_) => scan.scanned_lines += 1,
+            Ok(_) => {
+                if std::str::from_utf8(&line_buf).is_err() {
+                    scan.unreadable = true;
+                    break;
+                }
+                scan.scanned_lines += 1;
+            }
             Err(_) => {
                 scan.unreadable = true;
                 break;
             }
         }
-        let Some((id, title)) = serde_json::from_str::<serde_json::Value>(&line)
-            .ok()
-            .and_then(|value| {
-                Some((
-                    value.get("id")?.as_str()?.to_owned(),
-                    value.get("thread_name")?.as_str()?.to_owned(),
-                ))
-            })
-        else {
-            continue;
-        };
-        scan.titles.insert(id, title);
+        parse_codex_title_line(&line_buf, &mut scan.titles);
     }
     scan.scanned_bytes = read_limit.saturating_sub(reader.get_ref().limit());
     let grew_while_reading = reader
@@ -608,14 +674,33 @@ pub(crate) fn scan_native_cli_sessions(project: &Path, limit: usize) -> CliSessi
         .join("history.jsonl");
     let opencode_db = opencode_database_path(&home);
     let grok_dir = grok_config_root(&home).join("sessions");
+    let allowed_paths = project_and_worktree_paths(project);
     let scans = std::thread::scope(|scope| {
-        let h_codex =
-            scope.spawn(|| scan_codex_cli_sessions_in(&codex_dir, &codex_index, project, limit));
-        let h_claude = scope.spawn(|| scan_claude_cli_sessions_in(&claude_dir, project, limit));
-        let h_gemini = scope.spawn(|| scan_gemini_cli_sessions_in(&gemini_history, project, limit));
-        let h_opencode =
-            scope.spawn(|| scan_opencode_cli_sessions_in(&opencode_db, project, limit));
-        let h_grok = scope.spawn(|| scan_grok_cli_sessions_in(&grok_dir, project, limit));
+        let h_codex = scope.spawn(|| {
+            scan_codex_cli_sessions_in_with_limits_and_paths(
+                &codex_dir,
+                &codex_index,
+                &allowed_paths,
+                limit,
+                TranscriptSearchLimits::default(),
+            )
+        });
+        let h_claude = scope.spawn(|| {
+            scan_claude_cli_sessions_in_with_limits_and_paths(
+                &claude_dir,
+                &allowed_paths,
+                limit,
+                TranscriptSearchLimits::default(),
+            )
+        });
+        let h_gemini = scope.spawn(|| {
+            scan_gemini_cli_sessions_in_with_paths(&gemini_history, &allowed_paths, limit)
+        });
+        let h_opencode = scope.spawn(|| {
+            scan_opencode_cli_sessions_in_with_paths(&opencode_db, &allowed_paths, limit)
+        });
+        let h_grok =
+            scope.spawn(|| scan_grok_cli_sessions_in_with_paths(&grok_dir, &allowed_paths, limit));
         [
             h_codex.join().unwrap_or_default(),
             h_claude.join().unwrap_or_default(),
@@ -1099,9 +1184,22 @@ const OPENCODE_DISTINCT_DIRECTORY_LIMIT: i64 = 5_000;
 /// `canonicalize()` once per unique directory string so multi-gigabyte
 /// cross-project databases never incur an unbounded full-table row sort or
 /// per-row `realpath` syscalls.
+#[cfg(test)]
 pub(crate) fn scan_opencode_cli_sessions_in(
     database: &Path,
     project: &Path,
+    limit: usize,
+) -> CliSessionScan {
+    if limit == 0 || !database.exists() {
+        return CliSessionScan::default();
+    }
+    let allowed_paths = project_and_worktree_paths(project);
+    scan_opencode_cli_sessions_in_with_paths(database, &allowed_paths, limit)
+}
+
+fn scan_opencode_cli_sessions_in_with_paths(
+    database: &Path,
+    allowed_paths: &HashSet<PathBuf>,
     limit: usize,
 ) -> CliSessionScan {
     if limit == 0 || !database.exists() {
@@ -1123,9 +1221,8 @@ pub(crate) fn scan_opencode_cli_sessions_in(
         };
     };
     let _ = connection.busy_timeout(Duration::from_millis(500));
-    let allowed_paths = project_and_worktree_paths(project);
     let mut allowed_canonical = allowed_paths.clone();
-    for path in &allowed_paths {
+    for path in allowed_paths {
         if let Ok(canonical) = path.canonicalize() {
             allowed_canonical.insert(canonical);
         }
@@ -1286,9 +1383,22 @@ fn decode_grok_session_directory_name(name: &str) -> Option<PathBuf> {
 /// Lists recent Grok Build session IDs from local `prompt_history.jsonl` files
 /// (`grok --resume <id>` works via Grok's agent host, even though assistant
 /// replies are stored remotely rather than locally).
+#[cfg(test)]
 pub(crate) fn scan_grok_cli_sessions_in(
     sessions_root: &Path,
     project: &Path,
+    limit: usize,
+) -> CliSessionScan {
+    if limit == 0 {
+        return CliSessionScan::default();
+    }
+    let allowed_paths = project_and_worktree_paths(project);
+    scan_grok_cli_sessions_in_with_paths(sessions_root, &allowed_paths, limit)
+}
+
+fn scan_grok_cli_sessions_in_with_paths(
+    sessions_root: &Path,
+    allowed_paths: &HashSet<PathBuf>,
     limit: usize,
 ) -> CliSessionScan {
     if limit == 0 {
@@ -1306,7 +1416,6 @@ pub(crate) fn scan_grok_cli_sessions_in(
             };
         }
     };
-    let allowed_paths = project_and_worktree_paths(project);
     let mut by_id: HashMap<String, CliSession> = HashMap::new();
     let mut truncated = false;
     let mut unreadable_entries = 0;
@@ -2514,6 +2623,7 @@ pub(crate) fn project_and_worktree_paths(project: &Path) -> HashSet<PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn scan_codex_cli_sessions_in(
     sessions_root: &Path,
     title_index: &Path,
@@ -2536,13 +2646,29 @@ pub(crate) fn scan_codex_cli_sessions_in_with_limits(
     limit: usize,
     limits: TranscriptSearchLimits,
 ) -> CliSessionScan {
+    let allowed_paths = project_and_worktree_paths(project);
+    scan_codex_cli_sessions_in_with_limits_and_paths(
+        sessions_root,
+        title_index,
+        &allowed_paths,
+        limit,
+        limits,
+    )
+}
+
+fn scan_codex_cli_sessions_in_with_limits_and_paths(
+    sessions_root: &Path,
+    title_index: &Path,
+    allowed_paths: &HashSet<PathBuf>,
+    limit: usize,
+    limits: TranscriptSearchLimits,
+) -> CliSessionScan {
     let titles = read_codex_session_titles(title_index, limits.bytes, limits.lines);
     let recent = recent_jsonl_files_from_roots(
         &[("Codex".to_owned(), sessions_root.to_path_buf(), 5)],
         limits.candidates,
         limits.visited_entries,
     );
-    let allowed_paths = project_and_worktree_paths(project);
     let mut sessions = Vec::new();
     let mut truncated = titles.truncated || recent.truncated;
     let mut unreadable_entries = recent.unreadable_entries + usize::from(titles.unreadable);
@@ -2556,7 +2682,7 @@ pub(crate) fn scan_codex_cli_sessions_in_with_limits(
         let scan = parse_codex_cli_session_limited(
             &path,
             &titles.titles,
-            &allowed_paths,
+            allowed_paths,
             remaining_bytes,
             remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT),
         );
@@ -2628,8 +2754,8 @@ fn parse_codex_cli_session_limited_with_matcher(
         };
     }
     let read_limit = metadata.len();
-    let mut reader = BufReader::new(file.take(read_limit));
-    let mut line = String::new();
+    let mut reader = BufReader::with_capacity(256 * 1024, file.take(read_limit));
+    let mut line_buf = Vec::with_capacity(4096);
     let mut session_id = None;
     let mut cwd = None;
     let mut last_user_message = None;
@@ -2638,71 +2764,69 @@ fn parse_codex_cli_session_limited_with_matcher(
     let mut reached_eof = false;
     let mut unreadable = false;
     while lines_read < max_lines {
-        line.clear();
-        match reader.read_line(&mut line) {
+        line_buf.clear();
+        match reader.read_until(b'\n', &mut line_buf) {
             Ok(0) => {
                 reached_eof = true;
                 break;
             }
-            Ok(_) => lines_read += 1,
+            Ok(_) => {
+                if std::str::from_utf8(&line_buf).is_err() {
+                    unreadable = true;
+                    break;
+                }
+                lines_read += 1;
+            }
             Err(_) => {
                 unreadable = true;
                 break;
             }
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(parsed) = parse_codex_session_line(&line_buf) else {
             continue;
         };
         if started_at.is_none() {
-            started_at = value
-                .get("timestamp")
-                .and_then(|value| value.as_str())
+            started_at = parsed
+                .timestamp
+                .as_deref()
                 .and_then(parse_rfc3339_utc_seconds);
         }
         if cwd.is_none() {
-            cwd = value
-                .get("cwd")
-                .and_then(|value| value.as_str())
+            cwd = parsed
+                .cwd
+                .as_deref()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from);
         }
-        let payload = value.get("payload");
-        if value.get("type").and_then(|value| value.as_str()) == Some("session_meta") {
-            session_id = payload
-                .and_then(|payload| payload.get("session_id").or_else(|| payload.get("id")))
-                .and_then(|value| value.as_str())
-                .map(ToOwned::to_owned)
-                .or(session_id);
-            cwd = payload
-                .and_then(|payload| payload.get("cwd"))
-                .and_then(|value| value.as_str())
-                .map(PathBuf::from)
-                .or(cwd);
-            if let Some(found_cwd) = cwd.as_deref() {
-                if !matches_cwd(found_cwd) {
-                    let bytes_read = read_limit.saturating_sub(reader.get_ref().limit());
-                    return CliSessionFileScan {
-                        session: None,
-                        started_at,
-                        bytes_read,
-                        lines_read,
-                        truncated: false,
-                        unreadable: false,
-                    };
+        match parsed.record_type.as_deref() {
+            Some("session_meta") => {
+                session_id = parsed.payload_session_id.or(session_id);
+                cwd = parsed.payload_cwd.map(PathBuf::from).or(cwd);
+                if let Some(found_cwd) = cwd.as_deref() {
+                    if !matches_cwd(found_cwd) {
+                        let bytes_read = read_limit.saturating_sub(reader.get_ref().limit());
+                        return CliSessionFileScan {
+                            session: None,
+                            started_at,
+                            bytes_read,
+                            lines_read,
+                            truncated: false,
+                            unreadable: false,
+                        };
+                    }
                 }
             }
-        }
-        if value.get("type").and_then(|value| value.as_str()) == Some("event_msg") {
-            if let Some(goal) = payload
-                .and_then(|payload| payload.get("goal"))
-                .and_then(|value| value.as_str())
-                .map(ToOwned::to_owned)
-            {
-                last_user_message = Some(goal);
+            Some("event_msg") => {
+                if let Some(goal) = parsed.payload_goal {
+                    last_user_message = Some(goal);
+                }
             }
-        }
-        if let Some(message) = codex_user_message_text(&value) {
-            last_user_message = Some(message);
+            Some("response_item") => {
+                if let Some(message) = parsed.payload_user_message {
+                    last_user_message = Some(message);
+                }
+            }
+            _ => {}
         }
     }
     let bytes_read = read_limit.saturating_sub(reader.get_ref().limit());
@@ -3194,6 +3318,7 @@ pub(crate) fn antigravity_log_streamed_conversation(line: &str) -> Option<&str> 
     is_safe_cli_session_id(conversation_id).then_some(conversation_id)
 }
 
+#[cfg(test)]
 pub(crate) fn scan_claude_cli_sessions_in(
     root: &Path,
     project: &Path,
@@ -3202,9 +3327,20 @@ pub(crate) fn scan_claude_cli_sessions_in(
     scan_claude_cli_sessions_in_with_limits(root, project, limit, TranscriptSearchLimits::default())
 }
 
+#[cfg(test)]
 pub(crate) fn scan_claude_cli_sessions_in_with_limits(
     root: &Path,
     project: &Path,
+    limit: usize,
+    limits: TranscriptSearchLimits,
+) -> CliSessionScan {
+    let allowed_paths = project_and_worktree_paths(project);
+    scan_claude_cli_sessions_in_with_limits_and_paths(root, &allowed_paths, limit, limits)
+}
+
+fn scan_claude_cli_sessions_in_with_limits_and_paths(
+    root: &Path,
+    allowed_paths: &HashSet<PathBuf>,
     limit: usize,
     limits: TranscriptSearchLimits,
 ) -> CliSessionScan {
@@ -3215,7 +3351,7 @@ pub(crate) fn scan_claude_cli_sessions_in_with_limits(
     let mut truncated = false;
     let mut unreadable_entries = 0;
     let mut visited = 0usize;
-    let mut workspaces: Vec<PathBuf> = project_and_worktree_paths(project).into_iter().collect();
+    let mut workspaces: Vec<PathBuf> = allowed_paths.iter().cloned().collect();
     workspaces.sort();
     for workspace in workspaces {
         let encoded = encode_claude_project_path(&workspace);
@@ -3423,6 +3559,29 @@ pub(crate) fn search_local_transcripts(query: &str, limit: usize) -> TranscriptS
     snapshot
 }
 
+struct SpeculativeFileScan {
+    file_len: Option<u64>,
+    file_scan: TranscriptFileSearch,
+}
+
+struct TranscriptSearchWorkerScratch {
+    file_buf: Vec<u8>,
+    line_buf: Vec<u8>,
+    stream_scratch: TranscriptTextScratch,
+    lowered_buf: String,
+}
+
+impl TranscriptSearchWorkerScratch {
+    fn new() -> Self {
+        Self {
+            file_buf: Vec::with_capacity(512 * 1024),
+            line_buf: Vec::with_capacity(8192),
+            stream_scratch: TranscriptTextScratch::new(),
+            lowered_buf: String::with_capacity(4096),
+        }
+    }
+}
+
 pub(crate) fn search_local_transcripts_in(
     roots: &[(String, PathBuf, usize)],
     codex_titles: &HashMap<String, String>,
@@ -3444,57 +3603,232 @@ pub(crate) fn search_local_transcripts_in(
         unreadable_entries: recent.unreadable_entries,
         ..TranscriptSearchSnapshot::default()
     };
+    let prefilters = words
+        .iter()
+        .map(|word| WordPrefilter::new(word))
+        .collect::<Vec<_>>();
     let mut remaining_bytes = limits.bytes;
     let mut remaining_lines = limits.lines;
-    for (index, (provider, path)) in recent.candidates.iter().enumerate() {
+    let workers = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let use_parallel = workers > 1
+        && recent.candidates.len() >= 4
+        && limits.bytes >= 256 * 1024
+        && limits.lines > 0
+        && limit > 0;
+
+    if !use_parallel {
+        let mut scratch = TranscriptSearchWorkerScratch::new();
+        for (index, (provider, path)) in recent.candidates.iter().enumerate() {
+            if snapshot.matches.len() >= limit {
+                snapshot.truncated |= index < recent.candidates.len();
+                break;
+            }
+            if remaining_bytes == 0 || remaining_lines == 0 {
+                snapshot.truncated = true;
+                break;
+            }
+            let (_, file_scan) = search_transcript_hit_limited_inner(
+                path,
+                &words,
+                &prefilters,
+                remaining_bytes,
+                remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT),
+                &mut scratch,
+            );
+            commit_transcript_file_scan(
+                &mut snapshot,
+                &mut remaining_bytes,
+                &mut remaining_lines,
+                provider,
+                path,
+                file_scan,
+                codex_titles,
+            );
+        }
+        return snapshot;
+    }
+
+    let mut fallback_scratch = TranscriptSearchWorkerScratch::new();
+    let batch_size = if limit >= recent.candidates.len() {
+        recent.candidates.len()
+    } else {
+        (workers * 2).max(limit)
+    };
+    let mut batch_start = 0;
+    while batch_start < recent.candidates.len() {
         if snapshot.matches.len() >= limit {
-            snapshot.truncated |= index < recent.candidates.len();
+            snapshot.truncated = true;
             break;
         }
         if remaining_bytes == 0 || remaining_lines == 0 {
             snapshot.truncated = true;
             break;
         }
-        let file_scan = search_transcript_hit_limited(
-            path,
-            &words,
-            remaining_bytes,
-            remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT),
-        );
-        remaining_bytes = remaining_bytes.saturating_sub(file_scan.bytes_read);
-        snapshot.scanned_bytes += file_scan.bytes_read;
-        snapshot.scanned_files += usize::from(!file_scan.unreadable);
-        remaining_lines = remaining_lines.saturating_sub(file_scan.lines_read);
-        snapshot.scanned_lines += file_scan.lines_read;
-        if file_scan.truncated {
-            snapshot.truncated = true;
-        }
-        if file_scan.unreadable {
-            snapshot.unreadable_entries += 1;
-        }
-        let session_id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("session")
-            .to_owned();
-        let title = file_scan.title.or_else(|| {
-            (provider == "Codex")
-                .then(|| codex_session_id(&session_id))
-                .flatten()
-                .and_then(|id| codex_titles.get(&id).cloned())
+        let batch_end = (batch_start + batch_size).min(recent.candidates.len());
+        let batch = &recent.candidates[batch_start..batch_end];
+        let spec_max_bytes = remaining_bytes;
+        let spec_max_lines = remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT);
+        let thread_count = workers.min(batch.len());
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let words_ref = &words;
+        let prefilters_ref = &prefilters;
+        let next_idx_ref = &next_idx;
+        let mut results: Vec<Option<SpeculativeFileScan>> =
+            (0..batch.len()).map(|_| None).collect();
+        let per_worker = std::thread::scope(|scope| {
+            let handles = (0..thread_count)
+                .map(|_| {
+                    scope.spawn(move || {
+                        let mut scratch = TranscriptSearchWorkerScratch::new();
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= batch.len() {
+                                break;
+                            }
+                            let (file_len, file_scan) = search_transcript_hit_limited_inner(
+                                &batch[idx].1,
+                                words_ref,
+                                prefilters_ref,
+                                spec_max_bytes,
+                                spec_max_lines,
+                                &mut scratch,
+                            );
+                            local.push((
+                                idx,
+                                SpeculativeFileScan {
+                                    file_len,
+                                    file_scan,
+                                },
+                            ));
+                        }
+                        local
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or_default())
+                .collect::<Vec<_>>()
         });
-        if let Some(hit) = file_scan.hit {
-            snapshot.matches.push(TranscriptMatch {
-                provider: provider.clone(),
-                session_id,
-                title: hit.title.or(title),
-                path: path.clone(),
-                snippet: hit.snippet,
-                score: None,
-            });
+        for chunk in per_worker {
+            for (idx, item) in chunk {
+                results[idx] = Some(item);
+            }
         }
+
+        let mut done = false;
+        for (offset, (provider, path)) in batch.iter().enumerate() {
+            let global_index = batch_start + offset;
+            if snapshot.matches.len() >= limit {
+                snapshot.truncated |= global_index < recent.candidates.len();
+                done = true;
+                break;
+            }
+            if remaining_bytes == 0 || remaining_lines == 0 {
+                snapshot.truncated = true;
+                done = true;
+                break;
+            }
+            let exact_max_bytes = remaining_bytes;
+            let exact_max_lines = remaining_lines.min(TRANSCRIPT_FILE_LINE_LIMIT);
+            let file_scan = match results[offset].take() {
+                Some(spec) => {
+                    if spec.file_len.is_some_and(|len| len > exact_max_bytes) {
+                        TranscriptFileSearch {
+                            truncated: true,
+                            ..TranscriptFileSearch::default()
+                        }
+                    } else if exact_max_lines < spec_max_lines
+                        && spec.file_scan.lines_read >= exact_max_lines
+                    {
+                        search_transcript_hit_limited_inner(
+                            path,
+                            &words,
+                            &prefilters,
+                            exact_max_bytes,
+                            exact_max_lines,
+                            &mut fallback_scratch,
+                        )
+                        .1
+                    } else {
+                        spec.file_scan
+                    }
+                }
+                None => {
+                    search_transcript_hit_limited_inner(
+                        path,
+                        &words,
+                        &prefilters,
+                        exact_max_bytes,
+                        exact_max_lines,
+                        &mut fallback_scratch,
+                    )
+                    .1
+                }
+            };
+            commit_transcript_file_scan(
+                &mut snapshot,
+                &mut remaining_bytes,
+                &mut remaining_lines,
+                provider,
+                path,
+                file_scan,
+                codex_titles,
+            );
+        }
+        if done {
+            break;
+        }
+        batch_start = batch_end;
     }
     snapshot
+}
+
+fn commit_transcript_file_scan(
+    snapshot: &mut TranscriptSearchSnapshot,
+    remaining_bytes: &mut u64,
+    remaining_lines: &mut usize,
+    provider: &str,
+    path: &Path,
+    file_scan: TranscriptFileSearch,
+    codex_titles: &HashMap<String, String>,
+) {
+    *remaining_bytes = remaining_bytes.saturating_sub(file_scan.bytes_read);
+    snapshot.scanned_bytes += file_scan.bytes_read;
+    snapshot.scanned_files += usize::from(!file_scan.unreadable);
+    *remaining_lines = remaining_lines.saturating_sub(file_scan.lines_read);
+    snapshot.scanned_lines += file_scan.lines_read;
+    if file_scan.truncated {
+        snapshot.truncated = true;
+    }
+    if file_scan.unreadable {
+        snapshot.unreadable_entries += 1;
+    }
+    let session_id = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("session")
+        .to_owned();
+    let title = file_scan.title.or_else(|| {
+        (provider == "Codex")
+            .then(|| codex_session_id(&session_id))
+            .flatten()
+            .and_then(|id| codex_titles.get(&id).cloned())
+    });
+    if let Some(hit) = file_scan.hit {
+        snapshot.matches.push(TranscriptMatch {
+            provider: provider.to_owned(),
+            session_id,
+            title: hit.title.or(title),
+            path: path.to_path_buf(),
+            snippet: hit.snippet,
+            score: None,
+        });
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3528,87 +3862,304 @@ pub(crate) fn search_transcript_hit(path: &Path, words: &[String]) -> Option<Tra
     .hit
 }
 
+#[cfg(test)]
 pub(crate) fn search_transcript_hit_limited(
     path: &Path,
     words: &[String],
     max_bytes: u64,
     max_lines: usize,
 ) -> TranscriptFileSearch {
+    let prefilters = words
+        .iter()
+        .map(|word| WordPrefilter::new(word))
+        .collect::<Vec<_>>();
+    let mut scratch = TranscriptSearchWorkerScratch::new();
+    search_transcript_hit_limited_inner(
+        path,
+        words,
+        &prefilters,
+        max_bytes,
+        max_lines,
+        &mut scratch,
+    )
+    .1
+}
+
+fn search_transcript_hit_limited_inner(
+    path: &Path,
+    words: &[String],
+    prefilters: &[WordPrefilter],
+    max_bytes: u64,
+    max_lines: usize,
+    scratch: &mut TranscriptSearchWorkerScratch,
+) -> (Option<u64>, TranscriptFileSearch) {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(_) => {
-            return TranscriptFileSearch {
-                unreadable: true,
-                ..TranscriptFileSearch::default()
-            };
+            return (
+                None,
+                TranscriptFileSearch {
+                    unreadable: true,
+                    ..TranscriptFileSearch::default()
+                },
+            );
         }
     };
     let metadata = match file.metadata() {
         Ok(metadata) => metadata,
         Err(_) => {
-            return TranscriptFileSearch {
-                unreadable: true,
-                ..TranscriptFileSearch::default()
-            };
+            return (
+                None,
+                TranscriptFileSearch {
+                    unreadable: true,
+                    ..TranscriptFileSearch::default()
+                },
+            );
         }
     };
-    if metadata.len() > TRANSCRIPT_FILE_MAX_BYTES || metadata.len() > max_bytes {
-        return TranscriptFileSearch {
-            truncated: true,
-            ..TranscriptFileSearch::default()
-        };
+    let file_len = metadata.len();
+    if file_len > TRANSCRIPT_FILE_MAX_BYTES || file_len > max_bytes {
+        return (
+            Some(file_len),
+            TranscriptFileSearch {
+                truncated: true,
+                ..TranscriptFileSearch::default()
+            },
+        );
     }
-    let read_limit = metadata.len();
-    let mut reader = BufReader::new(file.take(read_limit));
-    let mut line = String::new();
+    let read_limit = file_len;
     let mut title = None;
     let mut hit_snippet = None;
     let mut lines_read = 0;
     let mut reached_eof = false;
     let mut unreadable = false;
+
+    if file_len <= WHOLE_FILE_FAST_LIMIT && (file_len <= 256 * 1024 || max_lines >= 1_000) {
+        scratch.file_buf.clear();
+        scratch.file_buf.reserve(file_len as usize);
+        let mut take = file.take(read_limit);
+        if take.read_to_end(&mut scratch.file_buf).is_err() {
+            let bytes_read = read_limit.saturating_sub(take.limit());
+            return (
+                Some(file_len),
+                TranscriptFileSearch {
+                    bytes_read,
+                    truncated: true,
+                    unreadable: true,
+                    ..TranscriptFileSearch::default()
+                },
+            );
+        }
+        let bytes_read = read_limit.saturating_sub(take.limit());
+        let grew_while_reading = take
+            .into_inner()
+            .metadata()
+            .map(|latest| latest.len() > read_limit)
+            .unwrap_or(true);
+        let buf = scratch.file_buf.as_slice();
+        let all_utf8 = std::str::from_utf8(buf).is_ok();
+        let total_lines = count_lines(buf);
+
+        if all_utf8 && total_lines < max_lines {
+            lines_read = total_lines;
+            let any_line_may_match =
+                !words.is_empty() && prefilters.iter().all(|p| p.may_match(buf));
+            if !any_line_may_match {
+                if contains_subslice(buf, b"\"ai-title\"") {
+                    title = find_first_ai_title_in_buf(buf);
+                }
+                return (
+                    Some(file_len),
+                    TranscriptFileSearch {
+                        hit: None,
+                        title,
+                        bytes_read,
+                        lines_read,
+                        truncated: grew_while_reading,
+                        unreadable: false,
+                    },
+                );
+            }
+            for line_bytes in (LineSliceIter { rest: buf }) {
+                let want_title = title.is_none() && contains_subslice(line_bytes, b"\"ai-title\"");
+                let may_match = if hit_snippet.is_some() || words.is_empty() {
+                    false
+                } else {
+                    prefilters
+                        .iter()
+                        .all(|prefilter| prefilter.may_match(line_bytes))
+                };
+                if !want_title && !may_match {
+                    continue;
+                }
+                if may_match {
+                    let Ok((is_ai_title, ai_title)) =
+                        parse_transcript_text_and_title(line_bytes, &mut scratch.stream_scratch)
+                    else {
+                        continue;
+                    };
+                    if is_ai_title {
+                        title = ai_title;
+                    }
+                    let text = scratch.stream_scratch.out.as_str();
+                    let lowered: &str = if text.is_ascii() {
+                        scratch.lowered_buf.clear();
+                        scratch.lowered_buf.push_str(text);
+                        scratch.lowered_buf.make_ascii_lowercase();
+                        scratch.lowered_buf.as_str()
+                    } else {
+                        scratch.lowered_buf = text.to_lowercase();
+                        scratch.lowered_buf.as_str()
+                    };
+                    if words.iter().all(|word| lowered.contains(word.as_str())) {
+                        hit_snippet = Some(transcript_snippet_with_lowered(text, lowered, words));
+                    }
+                } else if let Ok((is_ai_title, ai_title)) = parse_ai_title_only(line_bytes) {
+                    if is_ai_title {
+                        title = ai_title;
+                    }
+                }
+            }
+            return (
+                Some(file_len),
+                TranscriptFileSearch {
+                    hit: hit_snippet.map(|snippet| TranscriptHit {
+                        snippet,
+                        title: title.clone(),
+                    }),
+                    title,
+                    bytes_read,
+                    lines_read,
+                    truncated: grew_while_reading,
+                    unreadable: false,
+                },
+            );
+        }
+
+        let mut iter = LineSliceIter { rest: buf };
+        while lines_read < max_lines {
+            let Some(line_bytes) = iter.next() else {
+                reached_eof = true;
+                break;
+            };
+            if !all_utf8 && std::str::from_utf8(line_bytes).is_err() {
+                unreadable = true;
+                break;
+            }
+            lines_read += 1;
+            let want_title = title.is_none() && contains_subslice(line_bytes, b"\"ai-title\"");
+            let may_match = if hit_snippet.is_some() || words.is_empty() {
+                false
+            } else {
+                prefilters
+                    .iter()
+                    .all(|prefilter| prefilter.may_match(line_bytes))
+            };
+            if !want_title && !may_match {
+                continue;
+            }
+            if may_match {
+                let Ok((is_ai_title, ai_title)) =
+                    parse_transcript_text_and_title(line_bytes, &mut scratch.stream_scratch)
+                else {
+                    continue;
+                };
+                if is_ai_title {
+                    title = ai_title;
+                }
+                let text = scratch.stream_scratch.out.as_str();
+                let lowered: &str = if text.is_ascii() {
+                    scratch.lowered_buf.clear();
+                    scratch.lowered_buf.push_str(text);
+                    scratch.lowered_buf.make_ascii_lowercase();
+                    scratch.lowered_buf.as_str()
+                } else {
+                    scratch.lowered_buf = text.to_lowercase();
+                    scratch.lowered_buf.as_str()
+                };
+                if words.iter().all(|word| lowered.contains(word.as_str())) {
+                    hit_snippet = Some(transcript_snippet_with_lowered(text, lowered, words));
+                }
+            } else if let Ok((is_ai_title, ai_title)) = parse_ai_title_only(line_bytes) {
+                if is_ai_title {
+                    title = ai_title;
+                }
+            }
+        }
+        return (
+            Some(file_len),
+            TranscriptFileSearch {
+                hit: hit_snippet.map(|snippet| TranscriptHit {
+                    snippet,
+                    title: title.clone(),
+                }),
+                title,
+                bytes_read,
+                lines_read,
+                truncated: !reached_eof || grew_while_reading,
+                unreadable,
+            },
+        );
+    }
+
+    let mut reader = BufReader::with_capacity(256 * 1024, file.take(read_limit));
     while lines_read < max_lines {
-        line.clear();
-        match reader.read_line(&mut line) {
+        scratch.line_buf.clear();
+        match reader.read_until(b'\n', &mut scratch.line_buf) {
             Ok(0) => {
                 reached_eof = true;
                 break;
             }
-            Ok(_) => lines_read += 1,
+            Ok(_) => {
+                if std::str::from_utf8(&scratch.line_buf).is_err() {
+                    unreadable = true;
+                    break;
+                }
+                lines_read += 1;
+            }
             Err(_) => {
                 unreadable = true;
                 break;
             }
         }
-        let want_title = title.is_none() && line.contains("\"ai-title\"");
+        let line_bytes = scratch.line_buf.as_slice();
+        let want_title = title.is_none() && contains_subslice(line_bytes, b"\"ai-title\"");
         let may_match = if hit_snippet.is_some() || words.is_empty() {
             false
         } else {
-            let line_lower = line.to_ascii_lowercase();
-            words.iter().any(|word| {
-                if word.is_ascii() {
-                    line_lower.contains(word.as_str())
-                } else {
-                    true
-                }
-            })
+            prefilters
+                .iter()
+                .all(|prefilter| prefilter.may_match(line_bytes))
         };
         if !want_title && !may_match {
             continue;
         }
-        let value = match serde_json::from_str::<serde_json::Value>(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if value.get("type").and_then(|value| value.as_str()) == Some("ai-title") {
-            title = value
-                .get("aiTitle")
-                .and_then(|value| value.as_str())
-                .map(ToOwned::to_owned);
-        }
-        let text = transcript_text(&value);
-        let lowered = text.to_lowercase();
-        if hit_snippet.is_none() && words.iter().all(|word| lowered.contains(word)) {
-            hit_snippet = Some(transcript_snippet(&text, words));
+        if may_match {
+            let Ok((is_ai_title, ai_title)) =
+                parse_transcript_text_and_title(line_bytes, &mut scratch.stream_scratch)
+            else {
+                continue;
+            };
+            if is_ai_title {
+                title = ai_title;
+            }
+            let text = scratch.stream_scratch.out.as_str();
+            let lowered: &str = if text.is_ascii() {
+                scratch.lowered_buf.clear();
+                scratch.lowered_buf.push_str(text);
+                scratch.lowered_buf.make_ascii_lowercase();
+                scratch.lowered_buf.as_str()
+            } else {
+                scratch.lowered_buf = text.to_lowercase();
+                scratch.lowered_buf.as_str()
+            };
+            if words.iter().all(|word| lowered.contains(word.as_str())) {
+                hit_snippet = Some(transcript_snippet_with_lowered(text, lowered, words));
+            }
+        } else if let Ok((is_ai_title, ai_title)) = parse_ai_title_only(line_bytes) {
+            if is_ai_title {
+                title = ai_title;
+            }
         }
     }
     let bytes_read = read_limit.saturating_sub(reader.get_ref().limit());
@@ -3618,17 +4169,20 @@ pub(crate) fn search_transcript_hit_limited(
         .metadata()
         .map(|latest| latest.len() > read_limit)
         .unwrap_or(true);
-    TranscriptFileSearch {
-        hit: hit_snippet.map(|snippet| TranscriptHit {
-            snippet,
-            title: title.clone(),
-        }),
-        title,
-        bytes_read,
-        lines_read,
-        truncated: !reached_eof || grew_while_reading,
-        unreadable,
-    }
+    (
+        Some(file_len),
+        TranscriptFileSearch {
+            hit: hit_snippet.map(|snippet| TranscriptHit {
+                snippet,
+                title: title.clone(),
+            }),
+            title,
+            bytes_read,
+            lines_read,
+            truncated: !reached_eof || grew_while_reading,
+            unreadable,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3653,6 +4207,7 @@ pub(crate) fn codex_session_id(file_stem: &str) -> Option<String> {
         }))
     .then_some(id)
 }
+#[allow(dead_code)]
 pub(crate) fn transcript_text(value: &serde_json::Value) -> String {
     fn append_text(value: &serde_json::Value, chunks: &mut Vec<String>) {
         match value {
@@ -3677,8 +4232,13 @@ pub(crate) fn transcript_text(value: &serde_json::Value) -> String {
     append_text(value, &mut chunks);
     chunks.join(" ")
 }
+#[allow(dead_code)]
 pub(crate) fn transcript_snippet(text: &str, words: &[String]) -> String {
     let lowered = text.to_lowercase();
+    transcript_snippet_with_lowered(text, &lowered, words)
+}
+
+fn transcript_snippet_with_lowered(text: &str, lowered: &str, words: &[String]) -> String {
     let first_match = words
         .iter()
         .filter_map(|word| lowered.find(word))
@@ -3701,5 +4261,1675 @@ pub(crate) fn transcript_snippet(text: &str, words: &[String]) -> String {
         format!("…{preview}")
     } else {
         preview
+    }
+}
+
+struct LineSliceIter<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for LineSliceIter<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.rest.is_empty() {
+            return None;
+        }
+        match self.rest.iter().position(|&b| b == b'\n') {
+            Some(pos) => {
+                let (line, tail) = self.rest.split_at(pos + 1);
+                self.rest = tail;
+                Some(line)
+            }
+            None => {
+                let line = self.rest;
+                self.rest = &[];
+                Some(line)
+            }
+        }
+    }
+}
+
+fn count_lines(buf: &[u8]) -> usize {
+    if buf.is_empty() {
+        return 0;
+    }
+    let mut newlines = 0usize;
+    let (chunks, remainder) = buf.as_chunks::<64>();
+    for chunk in chunks {
+        let mut c = 0usize;
+        for &b in chunk {
+            c += usize::from(b == b'\n');
+        }
+        newlines += c;
+    }
+    for &b in remainder {
+        newlines += usize::from(b == b'\n');
+    }
+    if buf.last() != Some(&b'\n') {
+        newlines += 1;
+    }
+    newlines
+}
+
+fn find_first_ai_title_in_buf(buf: &[u8]) -> Option<String> {
+    let needle = b"\"ai-title\"";
+    let mut search_from = 0usize;
+    while search_from + needle.len() <= buf.len() {
+        let rel = find_subslice_pos(&buf[search_from..], needle)?;
+        let hit = search_from + rel;
+        let line_start = buf[..hit]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |p| p + 1);
+        let line_end = buf[hit..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(buf.len(), |p| hit + p + 1);
+        if let Ok((true, Some(ai_title))) = parse_ai_title_only(&buf[line_start..line_end]) {
+            return Some(ai_title);
+        }
+        search_from = line_end;
+    }
+    None
+}
+
+fn ascii_anchor_rarity(b: u8) -> u8 {
+    if b >= 0x80 {
+        return 0;
+    }
+    match b {
+        b'\\' => 7,
+        b'q' | b'z' | b'x' | b'j' => 6,
+        b'k' | b'v' | b'b' | b'y' | b'w' | b'g' | b'f' | b'h' => 5,
+        b'p' | b'd' | b'c' | b'm' => 4,
+        b'0'..=b'9' => 3,
+        b'l' | b'r' | b'u' | b'n' | b's' | b'o' | b'i' | b'a' | b't' | b'e' => 2,
+        b' ' | b'_' | b'-' | b'=' | b':' | b'"' | b'{' | b'}' | b',' | b'/' => 1,
+        _ => 5,
+    }
+}
+
+fn pick_exact_anchor(needle: &[u8]) -> usize {
+    if needle.len() >= 3 && needle[0] >= 0xE0 {
+        return 2;
+    }
+    let mut best_idx = 0usize;
+    let mut best_score = 0u8;
+    for (idx, &b) in needle.iter().enumerate() {
+        let score = if b >= 0x80 {
+            if idx >= 2 && (0x80..0xC0).contains(&b) {
+                6
+            } else {
+                4
+            }
+        } else {
+            ascii_anchor_rarity(b)
+        };
+        if score > best_score {
+            best_score = score;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
+fn find_subslice_pos(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if haystack.len() < nlen {
+        return None;
+    }
+    if nlen == 1 {
+        return haystack.iter().position(|&b| b == needle[0]);
+    }
+    let anchor_idx = pick_exact_anchor(needle);
+    let anchor = needle[anchor_idx];
+    let mate_idx = if anchor_idx + 1 < nlen {
+        anchor_idx + 1
+    } else {
+        anchor_idx - 1
+    };
+    let mate = needle[mate_idx];
+    let mut pos = anchor_idx;
+    let end = haystack.len() - nlen + anchor_idx;
+    while pos <= end {
+        let rel = haystack[pos..=end].iter().position(|&b| b == anchor)?;
+        let hit_pos = pos + rel;
+        let start = hit_pos - anchor_idx;
+        if haystack[start + mate_idx] == mate && &haystack[start..start + nlen] == needle {
+            return Some(start);
+        }
+        pos = hit_pos + 1;
+    }
+    None
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    find_subslice_pos(haystack, needle).is_some()
+}
+
+#[derive(Clone)]
+struct ByteRunMatcher {
+    needle_lower: Vec<u8>,
+    anchor_idx: usize,
+    mate_idx: usize,
+    anchor_is_ascii_letter: bool,
+    mate_is_ascii_letter: bool,
+    pure_ascii: bool,
+    has_ascii_letters: bool,
+}
+
+impl ByteRunMatcher {
+    fn new(needle_lower: Vec<u8>) -> Self {
+        let pure_ascii = needle_lower.is_ascii();
+        let has_ascii_letters = needle_lower.iter().any(u8::is_ascii_lowercase);
+        let mut anchor_idx = 0usize;
+        let mut best_score = 0u8;
+        for (idx, &b) in needle_lower.iter().enumerate() {
+            let score = if b >= 0x80 {
+                if idx >= 2 && (0x80..0xC0).contains(&b) {
+                    7
+                } else {
+                    5
+                }
+            } else {
+                ascii_anchor_rarity(b)
+            };
+            if score > best_score {
+                best_score = score;
+                anchor_idx = idx;
+            }
+        }
+        let mate_idx = if anchor_idx + 1 < needle_lower.len() {
+            anchor_idx + 1
+        } else {
+            anchor_idx.saturating_sub(1)
+        };
+        let anchor_is_ascii_letter = needle_lower
+            .get(anchor_idx)
+            .is_some_and(u8::is_ascii_lowercase);
+        let mate_is_ascii_letter = needle_lower
+            .get(mate_idx)
+            .is_some_and(u8::is_ascii_lowercase);
+        Self {
+            needle_lower,
+            anchor_idx,
+            mate_idx,
+            anchor_is_ascii_letter,
+            mate_is_ascii_letter,
+            pure_ascii,
+            has_ascii_letters,
+        }
+    }
+
+    fn matches(&self, haystack: &[u8]) -> bool {
+        if !self.has_ascii_letters {
+            return contains_subslice(haystack, &self.needle_lower);
+        }
+        let nlen = self.needle_lower.len();
+        if nlen == 0 {
+            return true;
+        }
+        if haystack.len() < nlen {
+            return false;
+        }
+        let anchor = self.needle_lower[self.anchor_idx];
+        let mate = self.needle_lower[self.mate_idx];
+        let mut pos = self.anchor_idx;
+        let end = haystack.len() - nlen + self.anchor_idx;
+        while pos <= end {
+            let found = if self.anchor_is_ascii_letter {
+                haystack[pos..=end]
+                    .iter()
+                    .position(|&b| (b | 0x20) == anchor)
+            } else {
+                haystack[pos..=end].iter().position(|&b| b == anchor)
+            };
+            let Some(rel) = found else {
+                return false;
+            };
+            let hit_pos = pos + rel;
+            let start = hit_pos - self.anchor_idx;
+            let hb_mate = haystack[start + self.mate_idx];
+            let mate_ok = if self.mate_is_ascii_letter {
+                (hb_mate | 0x20) == mate
+            } else {
+                hb_mate == mate
+            };
+            if mate_ok {
+                let window = &haystack[start..start + nlen];
+                let matched = if self.pure_ascii {
+                    window.eq_ignore_ascii_case(&self.needle_lower)
+                } else {
+                    window
+                        .iter()
+                        .zip(self.needle_lower.iter())
+                        .all(|(&h, &n)| h == n || (n.is_ascii_lowercase() && (h | 0x20) == n))
+                };
+                if matched {
+                    return true;
+                }
+            }
+            pos = hit_pos + 1;
+        }
+        false
+    }
+}
+
+struct WordPrefilter {
+    tokens: Vec<TokenPrefilter>,
+    fallback_true: bool,
+}
+
+impl WordPrefilter {
+    fn new(word: &str) -> Self {
+        if !word.contains(' ') {
+            return Self {
+                tokens: vec![TokenPrefilter::new(word)],
+                fallback_true: false,
+            };
+        }
+        let parts: Vec<TokenPrefilter> = word
+            .split(' ')
+            .filter(|part| !part.is_empty())
+            .map(TokenPrefilter::new)
+            .collect();
+        if parts.is_empty() {
+            Self {
+                tokens: Vec::new(),
+                fallback_true: true,
+            }
+        } else {
+            Self {
+                tokens: parts,
+                fallback_true: false,
+            }
+        }
+    }
+
+    fn may_match(&self, line: &[u8]) -> bool {
+        if self.fallback_true {
+            return true;
+        }
+        self.tokens.iter().all(|token| token.may_match(line))
+    }
+}
+
+struct TokenPrefilter {
+    impossible: bool,
+    is_pure_ascii: bool,
+    all_non_ascii_caseless: bool,
+    has_i: bool,
+    has_k: bool,
+    escapable_mask: u8,
+    ascii_mask: u128,
+    matcher: ByteRunMatcher,
+    ascii_sub_matchers: Vec<ByteRunMatcher>,
+}
+
+impl TokenPrefilter {
+    fn new(token: &str) -> Self {
+        let impossible = token.chars().any(char::is_uppercase);
+        let is_pure_ascii = token.is_ascii();
+        let all_non_ascii_caseless = !is_pure_ascii
+            && token
+                .chars()
+                .filter(|c| !c.is_ascii())
+                .all(is_guaranteed_caseless_non_ascii);
+        let mut has_i = false;
+        let mut has_k = false;
+        let mut escapable_mask = 0u8;
+        let mut ascii_mask = 0u128;
+        for &b in token.as_bytes() {
+            if b < 128 {
+                ascii_mask |= 1u128 << b;
+                if b.is_ascii_lowercase() {
+                    ascii_mask |= 1u128 << b.to_ascii_uppercase();
+                }
+                match b {
+                    b'i' => has_i = true,
+                    b'k' => has_k = true,
+                    b'"' => escapable_mask |= 1 << 0,
+                    b'\\' => escapable_mask |= 1 << 1,
+                    b'/' => escapable_mask |= 1 << 2,
+                    b'\n' => escapable_mask |= 1 << 3,
+                    b'\r' => escapable_mask |= 1 << 4,
+                    b'\t' => escapable_mask |= 1 << 5,
+                    0x08 => escapable_mask |= 1 << 6,
+                    0x0c => escapable_mask |= 1 << 7,
+                    _ => {}
+                }
+            }
+        }
+        let mut ascii_sub_matchers = Vec::new();
+        if !is_pure_ascii && !all_non_ascii_caseless {
+            let mut run = Vec::new();
+            for &b in token.as_bytes() {
+                if b < 128 {
+                    run.push(b);
+                } else if !run.is_empty() {
+                    ascii_sub_matchers.push(ByteRunMatcher::new(std::mem::take(&mut run)));
+                }
+            }
+            if !run.is_empty() {
+                ascii_sub_matchers.push(ByteRunMatcher::new(run));
+            }
+        }
+        Self {
+            impossible,
+            is_pure_ascii,
+            all_non_ascii_caseless,
+            has_i,
+            has_k,
+            escapable_mask,
+            ascii_mask,
+            matcher: ByteRunMatcher::new(token.as_bytes().to_vec()),
+            ascii_sub_matchers,
+        }
+    }
+
+    fn may_match(&self, line: &[u8]) -> bool {
+        if self.impossible {
+            return false;
+        }
+        if self.is_pure_ascii || self.all_non_ascii_caseless {
+            if self.matcher.matches(line) {
+                return true;
+            }
+            if line.contains(&b'\\') {
+                if self.escapable_mask != 0
+                    && line_has_matching_short_escape(line, self.escapable_mask)
+                {
+                    return true;
+                }
+                if line_has_relevant_unicode_escape(
+                    line,
+                    self.ascii_mask,
+                    !self.is_pure_ascii,
+                    self.has_i,
+                    self.has_k,
+                ) {
+                    return true;
+                }
+            }
+            if (self.has_i && contains_subslice(line, b"\xc4\xb0"))
+                || (self.has_k && contains_subslice(line, b"\xe2\x84\xaa"))
+            {
+                return true;
+            }
+            return false;
+        }
+        // Non-ASCII with at least one character outside guaranteed-caseless CJK/Hangul ranges.
+        let has_backslash = line.contains(&b'\\');
+        let has_u_escape = has_backslash
+            && line_has_relevant_unicode_escape(
+                line,
+                self.ascii_mask,
+                true,
+                self.has_i,
+                self.has_k,
+            );
+        if line.is_ascii() {
+            return has_u_escape;
+        }
+        if self.ascii_sub_matchers.is_empty() {
+            return true;
+        }
+        let has_short_esc = has_backslash
+            && self.escapable_mask != 0
+            && line_has_matching_short_escape(line, self.escapable_mask);
+        let has_unicode_fold = (self.has_i && contains_subslice(line, b"\xc4\xb0"))
+            || (self.has_k && contains_subslice(line, b"\xe2\x84\xaa"));
+        if has_short_esc || has_u_escape || has_unicode_fold {
+            return true;
+        }
+        self.ascii_sub_matchers.iter().all(|m| m.matches(line))
+    }
+}
+
+fn is_guaranteed_caseless_non_ascii(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2E80}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{323AF}'
+    )
+}
+
+fn line_has_matching_short_escape(line: &[u8], escapable_mask: u8) -> bool {
+    if !line.contains(&b'\\') {
+        return false;
+    }
+    (escapable_mask & (1 << 0) != 0 && contains_subslice(line, b"\\\""))
+        || (escapable_mask & (1 << 1) != 0 && contains_subslice(line, b"\\\\"))
+        || (escapable_mask & (1 << 2) != 0 && contains_subslice(line, b"\\/"))
+        || (escapable_mask & (1 << 3) != 0 && contains_subslice(line, b"\\n"))
+        || (escapable_mask & (1 << 4) != 0 && contains_subslice(line, b"\\r"))
+        || (escapable_mask & (1 << 5) != 0 && contains_subslice(line, b"\\t"))
+        || (escapable_mask & (1 << 6) != 0 && contains_subslice(line, b"\\b"))
+        || (escapable_mask & (1 << 7) != 0 && contains_subslice(line, b"\\f"))
+}
+
+fn parse_hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut val = 0u16;
+    for &b in &bytes[..4] {
+        let d = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        val = (val << 4) | u16::from(d);
+    }
+    Some(val)
+}
+
+fn line_has_relevant_unicode_escape(
+    line: &[u8],
+    ascii_mask: u128,
+    allow_non_ascii: bool,
+    has_i: bool,
+    has_k: bool,
+) -> bool {
+    if line.len() < 6 {
+        return false;
+    }
+    let mut pos = 0usize;
+    let limit = line.len() - 5;
+    while pos < limit {
+        let Some(rel) = line[pos..limit].iter().position(|&b| b == b'\\') else {
+            return false;
+        };
+        let slash_pos = pos + rel;
+        if line[slash_pos + 1] == b'u' {
+            if let Some(code) = parse_hex4(&line[slash_pos + 2..]) {
+                if code < 128 {
+                    if (ascii_mask >> code) & 1 != 0 {
+                        return true;
+                    }
+                } else if allow_non_ascii || (has_i && code == 0x0130) || (has_k && code == 0x212A)
+                {
+                    return true;
+                }
+            }
+            pos = slash_pos + 2;
+        } else {
+            pos = slash_pos + 1;
+        }
+    }
+    false
+}
+
+const MAX_TRANSCRIPT_STREAM_DEPTH: usize = 48;
+
+#[derive(Default)]
+struct TranscriptSlot {
+    buf: String,
+    has_chunk: bool,
+}
+
+impl TranscriptSlot {
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.has_chunk = false;
+    }
+
+    fn push_chunk(&mut self, text: &str) {
+        if self.has_chunk {
+            self.buf.push(' ');
+        }
+        self.buf.push_str(text);
+        self.has_chunk = true;
+    }
+
+    fn extend_from_slot(&mut self, child: &TranscriptSlot) {
+        if child.has_chunk {
+            self.push_chunk(&child.buf);
+        }
+    }
+}
+
+struct TranscriptTextScratch {
+    out: String,
+    slots: Vec<[TranscriptSlot; 5]>,
+}
+
+impl TranscriptTextScratch {
+    fn new() -> Self {
+        Self {
+            out: String::with_capacity(4096),
+            slots: Vec::with_capacity(12),
+        }
+    }
+
+    fn ensure_depth(&mut self, depth: usize) {
+        while self.slots.len() <= depth {
+            self.slots.push(Default::default());
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TranscriptKey {
+    Slot(usize),
+    Type,
+    AiTitle,
+    Other,
+}
+
+struct TranscriptKeySeed {
+    is_root: bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for TranscriptKeySeed {
+    type Value = TranscriptKey;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for TranscriptKeySeed {
+    type Value = TranscriptKey;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object key")
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(match v {
+            "text" => TranscriptKey::Slot(0),
+            "message" => TranscriptKey::Slot(1),
+            "content" => TranscriptKey::Slot(2),
+            "text_elements" => TranscriptKey::Slot(3),
+            "payload" => TranscriptKey::Slot(4),
+            "type" if self.is_root => TranscriptKey::Type,
+            "aiTitle" if self.is_root => TranscriptKey::AiTitle,
+            _ => TranscriptKey::Other,
+        })
+    }
+}
+
+struct IsAiTitleSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for IsAiTitleSeed {
+    type Value = bool;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for IsAiTitleSeed {
+    type Value = bool;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+        Ok(v == "ai-title")
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(false)
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(false)
+    }
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(false)
+    }
+}
+
+struct OptionalStringSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for OptionalStringSeed {
+    type Value = Option<String>;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for OptionalStringSeed {
+    type Value = Option<String>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+        Ok(Some(v.to_owned()))
+    }
+    fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+        Ok(Some(v))
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(None)
+    }
+}
+
+fn append_transcript_value_into(value: &serde_json::Value, target: &mut TranscriptSlot) {
+    match value {
+        serde_json::Value::String(text) => target.push_chunk(text),
+        serde_json::Value::Array(values) => {
+            for item in values {
+                append_transcript_value_into(item, target);
+            }
+        }
+        serde_json::Value::Object(values) => {
+            for key in ["text", "message", "content", "text_elements", "payload"] {
+                if let Some(child) = values.get(key) {
+                    append_transcript_value_into(child, target);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+struct TranscriptNodeSeed<'a> {
+    scratch: &'a mut TranscriptTextScratch,
+    depth: usize,
+    target: &'a mut TranscriptSlot,
+}
+
+impl<'de, 'a> serde::de::DeserializeSeed<'de> for TranscriptNodeSeed<'a> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de, 'a> serde::de::Visitor<'de> for TranscriptNodeSeed<'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<(), E> {
+        self.target.push_chunk(v);
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_none<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<(), A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq
+            .next_element_seed(TranscriptNodeSeed {
+                scratch: self.scratch,
+                depth: self.depth,
+                target: self.target,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        if self.depth >= MAX_TRANSCRIPT_STREAM_DEPTH {
+            let value =
+                serde_json::Value::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+            append_transcript_value_into(&value, self.target);
+            return Ok(());
+        }
+        self.scratch.ensure_depth(self.depth);
+        let mut frame = std::mem::take(&mut self.scratch.slots[self.depth]);
+        for slot in &mut frame {
+            slot.clear();
+        }
+        while let Some(key) = map.next_key_seed(TranscriptKeySeed { is_root: false })? {
+            match key {
+                TranscriptKey::Slot(idx) => {
+                    frame[idx].clear();
+                    map.next_value_seed(TranscriptNodeSeed {
+                        scratch: self.scratch,
+                        depth: self.depth + 1,
+                        target: &mut frame[idx],
+                    })?;
+                }
+                TranscriptKey::Type | TranscriptKey::AiTitle | TranscriptKey::Other => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        for slot in &frame {
+            self.target.extend_from_slot(slot);
+        }
+        self.scratch.slots[self.depth] = frame;
+        Ok(())
+    }
+}
+
+struct RootTranscriptSeed<'a> {
+    scratch: &'a mut TranscriptTextScratch,
+    is_ai_title: bool,
+    ai_title: Option<String>,
+}
+
+impl<'de, 'a> serde::de::DeserializeSeed<'de> for &mut RootTranscriptSeed<'a> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de, 'a> serde::de::Visitor<'de> for &mut RootTranscriptSeed<'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON transcript record")
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<(), E> {
+        self.scratch.out.push_str(v);
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_none<E>(self) -> std::result::Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<(), A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        let mut slot = TranscriptSlot::default();
+        while seq
+            .next_element_seed(TranscriptNodeSeed {
+                scratch: self.scratch,
+                depth: 0,
+                target: &mut slot,
+            })?
+            .is_some()
+        {}
+        self.scratch.out = slot.buf;
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        self.scratch.ensure_depth(0);
+        let mut frame = std::mem::take(&mut self.scratch.slots[0]);
+        for slot in &mut frame {
+            slot.clear();
+        }
+        while let Some(key) = map.next_key_seed(TranscriptKeySeed { is_root: true })? {
+            match key {
+                TranscriptKey::Slot(idx) => {
+                    frame[idx].clear();
+                    map.next_value_seed(TranscriptNodeSeed {
+                        scratch: self.scratch,
+                        depth: 1,
+                        target: &mut frame[idx],
+                    })?;
+                }
+                TranscriptKey::Type => {
+                    self.is_ai_title = map.next_value_seed(IsAiTitleSeed)?;
+                }
+                TranscriptKey::AiTitle => {
+                    self.ai_title = map.next_value_seed(OptionalStringSeed)?;
+                }
+                TranscriptKey::Other => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        let mut out_slot = TranscriptSlot {
+            buf: std::mem::take(&mut self.scratch.out),
+            has_chunk: false,
+        };
+        out_slot.buf.clear();
+        for slot in &frame {
+            out_slot.extend_from_slot(slot);
+        }
+        self.scratch.out = out_slot.buf;
+        self.scratch.slots[0] = frame;
+        Ok(())
+    }
+}
+
+fn parse_transcript_text_and_title(
+    line_bytes: &[u8],
+    scratch: &mut TranscriptTextScratch,
+) -> std::result::Result<(bool, Option<String>), serde_json::Error> {
+    scratch.out.clear();
+    let mut seed = RootTranscriptSeed {
+        scratch,
+        is_ai_title: false,
+        ai_title: None,
+    };
+    let mut de = serde_json::Deserializer::from_slice(line_bytes);
+    serde::de::DeserializeSeed::deserialize(&mut seed, &mut de)?;
+    de.end()?;
+    Ok((seed.is_ai_title, seed.ai_title))
+}
+
+struct AiTitleOnlyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for AiTitleOnlyVisitor {
+    type Value = (bool, Option<String>);
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok((false, None))
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok((false, None))
+    }
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut is_ai_title = false;
+        let mut ai_title = None;
+        while let Some(key) = map.next_key_seed(TranscriptKeySeed { is_root: true })? {
+            match key {
+                TranscriptKey::Type => {
+                    is_ai_title = map.next_value_seed(IsAiTitleSeed)?;
+                }
+                TranscriptKey::AiTitle => {
+                    ai_title = map.next_value_seed(OptionalStringSeed)?;
+                }
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok((is_ai_title, ai_title))
+    }
+}
+
+fn parse_ai_title_only(
+    line_bytes: &[u8],
+) -> std::result::Result<(bool, Option<String>), serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_slice(line_bytes);
+    let result = serde::Deserializer::deserialize_any(&mut de, AiTitleOnlyVisitor)?;
+    de.end()?;
+    Ok(result)
+}
+
+#[derive(Default)]
+struct ClaudeParsedLine {
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    record_type: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    git_branch: Option<String>,
+    user_message: Option<String>,
+}
+
+fn parse_claude_session_line(
+    line_bytes: &[u8],
+) -> std::result::Result<ClaudeParsedLine, serde_json::Error> {
+    struct ClaudeLineVisitor;
+    impl<'de> serde::de::Visitor<'de> for ClaudeLineVisitor {
+        type Value = ClaudeParsedLine;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a Claude JSONL record")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = ClaudeParsedLine::default();
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                match key.as_ref() {
+                    "timestamp" => out.timestamp = map.next_value_seed(OptionalStringSeed)?,
+                    "cwd" => out.cwd = map.next_value_seed(OptionalStringSeed)?,
+                    "type" => out.record_type = map.next_value_seed(OptionalStringSeed)?,
+                    "customTitle" => out.custom_title = map.next_value_seed(OptionalStringSeed)?,
+                    "aiTitle" => out.ai_title = map.next_value_seed(OptionalStringSeed)?,
+                    "gitBranch" => out.git_branch = map.next_value_seed(OptionalStringSeed)?,
+                    "message" => {
+                        if out
+                            .record_type
+                            .as_deref()
+                            .is_some_and(|kind| kind != "user")
+                        {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        } else {
+                            out.user_message = map.next_value_seed(ClaudeMessageSeed)?;
+                        }
+                    }
+                    _ => {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    struct ClaudeMessageSeed;
+    impl<'de> serde::de::DeserializeSeed<'de> for ClaudeMessageSeed {
+        type Value = Option<String>;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for ClaudeMessageSeed {
+        type Value = Option<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a Claude message object")
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut content = None;
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                if key.as_ref() == "content" {
+                    content = map.next_value_seed(ClaudeContentSeed)?;
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(content)
+        }
+    }
+
+    struct ClaudeContentSeed;
+    impl<'de> serde::de::DeserializeSeed<'de> for ClaudeContentSeed {
+        type Value = Option<String>;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for ClaudeContentSeed {
+        type Value = Option<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Claude message content")
+        }
+        fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_owned()))
+        }
+        fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(None)
+        }
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut joined = String::new();
+            let mut has_any = false;
+            while let Some(part) = seq.next_element_seed(TextPartSeed {
+                allow_input_text: false,
+            })? {
+                if let Some(text) = part {
+                    if has_any {
+                        joined.push(' ');
+                    }
+                    joined.push_str(&text);
+                    has_any = true;
+                }
+            }
+            Ok(has_any.then_some(joined))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(line_bytes);
+    match serde::Deserializer::deserialize_map(&mut de, ClaudeLineVisitor) {
+        Ok(parsed) => {
+            de.end()?;
+            Ok(parsed)
+        }
+        Err(_) => {
+            let value = serde_json::from_slice::<serde_json::Value>(line_bytes)?;
+            let record_type = value
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            Ok(ClaudeParsedLine {
+                timestamp: value
+                    .get("timestamp")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                cwd: value
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                custom_title: value
+                    .get("customTitle")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                ai_title: value
+                    .get("aiTitle")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                git_branch: value
+                    .get("gitBranch")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                user_message: (record_type.as_deref() == Some("user"))
+                    .then(|| claude_message_text(&value))
+                    .flatten(),
+                record_type,
+            })
+        }
+    }
+}
+
+struct TextPartSeed {
+    allow_input_text: bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for TextPartSeed {
+    type Value = Option<String>;
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for TextPartSeed {
+    type Value = Option<String>;
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a message content part")
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut part_type = None;
+        let mut text = None;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "type" => part_type = map.next_value_seed(OptionalStringSeed)?,
+                "text" => text = map.next_value_seed(OptionalStringSeed)?,
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        let matches_type = match part_type.as_deref() {
+            Some("text") => true,
+            Some("input_text") => self.allow_input_text,
+            _ => false,
+        };
+        Ok(if matches_type { text } else { None })
+    }
+}
+
+#[derive(Default)]
+struct CodexParsedLine {
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    record_type: Option<String>,
+    payload_session_id: Option<String>,
+    payload_cwd: Option<String>,
+    payload_goal: Option<String>,
+    payload_user_message: Option<String>,
+}
+
+fn parse_codex_session_line(
+    line_bytes: &[u8],
+) -> std::result::Result<CodexParsedLine, serde_json::Error> {
+    struct CodexLineVisitor;
+    impl<'de> serde::de::Visitor<'de> for CodexLineVisitor {
+        type Value = CodexParsedLine;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a Codex JSONL record")
+        }
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = CodexParsedLine::default();
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                match key.as_ref() {
+                    "timestamp" => out.timestamp = map.next_value_seed(OptionalStringSeed)?,
+                    "cwd" => out.cwd = map.next_value_seed(OptionalStringSeed)?,
+                    "type" => out.record_type = map.next_value_seed(OptionalStringSeed)?,
+                    "payload" => {
+                        let skip_payload = matches!(
+                            out.record_type.as_deref(),
+                            Some(kind) if !matches!(kind, "session_meta" | "event_msg" | "response_item")
+                        );
+                        if skip_payload {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        } else {
+                            let payload = map.next_value_seed(CodexPayloadSeed {
+                                record_type: out.record_type.as_deref(),
+                            })?;
+                            out.payload_session_id = payload.session_id;
+                            out.payload_cwd = payload.cwd;
+                            out.payload_goal = payload.goal;
+                            out.payload_user_message = payload.user_message;
+                        }
+                    }
+                    _ => {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    #[derive(Default)]
+    struct CodexPayload {
+        session_id: Option<String>,
+        cwd: Option<String>,
+        goal: Option<String>,
+        user_message: Option<String>,
+    }
+
+    struct CodexPayloadSeed<'a> {
+        record_type: Option<&'a str>,
+    }
+    impl<'de, 'a> serde::de::DeserializeSeed<'de> for CodexPayloadSeed<'a> {
+        type Value = CodexPayload;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de, 'a> serde::de::Visitor<'de> for CodexPayloadSeed<'a> {
+        type Value = CodexPayload;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a Codex payload object")
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(CodexPayload::default())
+        }
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(CodexPayload::default())
+        }
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = CodexPayload::default();
+            let mut saw_session_id = false;
+            let mut session_id = None;
+            let mut id = None;
+            let mut payload_type: Option<String> = None;
+            let mut role: Option<String> = None;
+            let mut content: Option<String> = None;
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                match key.as_ref() {
+                    "session_id" if matches!(self.record_type, None | Some("session_meta")) => {
+                        saw_session_id = true;
+                        session_id = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "id" if matches!(self.record_type, None | Some("session_meta")) => {
+                        id = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "cwd" if matches!(self.record_type, None | Some("session_meta")) => {
+                        out.cwd = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "goal" if matches!(self.record_type, None | Some("event_msg")) => {
+                        out.goal = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "type" if matches!(self.record_type, None | Some("response_item")) => {
+                        payload_type = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "role" if matches!(self.record_type, None | Some("response_item")) => {
+                        role = map.next_value_seed(OptionalStringSeed)?;
+                    }
+                    "content"
+                        if matches!(self.record_type, None | Some("response_item"))
+                            && payload_type.as_deref().is_none_or(|t| t == "message")
+                            && role.as_deref().is_none_or(|r| r == "user") =>
+                    {
+                        content = map.next_value_seed(CodexContentSeed)?;
+                    }
+                    _ => {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            out.session_id = if saw_session_id { session_id } else { id };
+            if payload_type.as_deref() == Some("message") && role.as_deref() == Some("user") {
+                out.user_message = content;
+            }
+            Ok(out)
+        }
+    }
+
+    struct CodexContentSeed;
+    impl<'de> serde::de::DeserializeSeed<'de> for CodexContentSeed {
+        type Value = Option<String>;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for CodexContentSeed {
+        type Value = Option<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Codex message content")
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(None)
+        }
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut joined = String::new();
+            let mut has_any = false;
+            while let Some(part) = seq.next_element_seed(TextPartSeed {
+                allow_input_text: true,
+            })? {
+                if let Some(text) = part {
+                    if has_any {
+                        joined.push(' ');
+                    }
+                    joined.push_str(&text);
+                    has_any = true;
+                }
+            }
+            Ok(has_any.then_some(joined))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(line_bytes);
+    match serde::Deserializer::deserialize_map(&mut de, CodexLineVisitor) {
+        Ok(parsed) => {
+            de.end()?;
+            Ok(parsed)
+        }
+        Err(_) => {
+            let value = serde_json::from_slice::<serde_json::Value>(line_bytes)?;
+            let record_type = value
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            let payload = value.get("payload");
+            Ok(CodexParsedLine {
+                timestamp: value
+                    .get("timestamp")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                cwd: value
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+                payload_session_id: (record_type.as_deref() == Some("session_meta"))
+                    .then(|| {
+                        payload
+                            .and_then(|p| p.get("session_id").or_else(|| p.get("id")))
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .flatten(),
+                payload_cwd: (record_type.as_deref() == Some("session_meta"))
+                    .then(|| {
+                        payload
+                            .and_then(|p| p.get("cwd"))
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .flatten(),
+                payload_goal: (record_type.as_deref() == Some("event_msg"))
+                    .then(|| {
+                        payload
+                            .and_then(|p| p.get("goal"))
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .flatten(),
+                payload_user_message: codex_user_message_text(&value),
+                record_type,
+            })
+        }
     }
 }
