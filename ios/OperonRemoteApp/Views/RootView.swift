@@ -3,13 +3,13 @@ import OperonRemoteKit
 import SwiftUI
 
 struct RootView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var isUnlocked: Bool = false
     @State private var biometricError: String?
-    @StateObject private var router = AppRouter()
+    @State private var router = AppRouter()
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var filter = WorkspaceFilter()
     @State private var search = ""
@@ -44,7 +44,7 @@ struct RootView: View {
                 }
             } else {
                 workspace
-                    .environmentObject(router)
+                    .environment(router)
             }
 
             if scenePhase != .active {
@@ -53,7 +53,7 @@ struct RootView: View {
         }
         .sheet(item: authChallengeBinding) { challenge in
             OwnerLoginView(challenge: challenge)
-                .environmentObject(manager)
+                .environment(manager)
         }
         .onChange(of: manager.pairedHost?.channelId) { _, _ in
             router.reset()

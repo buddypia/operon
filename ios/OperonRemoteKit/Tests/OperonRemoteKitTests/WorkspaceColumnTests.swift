@@ -19,6 +19,23 @@ final class WorkspaceColumnTests: XCTestCase {
                            state: state, working_since: 1000, unread: unread)
     }
 
+    func testWithoutMetersIgnoresOnlyTheContextAndTheTimeWorked() {
+        func entry(name: String = "S", state: String = "working", since: UInt64? = 1000,
+                   context: UInt8? = 10, unread: Bool = false, pinned: Bool = false,
+                   archived: Bool = false, branch: String? = "main") -> RemoteSessionEntry {
+            RemoteSessionEntry(id: "s", project_id: "a", name: name, agent: "codex", branch: branch,
+                               state: state, working_since: since, context_percent: context,
+                               archived: archived, pinned: pinned, unread: unread)
+        }
+        let base = entry().withoutMeters
+        XCTAssertEqual(entry(since: 2000, context: 55).withoutMeters, base)
+        XCTAssertEqual(entry(since: nil, context: nil), base)
+        for changed in [entry(name: "T"), entry(state: "idle"), entry(unread: true), entry(pinned: true),
+                        entry(archived: true), entry(branch: nil)] {
+            XCTAssertNotEqual(changed.withoutMeters, base)
+        }
+    }
+
     func testWireAppearanceAndLegacyRows() throws {
         let json = #"""
         {"type":"snapshot","permission_mode":"read_only",

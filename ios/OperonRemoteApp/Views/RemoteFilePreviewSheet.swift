@@ -59,7 +59,7 @@ enum RemoteFileTempStorage {
 }
 
 struct RemoteFilePreviewSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
 
     let request: RemoteFilePreviewRequest
@@ -73,6 +73,7 @@ struct RemoteFilePreviewSheet: View {
     @State private var resolvedMimeType: String = ""
     @State private var isTextFile = false
     @State private var loadedText: String?
+    @State private var loadedLines: [String] = []
     @State private var loadedData: Data?
     @State private var loadedImage: UIImage?
     @State private var loadedPDF: PDFDocument?
@@ -81,8 +82,6 @@ struct RemoteFilePreviewSheet: View {
     @State private var showHtmlSource: Bool
     @State private var sharePayload: ShareItem?
     @State private var copiedToast: String?
-    /// The line a link points at is marked over the whole width.
-    @State private var codeWidth: CGFloat = 0
     @State private var loadTask: Task<Void, Never>?
     @State private var loadToken = UUID()
     @State private var playerResetTrigger = 0
@@ -214,9 +213,9 @@ struct RemoteFilePreviewSheet: View {
     private var contentView: some View {
         switch resolvedKind {
         case .html:
-            if showHtmlSource, let text = loadedText ?? utf8FallbackText {
-                codeTextView(text)
-            } else if let html = loadedText ?? utf8FallbackText {
+            if showHtmlSource, loadedText != nil {
+                codeTextView
+            } else if let html = loadedText {
                 SandboxedHTMLWebView(html: html)
             } else {
                 binaryFallbackView
@@ -225,8 +224,8 @@ struct RemoteFilePreviewSheet: View {
             if let loadedImage {
                 ZoomableImageView(image: loadedImage)
                     .background(OperonPalette.bgTerminal)
-            } else if let text = loadedText ?? utf8FallbackText {
-                codeTextView(text)
+            } else if loadedText != nil {
+                codeTextView
             } else {
                 binaryFallbackView
             }
@@ -247,64 +246,22 @@ struct RemoteFilePreviewSheet: View {
                 binaryFallbackView
             }
         case .markdown, .code:
-            if let text = loadedText ?? utf8FallbackText {
-                codeTextView(text)
+            if loadedText != nil {
+                codeTextView
             } else {
                 binaryFallbackView
             }
         case .other:
-            if let text = loadedText {
-                codeTextView(text)
+            if isTextFile, loadedText != nil {
+                codeTextView
             } else {
                 binaryFallbackView
             }
         }
     }
 
-    private var utf8FallbackText: String? {
-        guard let loadedData else { return nil }
-        return String(data: loadedData, encoding: .utf8)
-    }
-
-    private func codeTextView(_ text: String) -> some View {
-        let lines = text.components(separatedBy: "\n")
-        return ScrollViewReader { proxy in
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
-                        let lineNumber = idx + 1
-                        let isHighlighted = request.line == lineNumber
-                        HStack(alignment: .top, spacing: 10) {
-                            Text("\(lineNumber)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(isHighlighted ? OperonPalette.accent : OperonPalette.textMuted)
-                                .frame(minWidth: 38, alignment: .trailing)
-                                .padding(.leading, 8)
-                            Text(lineText.isEmpty ? " " : lineText)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(OperonPalette.fgTerminal)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.trailing, 16)
-                        .padding(.vertical, 2)
-                        .frame(minWidth: codeWidth, alignment: .leading)
-                        .background(isHighlighted ? OperonPalette.accent.opacity(0.16) : Color.clear)
-                        .id(lineNumber)
-                    }
-                }
-                .padding(.vertical, 8)
-            }
-            .background(OperonPalette.bgTerminal)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { codeWidth = $0 }
-            .onAppear {
-                if let targetLine = request.line, targetLine > 0, targetLine <= lines.count {
-                    DispatchQueue.main.async {
-                        proxy.scrollTo(targetLine, anchor: .center)
-                    }
-                }
-            }
-        }
+    private var codeTextView: some View {
+        CodeLinesView(lines: loadedLines, markedLine: request.line)
     }
 
     private var binaryFallbackView: some View {
@@ -345,7 +302,7 @@ struct RemoteFilePreviewSheet: View {
         }
         ToolbarItemGroup(placement: .topBarLeading) {
             if !isLoading && errorMessage == nil {
-                if resolvedKind == .html, (loadedText != nil || utf8FallbackText != nil) {
+                if resolvedKind == .html, loadedText != nil {
                     Button {
                         showHtmlSource.toggle()
                     } label: {
@@ -355,7 +312,7 @@ struct RemoteFilePreviewSheet: View {
                         )
                     }
                 }
-                if let text = loadedText ?? utf8FallbackText {
+                if let text = loadedText {
                     Button {
                         OperonClipboard.copyExpiring(text)
                         copiedToast = String(localized: "内容をコピーしました（60 秒後に自動消去）。")
@@ -377,6 +334,7 @@ struct RemoteFilePreviewSheet: View {
         RemoteFileTempStorage.removeItem(at: tempFileURL)
         tempFileURL = nil
         loadedText = nil
+        loadedLines = []
         loadedData = nil
         loadedImage = nil
         loadedPDF = nil
@@ -390,69 +348,29 @@ struct RemoteFilePreviewSheet: View {
 
         loadTask = Task {
             do {
-                var offset: UInt64 = 0
-                var textBuffer = ""
-                var binaryBuffer = Data()
-                var firstChunk: RemoteFileChunkPayload?
-
-                while !Task.isCancelled {
-                    let chunk = try await manager.readRemoteFile(
+                let manager = manager
+                let request = request
+                let content = try await RemoteFileDownload.run { offset in
+                    try await manager.readRemoteFile(
                         sessionId: request.sessionId,
                         path: request.path,
                         offset: offset,
                         maxBytes: nil
                     )
-                    if Task.isCancelled || loadToken != token { return }
-
-                    if firstChunk == nil {
-                        firstChunk = chunk
-                        resolvedName = chunk.name
-                        resolvedPath = chunk.path
-                        resolvedKind = TerminalFileKind(wireKind: chunk.fileKind, path: chunk.path)
-                        resolvedMimeType = chunk.mimeType
-                        isTextFile = chunk.isText
-                        totalBytes = chunk.totalBytes
-                    }
-
-                    if chunk.isText {
-                        let piece = chunk.text ?? ""
-                        textBuffer.append(piece)
-                        bytesLoaded = chunk.nextOffset ?? UInt64(textBuffer.utf8.count)
-                    } else {
-                        if let b64 = chunk.dataB64, !b64.isEmpty {
-                            guard let decoded = Data(base64Encoded: b64) else {
-                                throw RemoteActionError(code: "INVALID_DATA", message: String(localized: "ファイルを読み込めませんでした。"))
-                            }
-                            binaryBuffer.append(decoded)
-                        }
-                        bytesLoaded = chunk.nextOffset ?? UInt64(binaryBuffer.count)
-                    }
-                    totalBytes = max(chunk.totalBytes, bytesLoaded)
-
-                    guard let next = chunk.nextOffset, next > offset else {
-                        break
-                    }
-                    offset = next
+                } received: { chunk, bytes in
+                    await showProgress(chunk, bytes: bytes, token: token)
                 }
-
+                let shown = await Self.prepare(content, as: resolvedKind)
                 if Task.isCancelled || loadToken != token { return }
 
-                if firstChunk?.isText == true {
-                    loadedText = textBuffer
-                } else {
-                    loadedData = binaryBuffer
-                    switch resolvedKind {
-                    case .image:
-                        loadedImage = UIImage(data: binaryBuffer)
-                    case .pdf:
-                        loadedPDF = PDFDocument(data: binaryBuffer)
-                    case .video, .audio:
-                        tempFileURL = try RemoteFileTempStorage.writeTempFile(
-                            data: binaryBuffer,
-                            suggestedName: displayTitle
-                        )
-                    default:
-                        break
+                loadedText = shown.text
+                loadedLines = shown.lines
+                loadedImage = shown.image
+                loadedPDF = shown.pdf
+                if case .binary(let data) = content {
+                    loadedData = data
+                    if resolvedKind == .video || resolvedKind == .audio {
+                        tempFileURL = try RemoteFileTempStorage.writeTempFile(data: data, suggestedName: displayTitle)
                     }
                 }
 
@@ -465,9 +383,60 @@ struct RemoteFilePreviewSheet: View {
             } catch {
                 guard loadToken == token else { return }
                 isLoading = false
-                errorMessage = error.localizedDescription
+                errorMessage = error is RemoteFileDownload.InvalidChunk
+                    ? String(localized: "ファイルを読み込めませんでした。")
+                    : error.localizedDescription
             }
         }
+    }
+
+    private func showProgress(_ chunk: RemoteFileChunkPayload, bytes: UInt64, token: UUID) {
+        guard loadToken == token else { return }
+        if chunk.offset == 0 {
+            resolvedName = chunk.name
+            resolvedPath = chunk.path
+            resolvedKind = TerminalFileKind(wireKind: chunk.fileKind, path: chunk.path)
+            resolvedMimeType = chunk.mimeType
+            isTextFile = chunk.isText
+        }
+        bytesLoaded = bytes
+        totalBytes = max(chunk.totalBytes, bytes)
+    }
+
+    private struct Shown {
+        var text: String?
+        var lines: [String] = []
+        var image: UIImage?
+        var pdf: PDFDocument?
+    }
+
+    /// What takes long for a large file is done before it is shown, and not on
+    /// the main thread.
+    private nonisolated static func prepare(
+        _ content: RemoteFileDownload.Content,
+        as kind: TerminalFileKind
+    ) async -> Shown {
+        var shown = Shown()
+        switch content {
+        case .text(let text):
+            shown.text = text
+        case .binary(let data):
+            switch kind {
+            case .image:
+                if let image = UIImage(data: data) {
+                    shown.image = await image.byPreparingForDisplay() ?? image
+                }
+            case .pdf:
+                shown.pdf = PDFDocument(data: data)
+            default:
+                break
+            }
+            if shown.image == nil, shown.pdf == nil {
+                shown.text = String(data: data, encoding: .utf8)
+            }
+        }
+        shown.lines = shown.text?.components(separatedBy: "\n") ?? []
+        return shown
     }
 
     private func openShareSheet() {
@@ -504,6 +473,54 @@ struct RemoteFilePreviewSheet: View {
         playerResetTrigger &+= 1
         RemoteFileTempStorage.removeItem(at: tempFileURL)
         tempFileURL = nil
+    }
+}
+
+private struct CodeLinesView: View {
+    let lines: [String]
+    let markedLine: Int?
+    /// The line a link points at is marked over the whole width.
+    @State private var codeWidth: CGFloat = 0
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { idx in
+                        let lineText = lines[idx]
+                        let lineNumber = idx + 1
+                        let isHighlighted = markedLine == lineNumber
+                        HStack(alignment: .top, spacing: 10) {
+                            Text("\(lineNumber)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(isHighlighted ? OperonPalette.accent : OperonPalette.textMuted)
+                                .frame(minWidth: 38, alignment: .trailing)
+                                .padding(.leading, 8)
+                            Text(lineText.isEmpty ? " " : lineText)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(OperonPalette.fgTerminal)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.trailing, 16)
+                        .padding(.vertical, 2)
+                        .frame(minWidth: codeWidth, alignment: .leading)
+                        .background(isHighlighted ? OperonPalette.accent.opacity(0.16) : Color.clear)
+                        .id(lineNumber)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            .background(OperonPalette.bgTerminal)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { codeWidth = $0 }
+            .onAppear {
+                if let targetLine = markedLine, targetLine > 0, targetLine <= lines.count {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(targetLine, anchor: .center)
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@ import OperonRemoteKit
 import SwiftUI
 
 struct OwnerLoginView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     let challenge: AuthChallenge
 
     @State private var password: String = ""

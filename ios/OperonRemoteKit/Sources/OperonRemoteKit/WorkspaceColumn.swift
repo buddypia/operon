@@ -113,6 +113,15 @@ public struct WorkspaceColumn: Sendable {
 }
 
 public extension RemoteSessionEntry {
+    /// Without the context used and the time worked: equal for as long as the
+    /// session only goes on working.
+    var withoutMeters: RemoteSessionEntry {
+        RemoteSessionEntry(
+            id: id, project_id: project_id, name: name, agent: agent, branch: branch, state: state,
+            archived: archived, pinned: pinned, unread: unread
+        )
+    }
+
     /// Like working_time_label on Mac, use whole minutes and then hours.
     /// The timestamp is fixed during a turn. No polling of the host is needed.
     func workingTime(at date: Date, locale: Locale = .current) -> String? {

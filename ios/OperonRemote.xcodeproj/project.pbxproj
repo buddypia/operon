@@ -31,6 +31,7 @@
 		9207C753C4847B05822FE294 /* WorkspaceMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = D769502D2D7C063731E4BCD3 /* WorkspaceMarks.swift */; };
 		97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5D5B6A89E90D430B812419 /* SettingsView.swift */; };
 		9AE78D239BB6252A5BC866F1 /* TerminalKeyInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */; };
+		57EC4F851F8E8D921BC0D952 /* TerminalRowCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB6C0478AB86398B36CB1C34 /* TerminalRowCanvas.swift */; };
 		B93351972D85AEDAFA097650 /* SessionActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15D9D00F91E1CABAD10919F /* SessionActions.swift */; };
 		BC3F5434656F1FFF44A563EE /* LICENSE-PHOSPHOR.txt in Resources */ = {isa = PBXBuildFile; fileRef = 8F0E14544900EE5D2F04B020 /* LICENSE-PHOSPHOR.txt */; };
 		BCF5861CA72666FC0B2A8508 /* NavigationPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71676128D31D7C05E4D0D580 /* NavigationPad.swift */; };
@@ -69,6 +70,7 @@
 		AC4103A775B0404092BE962A /* AccountUsageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountUsageViews.swift; sourceTree = "<group>"; };
 		B9D394D75CF445D2160ECB3D /* OperonRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperonRemoteApp.swift; sourceTree = "<group>"; };
 		C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeyInput.swift; sourceTree = "<group>"; };
+		BB6C0478AB86398B36CB1C34 /* TerminalRowCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRowCanvas.swift; sourceTree = "<group>"; };
 		C15D9D00F91E1CABAD10919F /* SessionActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionActions.swift; sourceTree = "<group>"; };
 		D769502D2D7C063731E4BCD3 /* WorkspaceMarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMarks.swift; sourceTree = "<group>"; };
 		DB59F2E09F44482DA3FB2680 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -161,6 +163,7 @@
 				4F5D5B6A89E90D430B812419 /* SettingsView.swift */,
 				82D35EBDF6D6AFE6629C0EA1 /* SlashCommandSheet.swift */,
 				C13DE4F2E564D6E9D15A87C1 /* TerminalKeyInput.swift */,
+				BB6C0478AB86398B36CB1C34 /* TerminalRowCanvas.swift */,
 				9C6A3646AA07578B42FEDE7B /* WorkspaceFilters.swift */,
 				D769502D2D7C063731E4BCD3 /* WorkspaceMarks.swift */,
 				06B20446FCD940B2B3EFB5FE /* WorkspaceRows.swift */,
@@ -300,6 +303,7 @@
 				97320AE998EFB60B3987D960 /* SettingsView.swift in Sources */,
 				F40785EF4FF4CC6CF12AD09B /* SlashCommandSheet.swift in Sources */,
 				9AE78D239BB6252A5BC866F1 /* TerminalKeyInput.swift in Sources */,
+				57EC4F851F8E8D921BC0D952 /* TerminalRowCanvas.swift in Sources */,
 				2D053B258682ABAFF2FA880D /* Theme.swift in Sources */,
 				7BDE1B78208A19678762AB2D /* WorkspaceFilters.swift in Sources */,
 				9207C753C4847B05822FE294 /* WorkspaceMarks.swift in Sources */,

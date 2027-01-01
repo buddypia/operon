@@ -1,0 +1,53 @@
+# The evidence for one change. `python3 scripts/change.py new` copies it.
+#
+# Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
+# the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
+# What is recorded here is not believed: CI runs every obligation itself. It
+# leaves one out only while the code, its line and mutations.py are what they were
+# in an earlier green run of the branch.
+#
+# Prose goes in `#` comments only.
+#
+#   digest: "<16 hex>"   the diff this evidence is about. Written by
+#                        `python3 scripts/change.py verify`, after every line
+#                        below held on that diff. Do not type one
+#   obligations:         one `  - ID METHOD :: COMMAND` line per claim
+#
+#   ID       Rn  requirement n of spec.md — every numbered requirement needs one
+#            Fn  a finding that was reproduced: the test that failed at the
+#                change's head before the fix and passes after it
+#            In  any other invariant the change claims
+#   METHOD   a name under `methods:` in docs/sdlc/verification-methods.yaml
+#   COMMAND  must start with that method's prefix; no ; | & $ ` < > ( ) \ or quotes
+#
+# There is no field for a finding nobody reproduced, and no verdict. A worry
+# that cannot be turned into a failing test is not evidence of anything.
+#
+# Measured by hand: main-thread CPU per 180 ms frame, Release build, iPhone
+# simulator on iOS 27.2, a stand-in Mac that sends the same frames to the build
+# of main and to this one, 25 frames each.
+#
+#                                            main    here
+#   session open, agent working, no output   11.52    0.01
+#   home, a context meter moves              21.23    0.12
+#   agent view, one line changes             44.93    0.08
+#   session open, a context meter moves      34.10    0.73
+#   terminal + 5 pages, one line changes     92.65    2.88
+#   terminal + 5 pages, three lines added   139.08    4.58
+#   terminal, one line changes               47.44    2.55
+#   terminal, three lines added              51.67    3.74
+#   loading the fifth page, once            221.00   38.22
+#   agent view, the reply grows              47.56   10.75
+#   terminal, every line changes             55.21   19.08
+#   opening the terminal, once              173.08   63.31
+#   a session starts or stops, at home       25.39   11.74
+#   a session starts or stops, in a session  35.48   13.87
+#
+# The screens of both builds were compared picture by picture on an iPhone and
+# on an iPad; pairing, a dropped connection and the reconnect with the secret of
+# change 459 were run against the stand-in Mac.
+digest: "fd132f68b59f1bff"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked remote_464_
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/464-ios-perf/mutations.py

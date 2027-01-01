@@ -22,7 +22,7 @@ enum SessionPrompt: Equatable {
 /// The rows of a session's menu, one list for its tab, its row and the toolbar
 /// (change 434). Draws nothing where the Mac would refuse every one of them.
 struct SessionActionItems: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     let session: RemoteSessionEntry
     @Binding var prompt: SessionPrompt?
     var onArchived: () -> Void = {}
@@ -79,7 +79,7 @@ extension View {
 }
 
 private struct SessionPrompts: ViewModifier {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Binding var prompt: SessionPrompt?
     let onStopped: (String) -> Void
     @State private var name = ""

@@ -1,6 +1,19 @@
 import OperonRemoteKit
 import SwiftUI
 
+/// What a heading holds. The sentence is looked up where it is drawn.
+enum WorkspaceCaption: Equatable {
+    case projects(Int)
+    case sessions(Int)
+
+    var text: LocalizedStringKey {
+        switch self {
+        case .projects(let count): return "\(count) プロジェクト"
+        case .sessions(let count): return "\(count) セッション"
+        }
+    }
+}
+
 /// The disclosure folds in place. The name opens project tools or the group,
 /// just as on Mac, with a separate hit area for each action.
 struct WorkspaceHeading: View {
@@ -8,7 +21,7 @@ struct WorkspaceHeading: View {
     let appearance: RemoteAppearance?
     let fallback: String
     let counts: [WorkspaceStatus: Int]
-    let caption: String
+    let caption: WorkspaceCaption
     let expanded: Bool
     let canFold: Bool
     let selected: Bool
@@ -59,13 +72,23 @@ struct WorkspaceHeading: View {
     }
 }
 
+/// The home list makes every heading again when any session changes. What the
+/// buttons do follows from the rest, so that is what is compared.
+extension WorkspaceHeading: Equatable {
+    nonisolated static func == (lhs: WorkspaceHeading, rhs: WorkspaceHeading) -> Bool {
+        lhs.name == rhs.name && lhs.appearance == rhs.appearance && lhs.fallback == rhs.fallback
+            && lhs.counts == rhs.counts && lhs.caption == rhs.caption && lhs.expanded == rhs.expanded
+            && lhs.canFold == rhs.canFold && lhs.selected == rhs.selected
+    }
+}
+
 struct FolderStatusRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let name: String
     let appearance: RemoteAppearance?
     let fallback: String
     let counts: [WorkspaceStatus: Int]
-    let caption: String
+    let caption: WorkspaceCaption
     var selected = false
 
     var body: some View {
@@ -79,11 +102,11 @@ struct FolderStatusRow: View {
                     .truncationMode(.middle)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
-                        Text(caption)
+                        Text(caption.text)
                         chips
                     }
                     if !counted.isEmpty { chips }
-                    Text(caption)
+                    Text(caption.text)
                 }
                 .font(.caption)
                 .foregroundStyle(OperonPalette.textMuted)
@@ -137,8 +160,8 @@ struct WorkspaceTitle: View {
 }
 
 struct SessionLink: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    @EnvironmentObject private var router: AppRouter
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: RemoteSessionEntry
     var inColumn = false
@@ -191,6 +214,7 @@ struct SessionLink: View {
 }
 
 struct SessionRow: View {
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dynamicTypeSize) private var typeSize
     let session: RemoteSessionEntry
     let selected: Bool
@@ -252,9 +276,9 @@ struct SessionRow: View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(session.stateLabel)
                 .foregroundStyle(selected ? OperonPalette.text : OperonPalette.stateColor(session.state))
-            if session.state == "working", let start = session.working_since {
+            if let live = manager.session(session.id), live.state == "working", let start = live.working_since {
                 TimelineView(.periodic(from: Date(timeIntervalSince1970: Double(start)), by: 60)) { tick in
-                    if let elapsed = session.workingTime(at: tick.date) {
+                    if let elapsed = live.workingTime(at: tick.date) {
                         Text(elapsed).monospacedDigit().foregroundStyle(secondaryInk)
                     }
                 }
@@ -267,7 +291,7 @@ struct SessionRow: View {
     private var subtitle: String {
         var parts = [agentLabel(session.agent)]
         if let branch = session.branch, !branch.isEmpty { parts.append(branch) }
-        if let pct = session.context_percent { parts.append(String(localized: "ctx \(Int(pct))%")) }
+        if let pct = manager.session(session.id)?.context_percent { parts.append(String(localized: "ctx \(Int(pct))%")) }
         return parts.joined(separator: " · ")
     }
 }
