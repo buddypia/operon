@@ -68,6 +68,18 @@ npm run build
 DO_NOT_TRACK=1 npx cf deploy --dry-run --prebuilt
 ```
 
+### Custom Domain & Closing `workers.dev` / Preview URLs
+
+- **`previewUrls: false` is always set** in `cloudflare.config.ts`, so Preview and Version URLs (`<version>-operon-remote-relay.<your-subdomain>.workers.dev`) stay disabled across redeploys.
+- **When using a custom domain** (for example behind Cloudflare Zone WAF or Access), pass `OPERON_RELAY_CUSTOM_DOMAIN` during deploy:
+
+```sh
+OPERON_RELAY_CUSTOM_DOMAIN=relay.example.com npm run deploy
+```
+
+  This binds the custom domain in `cloudflare.config.ts` and explicitly sets `workersDev: false`, so disabling `workers.dev` in the dashboard will not silently re-enable on the next deploy. Pass a bare hostname (no `https://` scheme or path); invalid values fail the build.
+- Switching an existing relay from `workers.dev` to a custom domain requires updating the Relay URL in Operon (**Settings → Remote access**) and signing in / re-pairing on mobile.
+
 ---
 
 ## Production Security & Owner Lock (Single-User Site Auth)
