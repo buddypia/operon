@@ -2,7 +2,7 @@
 #
 # Parsed by `verification_check` in scripts/check-review.sh, by line shape, for
 # the gate and for CI (scripts/run-obligations.sh, through `--obligations`).
-digest: "50f55c02d275c3d3"
+digest: "33b770a502b357be"
 
 obligations:
   - F1 empirical-test :: cargo test --locked auto_cleanup_455_excludes_open_left_pane_sessions_by_default_and_includes_when_checked
@@ -14,4 +14,5 @@ obligations:
   - R5 empirical-test :: cargo test --locked every_setting_is_in_one_section
   - R6 empirical-test :: cargo test --locked every_japanese_literal_is_a_message_or_named_data
   - R7 empirical-test :: cargo test --locked no_screen_word_uses_a_word_the_glossary_avoids
+  - R8 empirical-test :: cargo test --locked status_433_only_an_agent_at_rest_is_written_to
   - I1 empirical-mutation :: python3 docs/sdlc/changes/455-auto-stop-exclude-left-pane/mutations.py

@@ -154028,6 +154028,7 @@ fn status_433_only_an_agent_at_rest_is_written_to() {
     let (root, mut app, first, second, at) = idle_392_app("status-433-send");
     app.tools.tmux = true;
     app.auto_cleanup.idle_stop_hours = 24;
+    app.auto_cleanup.include_open_sessions = true;
     let session = |app: &OperonApp, id| {
         let found = app.store.sessions.iter().find(|session| session.id == id);
         found.unwrap().clone()
