@@ -1,0 +1,18 @@
+# Change 462. Core performance optimizations across transcript search, handoff, meter, knowledge, and UI caches
+
+state:
+  route: "refactor"
+  stage: "test"
+  status: "done"
+  attempts: "0 2"
+  questions: "0 7"
+  autonomy: "supervised"
+  risk: "medium"
+  readiness: "go"
+  screen: "n/a"
+  features: "history-handoff knowledge status-detection session-lifecycle new-session session-column terminal-pane agents-cli home"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

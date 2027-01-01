@@ -60,7 +60,7 @@ pub(crate) use launch_projects::*;
 pub(crate) use relaunch::*;
 pub(crate) use session_order::{
     folder_projects, registered_projects, remember_session_row_height, session_can_move,
-    session_runs_at_home, ColumnRows, SidebarGroupCount, SidebarLine, StatusChipCycle,
+    session_runs_at_home, SidebarGroupCount, SidebarLine, StatusChipCycle,
 };
 #[cfg(test)]
 pub(crate) use terminal_output::{
@@ -968,6 +968,7 @@ pub(crate) struct OperonApp {
     pub(crate) agent_snapshot_held: bool,
     /// The snapshot content last handed to the writer, without its time.
     pub(crate) agent_snapshot_written: Option<String>,
+    pub(crate) agent_snapshot_fingerprint: Option<u64>,
     pub(crate) agent_snapshot_writer: Option<agent_snapshot::AgentSnapshotWriter>,
     pub(crate) remote_settings: RemoteSettings,
     pub(crate) remote_identity: Option<HostIdentity>,
@@ -1282,7 +1283,10 @@ pub(crate) struct OperonApp {
     pub(crate) workspace_sync_fingerprint: Option<u64>,
     pub(crate) workspace_sync_generation: u64,
     pub(crate) last_visible_sessions: HashSet<Uuid>,
+    pub(crate) visible_sync_after_logic: Option<u64>,
     pub(crate) sidebar_view_cache: session_order::SidebarViewCache,
+    pub(crate) terminal_tabs_cache: session_order::TerminalTabsCache,
+    pub(crate) session_grid_cache: session_order::SessionGridCache,
     pub(crate) file_tree_row_cache: FileTreeRowCache,
     pub(crate) editor_cursor_line_cache: Option<(u64, usize, usize)>,
     pub(crate) palette_cache: CachedPaletteView,
@@ -1737,6 +1741,7 @@ impl OperonApp {
             agent_snapshot_checked: None,
             agent_snapshot_held: false,
             agent_snapshot_written: None,
+            agent_snapshot_fingerprint: None,
             agent_snapshot_writer: None,
             remote_settings,
             remote_identity: None,
@@ -1883,7 +1888,10 @@ impl OperonApp {
             workspace_sync_fingerprint: None,
             workspace_sync_generation: 0,
             last_visible_sessions: HashSet::new(),
+            visible_sync_after_logic: None,
             sidebar_view_cache: session_order::SidebarViewCache::default(),
+            terminal_tabs_cache: session_order::TerminalTabsCache::default(),
+            session_grid_cache: session_order::SessionGridCache::default(),
             file_tree_row_cache: FileTreeRowCache::default(),
             editor_cursor_line_cache: None,
             palette_cache: CachedPaletteView::default(),
@@ -7604,7 +7612,7 @@ impl eframe::App for OperonApp {
         self.ui_dialogs(ctx, palette);
         self.ui_detached_document_windows(ctx, palette);
         self.sync_native_overlays(ctx);
-        self.sync_visible_sessions_and_streams(focused);
+        self.sync_visible_sessions_and_streams_if_dirty_from_ui(focused);
     }
 
     /// What the keyboard produced since the last frame, which winit no longer
@@ -7626,14 +7634,15 @@ impl OperonApp {
                 .iter()
                 .all(|id| self.last_visible_sessions.contains(id));
         if !unchanged {
-            let on_screen: HashSet<Uuid> = visible_vec.into_iter().collect();
+            let on_screen: HashSet<Uuid> = visible_vec.iter().copied().collect();
             if let Ok(mut visible) = self.visible_sessions.write() {
                 *visible = on_screen.clone();
             }
             self.last_visible_sessions = on_screen;
         }
-        self.sync_pty_terminals();
-        self.sync_terminal_streams(focused);
+        self.sync_pty_terminals_with(&visible_vec);
+        self.sync_terminal_streams_with(focused, &visible_vec);
+        self.visible_sync_after_logic = Some(self.visible_sync_fingerprint(focused));
     }
     pub(crate) fn ui_central_panel(&mut self, root: &mut egui::Ui, palette: &Palette) {
         egui::CentralPanel::default().show(root, |ui| {
@@ -7827,41 +7836,16 @@ pub(crate) fn session_verb(session: &Session, cancellation_pending: bool) -> Opt
 }
 
 /// The verb that reopens a conversation, and the sentence that says what it
-/// will carry with it.
-///
-/// The options are named rather than left silent because one of them can be a
-/// choice the launch screen made the person acknowledge in writing: an agent
-/// that was allowed to work without asking goes on doing that, and a person who
-/// cannot see that from the button they are about to press has not agreed to it
-/// a second time so much as not been told.
-///
-/// This runs in a draw path, once per session row per frame. Both calls below
-/// walk one short validated line: `carried_launch_option_labels` builds the
-/// labels it returns, and `carried_launch_is_dangerous` puts the carried tokens
-/// through the same gate the launch screen uses, which allocates a handful of
-/// small `Vec`s of borrowed strings — the command's tokens, and one per
-/// dangerous table entry it compares against.
-///
-/// Measured against what this function already does rather than against zero:
-/// it builds a `String` for the hint and a `Vec<String>` of labels every frame
-/// regardless. No `Command::new`, no `fs`, no parse. The earlier version of this
-/// comment said "no allocation beyond that hint", which stopped being true when
-/// the danger question started reading the command instead of one flag table.
+/// will carry with it (memoized per `(agent, agent_command, Language)` in
+/// `src/agents.rs` so steady frames avoid tokenizing and allocating per row).
 fn resume_verb(session: &Session) -> SessionVerb {
-    let mut hint = tr("保存された会話 ID からこのセッションを再開します").to_owned();
-    let carried = carried_launch_option_labels(&session.agent, &session.agent_command);
-    if !carried.is_empty() {
-        hint.push('\n');
-        hint.push_str(&tf!(
-            "引き継ぐ設定: {options}",
-            options = carried.join(tr("、"))
-        ));
-    }
+    let (hint, danger) =
+        carried_launch_resume_hint_and_danger(&session.agent, &session.agent_command);
     SessionVerb {
         icon: ICON_RESUME,
         label: tr("会話 ID から再開"),
         hint,
-        danger: carried_launch_is_dangerous(&session.agent, &session.agent_command),
+        danger,
         action: SessionVerbAction::ResumeNative,
     }
 }

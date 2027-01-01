@@ -2,7 +2,9 @@
 //! the state the window shows for it, written beside the store whenever that
 //! changes, and its time refreshed on a heartbeat by the writer thread.
 
+use crate::app::session_order::hash_session_origin;
 use crate::*;
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc;
 
 /// What the writer thread is asked to do, in the order it was asked.
@@ -145,6 +147,63 @@ impl OperonApp {
         }
     }
 
+    fn agent_snapshot_fingerprint(&self) -> u64 {
+        let mut h = FastHasher::new();
+        std::mem::discriminant(&crate::i18n::active_language()).hash(&mut h);
+        std::mem::discriminant(&self.store.language).hash(&mut h);
+        self.store.projects.len().hash(&mut h);
+        for project in &self.store.projects {
+            project.id.hash(&mut h);
+            project.name.hash(&mut h);
+            project.path.hash(&mut h);
+        }
+        self.store.sessions.len().hash(&mut h);
+        for session in &self.store.sessions {
+            session.id.hash(&mut h);
+            let state = agent_state_token(self.session_status_kind_for(session));
+            state.hash(&mut h);
+            if let Some(state_tok) = state {
+                session.project_id.hash(&mut h);
+                session.worktree_path.hash(&mut h);
+                session.name.hash(&mut h);
+                session.goal.hash(&mut h);
+                session.agent.hash(&mut h);
+                session.branch.hash(&mut h);
+                session.tmux_name.hash(&mut h);
+                session.native_session_id.hash(&mut h);
+                hash_session_origin(session.origin, &mut h);
+                self.session_prompt_turns
+                    .get(&session.id)
+                    .and_then(|turns| turns.first())
+                    .map(|turn| turn.prompt.as_str())
+                    .hash(&mut h);
+                if let Some(facts) = self.pane_facts.get(&session.id) {
+                    1u8.hash(&mut h);
+                    facts.pane.hash(&mut h);
+                    facts
+                        .owner
+                        .as_ref()
+                        .and_then(|owner| owner.conversation.as_deref())
+                        .hash(&mut h);
+                } else {
+                    0u8.hash(&mut h);
+                }
+                if state_tok == AGENT_STATE_WORKING {
+                    self.working_since_epoch
+                        .get(&session.id)
+                        .copied()
+                        .hash(&mut h);
+                }
+                self.meter
+                    .by_session
+                    .get(&session.id)
+                    .and_then(SessionMeter::context_percent)
+                    .hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// From `logic`: at most once a second, hand a changed snapshot to the
     /// writer thread. Nothing here touches the disk; the heartbeat is the
     /// writer's.
@@ -156,11 +215,16 @@ impl OperonApp {
             return;
         }
         self.agent_snapshot_checked = Some(now);
+        let fp = self.agent_snapshot_fingerprint();
+        if self.agent_snapshot_written.is_some() && self.agent_snapshot_fingerprint == Some(fp) {
+            return;
+        }
         let mut snapshot = self.agent_snapshot(0);
         let Ok(content) = serde_json::to_string(&snapshot) else {
             return;
         };
         if self.agent_snapshot_written.as_deref() == Some(content.as_str()) {
+            self.agent_snapshot_fingerprint = Some(fp);
             return;
         }
         snapshot.written_at = crate::now();
@@ -170,6 +234,7 @@ impl OperonApp {
             })
             .write(snapshot);
         self.agent_snapshot_written = Some(content);
+        self.agent_snapshot_fingerprint = Some(fp);
     }
 
     /// From `on_exit`: the file goes with the window.

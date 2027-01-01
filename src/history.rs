@@ -330,19 +330,50 @@ fn sweep_expired_handoff_archives_locked(archive_root: &Path, now: u64) -> usize
 }
 
 pub(crate) fn compact_handoff_turn_text(role: &str, text: &str) -> Option<String> {
-    let base = if role == "user" {
-        original_task_from_session_goal(text)
+    let base_owned: String;
+    let base: &str = if role == "user" {
+        base_owned = original_task_from_session_goal(text);
+        &base_owned
     } else {
-        text.trim().to_owned()
+        text.trim()
     };
-    let chunks = handoff_blocks(&base)
-        .into_iter()
-        .filter(|(kind, chunk)| *kind == HandoffBlock::Said && !chunk.trim_start().is_empty())
-        .map(|(_, chunk)| chunk)
-        .collect::<Vec<_>>();
-    let joined = chunks.join("\n\n");
-    nonempty_transcript_text(&joined)
-        .map(|cleaned| shorten_for_handoff(cleaned.trim(), HANDOFF_BUNDLE_TURN_MAX_CHARS))
+    if !base.contains("\n\n") {
+        let trimmed = base.trim_start();
+        if trimmed.is_empty()
+            || trimmed.starts_with(TOOL_CALL_LABEL_PREFIX)
+            || trimmed.starts_with(TOOL_RESULT_LABEL)
+            || trimmed.starts_with(RESTORED_REASONING_LABEL)
+        {
+            return None;
+        }
+        return Some(shorten_for_handoff(
+            base.trim(),
+            HANDOFF_BUNDLE_TURN_MAX_CHARS,
+        ));
+    }
+    let mut joined = String::new();
+    for chunk in base.split("\n\n") {
+        let trimmed = chunk.trim_start();
+        if trimmed.starts_with(TOOL_CALL_LABEL_PREFIX)
+            || trimmed.starts_with(TOOL_RESULT_LABEL)
+            || trimmed.starts_with(RESTORED_REASONING_LABEL)
+        {
+            break;
+        }
+        if !trimmed.is_empty() {
+            if !joined.is_empty() {
+                joined.push_str("\n\n");
+            }
+            joined.push_str(chunk);
+        }
+    }
+    if joined.trim().is_empty() {
+        return None;
+    }
+    Some(shorten_for_handoff(
+        joined.trim(),
+        HANDOFF_BUNDLE_TURN_MAX_CHARS,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -387,29 +418,43 @@ fn handoff_blocks(text: &str) -> Vec<(HandoffBlock, String)> {
     blocks
 }
 
-/// The last `HANDOFF_TOOL_RESULTS_MAX` non-empty tool results across the
-/// turns, oldest first, each shortened. Read from the end, so a long
-/// conversation is split into blocks only as far back as the results go.
-fn handoff_tool_results(turns: &[(&'static str, String)]) -> Vec<String> {
-    let mut results = Vec::new();
-    'turns: for (_, text) in turns.iter().rev() {
-        for (kind, block) in handoff_blocks(text).into_iter().rev() {
-            if kind != HandoffBlock::ToolResult {
-                continue;
-            }
-            let body = block.trim_start();
-            let body = body.strip_prefix(TOOL_RESULT_LABEL).unwrap_or(body).trim();
-            if body.is_empty() {
-                continue;
-            }
-            results.push(shorten_tool_result(body));
-            if results.len() == HANDOFF_TOOL_RESULTS_MAX {
-                break 'turns;
-            }
+fn turn_is_pure_non_said(role: &str, text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let starts_non_said = trimmed.starts_with(TOOL_CALL_LABEL_PREFIX)
+        || trimmed.starts_with(TOOL_RESULT_LABEL)
+        || trimmed.starts_with(RESTORED_REASONING_LABEL);
+    if !starts_non_said {
+        return false;
+    }
+    if role == "user"
+        && (text.contains("Original user request:\n")
+            || text.contains("Task to continue:\n")
+            || text.contains("Last user request from the source session:\n"))
+    {
+        return false;
+    }
+    true
+}
+
+fn push_turn_tool_results_rev(text: &str, results: &mut Vec<String>) -> bool {
+    if !text.contains(TOOL_RESULT_LABEL) {
+        return results.len() >= HANDOFF_TOOL_RESULTS_MAX;
+    }
+    for (kind, block) in handoff_blocks(text).into_iter().rev() {
+        if kind != HandoffBlock::ToolResult {
+            continue;
+        }
+        let body = block.trim_start();
+        let body = body.strip_prefix(TOOL_RESULT_LABEL).unwrap_or(body).trim();
+        if body.is_empty() {
+            continue;
+        }
+        results.push(shorten_tool_result(body));
+        if results.len() == HANDOFF_TOOL_RESULTS_MAX {
+            return true;
         }
     }
-    results.reverse();
-    results
+    false
 }
 
 /// `text` within `HANDOFF_TOOL_RESULT_MAX_CHARS`, by rule rather than by a
@@ -581,34 +626,93 @@ pub(crate) fn build_compact_handoff_bundle(
     // The bundle is read by another vendor's CLI, so what looks like a secret
     // is masked before anything is chosen or cut: masking after a cut could
     // miss a token the cut split, and could push the bundle past its budget.
-    let redacted = turns
-        .iter()
-        .map(|(role, text)| (*role, redact_remote_secrets(text)))
-        .collect::<Vec<_>>();
-    let turns = redacted.as_slice();
-    let note = redact_remote_secrets(note);
-    let mut filtered_turns = turns
-        .iter()
-        .filter_map(|(role, text)| {
-            compact_handoff_turn_text(role, text).map(|clean| (*role, clean))
-        })
-        .collect::<Vec<_>>();
-    if filtered_turns.is_empty() {
-        if let Some((role, text)) = turns.last() {
-            filtered_turns.push((
-                *role,
-                shorten_for_handoff(text.trim(), HANDOFF_BUNDLE_TURN_MAX_CHARS),
-            ));
+    // Scan lazily from the tail for up to `HANDOFF_BUNDLE_MAX_TURNS` non-empty
+    // turns and `HANDOFF_TOOL_RESULTS_MAX` tool results, and from the head only
+    // until the first non-empty user task turn, redacting only touched turns.
+    let mut tail_rev: Vec<(usize, (&'static str, String))> =
+        Vec::with_capacity(HANDOFF_BUNDLE_MAX_TURNS);
+    let mut tools_rev: Vec<String> = Vec::with_capacity(HANDOFF_TOOL_RESULTS_MAX);
+    let mut redacted_last: Option<String> = None;
+
+    for (idx, (role, raw_text)) in turns.iter().enumerate().rev() {
+        let need_tail = tail_rev.len() < HANDOFF_BUNDLE_MAX_TURNS;
+        let need_tools = tools_rev.len() < HANDOFF_TOOL_RESULTS_MAX;
+        if !need_tail && !need_tools {
+            break;
+        }
+        let is_last = idx + 1 == turns.len();
+        if !need_tail && !raw_text.contains(TOOL_RESULT_LABEL) {
+            continue;
+        }
+        let skip_redact = !is_last && !need_tools && turn_is_pure_non_said(role, raw_text);
+        if skip_redact {
+            continue;
+        }
+        let redacted_turn = redact_remote_secrets(raw_text);
+        if need_tail {
+            if let Some(clean) = compact_handoff_turn_text(role, &redacted_turn) {
+                tail_rev.push((idx, (*role, clean)));
+            }
+        }
+        if need_tools {
+            push_turn_tool_results_rev(&redacted_turn, &mut tools_rev);
+        }
+        if is_last && tail_rev.is_empty() {
+            redacted_last = Some(redacted_turn);
         }
     }
-    let task_raw = filtered_turns
-        .iter()
-        .find(|(role, _)| *role == "user")
-        .map(|(_, text)| text.as_str())
-        .or(source.title.as_deref())
-        .or(source.last_user_message.as_deref())
-        .or_else(|| turns.first().map(|(_, text)| text.as_str()))
-        .unwrap_or("Continue the previous CLI session.");
+
+    let mut tail: Vec<(&'static str, String)> = Vec::with_capacity(tail_rev.len().max(1));
+    let mut first_user_task: Option<String> = None;
+    for (idx, (role, raw_text)) in turns.iter().enumerate() {
+        if *role != "user" {
+            continue;
+        }
+        if let Some((_, (_, clean))) = tail_rev.iter().find(|(t_idx, _)| *t_idx == idx) {
+            first_user_task = Some(clean.clone());
+            break;
+        }
+        if turn_is_pure_non_said(role, raw_text) {
+            continue;
+        }
+        let redacted_turn = redact_remote_secrets(raw_text);
+        if let Some(clean) = compact_handoff_turn_text(role, &redacted_turn) {
+            first_user_task = Some(clean);
+            break;
+        }
+    }
+
+    if tail_rev.is_empty() {
+        if let Some((role, raw_text)) = turns.last() {
+            let redacted_text = redacted_last.unwrap_or_else(|| redact_remote_secrets(raw_text));
+            let clean = shorten_for_handoff(redacted_text.trim(), HANDOFF_BUNDLE_TURN_MAX_CHARS);
+            if first_user_task.is_none() && *role == "user" {
+                first_user_task = Some(clean.clone());
+            }
+            tail.push((*role, clean));
+        }
+    } else {
+        for (_, turn) in tail_rev.into_iter().rev() {
+            tail.push(turn);
+        }
+    }
+
+    tools_rev.reverse();
+    let tool_results = tools_rev;
+
+    let first_turn_redacted: Option<String>;
+    let task_raw = if let Some(ref task_text) = first_user_task {
+        task_text.as_str()
+    } else if let Some(title) = source.title.as_deref() {
+        title
+    } else if let Some(last_msg) = source.last_user_message.as_deref() {
+        last_msg
+    } else if let Some((_, first_raw)) = turns.first() {
+        first_turn_redacted = Some(redact_remote_secrets(first_raw));
+        first_turn_redacted.as_deref().unwrap_or("")
+    } else {
+        "Continue the previous CLI session."
+    };
     let task = shorten_for_handoff(
         redact_remote_secrets(&original_task_from_session_goal(task_raw)).trim(),
         HANDOFF_BUNDLE_TURN_MAX_CHARS,
@@ -619,42 +723,52 @@ pub(crate) fn build_compact_handoff_bundle(
         task
     };
     let total_turns = turns.len().max(1);
-    let tail_start = filtered_turns
-        .len()
-        .saturating_sub(HANDOFF_BUNDLE_MAX_TURNS);
-    let tail = &filtered_turns[tail_start..];
+    let note = redact_remote_secrets(note);
     let trimmed_note = shorten_for_handoff(note.trim(), HANDOFF_BUNDLE_TURN_MAX_CHARS);
-    let tool_results = handoff_tool_results(turns);
+
+    let source_label = source.provider.label();
+    let source_id = source.native_id.as_str();
+    let dest_label = destination.label();
+    let archive_display = archive_path.display().to_string();
 
     let render =
         |task: &str, slice: &[(&'static str, String)], tools: &[String], note: &str| -> String {
-            let mut bundle = format!(
+            use std::fmt::Write as _;
+            let mut bundle = String::with_capacity(HANDOFF_BUNDLE_MAX_BYTES.min(8192));
+            let _ = write!(
+                bundle,
                 "Continue this coding task in a new CLI session.\n\n\
              Task to continue:\n\
              {task}\n\n\
              Latest terminal context from the source session:\n\
              - Source CLI: {source_label} (`{source_id}`)\n\
              - Destination CLI: {dest_label}\n\
-             - Full transcript snapshot: `{archive}`\n\n\
+             - Full transcript snapshot: `{archive_display}`\n\n\
              Recent conversation excerpt ({included} of {total_turns} turns):",
-                source_label = source.provider.label(),
-                source_id = source.native_id,
-                dest_label = destination.label(),
-                archive = archive_path.display(),
                 included = slice.len(),
             );
             for (role, text) in slice {
                 let heading = if *role == "user" { "User" } else { "Assistant" };
-                bundle.push_str(&format!("\n### {heading}\n{text}\n"));
+                bundle.push_str("\n### ");
+                bundle.push_str(heading);
+                bundle.push('\n');
+                bundle.push_str(text);
+                bundle.push('\n');
             }
             if !tools.is_empty() {
-                bundle.push_str(&format!("\n{HANDOFF_TOOL_RESULTS_HEADING}\n"));
+                bundle.push('\n');
+                bundle.push_str(HANDOFF_TOOL_RESULTS_HEADING);
+                bundle.push('\n');
                 for result in tools {
-                    bundle.push_str(&format!("### Tool result\n{result}\n"));
+                    bundle.push_str("### Tool result\n");
+                    bundle.push_str(result);
+                    bundle.push('\n');
                 }
             }
             if !note.is_empty() {
-                bundle.push_str(&format!("\nHandoff instructions from the user:\n{note}\n"));
+                bundle.push_str("\nHandoff instructions from the user:\n");
+                bundle.push_str(note);
+                bundle.push('\n');
             }
             bundle
         };
@@ -803,16 +917,74 @@ pub(crate) fn restore_source_last_user_message(
         })
 }
 
-/// The last thing the person said in a conversation, read from its provider's
-/// own transcript. Bounded by the same per-file budgets as every other
-/// transcript read, so an oversized log cannot turn a handoff into an unbounded
-/// scan.
-pub(crate) fn transcript_last_user_message(
-    transcript: &Path,
+fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let mut offset = 0;
+    let limit = haystack.len() - needle.len();
+    while offset <= limit {
+        let Some(pos) = haystack[offset..=limit].iter().position(|&b| b == first) else {
+            return false;
+        };
+        let idx = offset + pos;
+        if &haystack[idx..idx + needle.len()] == needle {
+            return true;
+        }
+        offset = idx + 1;
+    }
+    false
+}
+
+fn contains_user_turn_hint(bytes: &[u8], provider: CliProvider) -> bool {
+    match provider {
+        CliProvider::Claude => bytes_contains(bytes, b"user") || bytes_contains(bytes, b"\\u"),
+        CliProvider::Codex => {
+            (bytes_contains(bytes, b"response_item") && bytes_contains(bytes, b"user"))
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::Gemini => {
+            (bytes_contains(bytes, b"USER_EXPLICIT") && bytes_contains(bytes, b"USER_INPUT"))
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::OpenCode => {
+            (bytes_contains(bytes, b"opencode_turn") && bytes_contains(bytes, b"user"))
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::Grok => false,
+    }
+}
+
+fn speech_line_may_match(bytes: &[u8], provider: CliProvider) -> bool {
+    match provider {
+        CliProvider::Claude => {
+            bytes_contains(bytes, b"user")
+                || bytes_contains(bytes, b"assistant")
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::Codex => {
+            (bytes_contains(bytes, b"response_item")
+                && (bytes_contains(bytes, b"user") || bytes_contains(bytes, b"assistant")))
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::Gemini => {
+            bytes_contains(bytes, b"USER_INPUT")
+                || bytes_contains(bytes, b"PLANNER_RESPONSE")
+                || bytes_contains(bytes, b"\\u")
+        }
+        CliProvider::OpenCode | CliProvider::Grok => false,
+    }
+}
+
+fn transcript_last_user_message_forward<R: Read>(
+    reader: R,
     provider: CliProvider,
 ) -> Option<String> {
-    let file = fs::File::open(transcript).ok()?;
-    let mut reader = BufReader::new(file.take(TRANSCRIPT_FILE_MAX_BYTES));
+    let mut reader = BufReader::with_capacity(256 * 1024, reader);
     let mut line = String::new();
     let mut last = None;
     for _ in 0..TRANSCRIPT_FILE_LINE_LIMIT {
@@ -821,15 +993,77 @@ pub(crate) fn transcript_last_user_message(
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if let Some((role, text)) =
-            transcript_conversation_turn(line.trim_end_matches(['\n', '\r']), provider)
+        let raw = line.trim_end_matches(['\n', '\r']);
+        if !contains_user_turn_hint(raw.as_bytes(), provider) {
+            continue;
+        }
+        let mut summary = RestoreClassification::default();
+        if let RecordOutcome::Turn("user", text) =
+            transcript_record_fast(raw, provider, &mut summary)
         {
-            if role == "user" {
-                last = Some(text);
-            }
+            last = Some(text);
         }
     }
     last
+}
+
+/// The last thing the person said in a conversation, read from its provider's
+/// own transcript. Bounded by the same per-file budgets as every other
+/// transcript read, so an oversized log cannot turn a handoff into an unbounded
+/// scan.
+pub(crate) fn transcript_last_user_message(
+    transcript: &Path,
+    provider: CliProvider,
+) -> Option<String> {
+    let mut file = fs::File::open(transcript).ok()?;
+    if provider == CliProvider::Grok {
+        return None;
+    }
+    let initial_len = file.metadata().ok().map(|m| m.len());
+    if let Some(len) = initial_len {
+        if len <= TRANSCRIPT_FILE_MAX_BYTES {
+            let mut bytes = Vec::with_capacity(len as usize + 1);
+            if std::io::Read::by_ref(&mut file)
+                .take(TRANSCRIPT_FILE_MAX_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+            {
+                if bytes.len() as u64 <= TRANSCRIPT_FILE_MAX_BYTES {
+                    let newline_count = bytes.iter().filter(|&&b| b == b'\n').count();
+                    let total_lines =
+                        newline_count + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
+                    if total_lines <= TRANSCRIPT_FILE_LINE_LIMIT {
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            for raw_line in text.rsplit('\n') {
+                                let raw = raw_line.trim_end_matches('\r');
+                                if raw.is_empty()
+                                    || !contains_user_turn_hint(raw.as_bytes(), provider)
+                                {
+                                    continue;
+                                }
+                                let mut summary = RestoreClassification::default();
+                                if let RecordOutcome::Turn("user", user_text) =
+                                    transcript_record_fast(raw, provider, &mut summary)
+                                {
+                                    return Some(user_text);
+                                }
+                            }
+                            return None;
+                        }
+                    }
+                    return transcript_last_user_message_forward(
+                        std::io::Cursor::new(&bytes),
+                        provider,
+                    );
+                }
+                return transcript_last_user_message_forward(
+                    std::io::Cursor::new(&bytes[..TRANSCRIPT_FILE_MAX_BYTES as usize]),
+                    provider,
+                );
+            }
+        }
+    }
+    transcript_last_user_message_forward(file.take(TRANSCRIPT_FILE_MAX_BYTES), provider)
 }
 
 /// What a restore did with every record in the source transcript.
@@ -1080,7 +1314,7 @@ pub(crate) fn read_transcript_conversation(
             p0 = transcript.display()
         )
     })?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut line = String::new();
     let mut turns = Vec::new();
     let mut summary = RestoreClassification::default();
@@ -1104,7 +1338,7 @@ pub(crate) fn read_transcript_conversation(
             continue;
         }
         summary.records += 1;
-        match transcript_record(raw, provider, &mut summary) {
+        match transcript_record_fast(raw, provider, &mut summary) {
             RecordOutcome::Turn(role, text) => {
                 summary.restored += 1;
                 retained_bytes = retained_bytes.saturating_add(text.len() as u64);
@@ -1144,7 +1378,7 @@ impl SpokenTranscript {
     /// Reads what `path` has gained, or all of it when it is another file than
     /// the last one or no longer has a line end where that read stopped.
     pub(crate) fn read_on(mut self, path: &Path, provider: CliProvider) -> std::io::Result<Self> {
-        let mut reader = BufReader::new(fs::File::open(path)?);
+        let mut reader = BufReader::with_capacity(256 * 1024, fs::File::open(path)?);
         let goes_on = self.path == path && self.read_to > 0 && {
             let mut end = [0];
             reader.seek(SeekFrom::Start(self.read_to - 1))?;
@@ -1161,13 +1395,20 @@ impl SpokenTranscript {
         loop {
             line.clear();
             let read = reader.read_until(b'\n', &mut line)?;
-            let record = serde_json::from_slice::<serde_json::Value>(&line);
+            if read == 0 {
+                return Ok(self);
+            }
+            if line.ends_with(b"\n") && !speech_line_may_match(&line, provider) {
+                self.read_to += read as u64;
+                continue;
+            }
+            let parsed = transcript_speech_from_slice(&line, provider);
             // The last line may still be being written.
-            if read == 0 || (record.is_err() && !line.ends_with(b"\n")) {
+            if parsed.is_err() && !line.ends_with(b"\n") {
                 return Ok(self);
             }
             self.read_to += read as u64;
-            if let Some((role, text)) = record.ok().and_then(|it| transcript_speech(it, provider)) {
+            if let Ok(Some((role, text))) = parsed {
                 self.add(role, &text);
             }
         }
@@ -2726,6 +2967,2373 @@ pub(crate) fn transcript_record(
     transcript_value_record(&parsed, provider, summary)
 }
 
+enum JsonVal<'de> {
+    Str(std::borrow::Cow<'de, str>),
+    Bool(bool),
+    Other,
+}
+
+struct JsonValSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonValSeed {
+    type Value = JsonVal<'de>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = JsonVal<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any json value")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Str(std::borrow::Cow::Borrowed(v)))
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Str(std::borrow::Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Str(std::borrow::Cow::Owned(v)))
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Bool(v))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Other)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Other)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Other)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Other)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(JsonVal::Other)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(JsonVal::Other)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(JsonVal::Other)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct CowStrSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for CowStrSeed {
+    type Value = std::borrow::Cow<'de, str>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = std::borrow::Cow<'de, str>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("string")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(std::borrow::Cow::Borrowed(v))
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(std::borrow::Cow::Owned(v.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(std::borrow::Cow::Owned(v))
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
+enum FastBlock {
+    TextLike {
+        block_type: String,
+        text: Option<String>,
+        thinking: Option<String>,
+        content: Option<String>,
+    },
+    ToolResultStr {
+        block_type: String,
+        result: String,
+    },
+}
+
+enum FastContent {
+    Text(String),
+    Blocks(Vec<FastBlock>),
+    Fallback,
+    Empty,
+}
+
+struct FastContentSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for FastContentSeed {
+    type Value = FastContent;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = FastContent;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("message content")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Text(v.to_owned()))
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Text(v.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Text(v))
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(FastContent::Empty)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(FastContent::Empty)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut blocks = Vec::new();
+                let mut fallback = false;
+                while let Some(elem) = seq.next_element_seed(FastBlockSeed)? {
+                    match elem {
+                        Some(block) if !fallback => blocks.push(block),
+                        Some(_) => {}
+                        None => fallback = true,
+                    }
+                }
+                if fallback {
+                    Ok(FastContent::Fallback)
+                } else {
+                    Ok(FastContent::Blocks(blocks))
+                }
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct FastBlockSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for FastBlockSeed {
+    type Value = Option<FastBlock>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Option<FastBlock>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("content block")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut block_type: Option<String> = None;
+                let mut seen_type = false;
+                let mut text: Option<String> = None;
+                let mut seen_text = false;
+                let mut thinking: Option<String> = None;
+                let mut seen_thinking = false;
+                let mut content_str: Option<String> = None;
+                let mut seen_content = false;
+                let mut output_str: Option<String> = None;
+                let mut seen_output = false;
+                let mut fallback = false;
+                while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                    if fallback {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
+                    }
+                    match key.as_ref() {
+                        "type" => {
+                            if seen_type {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_type = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => {
+                                    if matches!(s.as_ref(), "tool_use" | "function_call") {
+                                        fallback = true;
+                                    } else {
+                                        block_type = Some(s.into_owned());
+                                    }
+                                }
+                                _ => fallback = true,
+                            }
+                        }
+                        "text" => {
+                            if seen_text {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_text = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => text = Some(s.into_owned()),
+                                _ => fallback = true,
+                            }
+                        }
+                        "thinking" => {
+                            if seen_thinking {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_thinking = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => thinking = Some(s.into_owned()),
+                                _ => fallback = true,
+                            }
+                        }
+                        "content" => {
+                            if seen_content {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_content = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => content_str = Some(s.into_owned()),
+                                _ => fallback = true,
+                            }
+                        }
+                        "output" => {
+                            if seen_output {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_output = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => output_str = Some(s.into_owned()),
+                                _ => fallback = true,
+                            }
+                        }
+                        "summary" => {
+                            fallback = true;
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if fallback {
+                    return Ok(None);
+                }
+                let Some(bt) = block_type else {
+                    return Ok(None);
+                };
+                if matches!(bt.as_str(), "tool_result" | "function_call_output") {
+                    let chosen = if seen_content {
+                        content_str
+                    } else if seen_output {
+                        output_str
+                    } else {
+                        None
+                    };
+                    if let Some(raw_res) = chosen {
+                        if let Some(res) = nonempty_transcript_text(&raw_res) {
+                            return Ok(Some(FastBlock::ToolResultStr {
+                                block_type: bt,
+                                result: res,
+                            }));
+                        }
+                    }
+                    // Empty tool_result or non-string handled cleanly via fallback if needed,
+                    // or yields None in transcript_block_text; if `seen_content` / `seen_output`
+                    // was absent or whitespace-only, `transcript_block_text` returns `None`.
+                    return Ok(Some(FastBlock::ToolResultStr {
+                        block_type: bt,
+                        result: String::new(),
+                    }));
+                }
+                Ok(Some(FastBlock::TextLike {
+                    block_type: bt,
+                    text,
+                    thinking,
+                    content: content_str,
+                }))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn render_fast_content(
+    content: FastContent,
+    provider: CliProvider,
+    summary: &mut RestoreClassification,
+) -> Option<Option<String>> {
+    match content {
+        FastContent::Fallback => None,
+        FastContent::Empty => Some(None),
+        FastContent::Text(s) => Some(nonempty_transcript_text(&s)),
+        FastContent::Blocks(blocks) => {
+            let mut chunks = Vec::new();
+            for block in blocks {
+                let (block_type, extracted) = match block {
+                    FastBlock::ToolResultStr { block_type, result } => {
+                        let text = if result.is_empty() {
+                            None
+                        } else {
+                            Some(format!("[Tool result]\n{result}"))
+                        };
+                        (block_type, text)
+                    }
+                    FastBlock::TextLike {
+                        block_type,
+                        text,
+                        thinking,
+                        content,
+                    } => {
+                        let extracted = text
+                            .filter(|t| !t.trim().is_empty())
+                            .or_else(|| thinking.filter(|t| !t.trim().is_empty()))
+                            .or_else(|| content.filter(|t| !t.trim().is_empty()))
+                            .unwrap_or_else(|| format!("[{block_type}]"));
+                        (block_type, Some(extracted))
+                    }
+                };
+                match transcript_class(provider, TranscriptLayer::Block, &block_type) {
+                    Some(TranscriptClass::Operational) => {}
+                    Some(TranscriptClass::Reasoning) => {
+                        if let Some(text) = extracted {
+                            summary.reasoning_fragments += 1;
+                            chunks.push(format!("{RESTORED_REASONING_LABEL}\n{text}"));
+                        }
+                    }
+                    Some(TranscriptClass::Conversation) => {
+                        if let Some(text) = extracted {
+                            chunks.push(text);
+                        }
+                    }
+                    None => {
+                        summary.count_unclassified_kind(
+                            provider,
+                            &block_type,
+                            UnclassifiedOutcome::Carried,
+                        );
+                        let label = unclassified_label(provider, &block_type);
+                        match extracted {
+                            Some(text) => chunks.push(format!("{label}\n{text}")),
+                            None => chunks.push(label),
+                        }
+                    }
+                }
+            }
+            Some(nonempty_transcript_text(&chunks.join("\n\n")))
+        }
+    }
+}
+
+enum FastRecordParsed {
+    Operational,
+    Fallback,
+    ClaudeTurn {
+        role: &'static str,
+        is_flags: Vec<String>,
+        content: FastContent,
+    },
+    CodexReasoning {
+        summary_parts: Vec<String>,
+        content_parts: Vec<String>,
+    },
+    CodexMessage {
+        role: Option<String>,
+        content: FastContent,
+    },
+    GeminiUser {
+        content: Option<String>,
+    },
+}
+
+struct ClaudeMessageSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for ClaudeMessageSeed {
+    type Value = Option<FastContent>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Option<FastContent>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("message object")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut content: Option<FastContent> = None;
+                let mut seen_content = false;
+                while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                    if key.as_ref() == "content" {
+                        if seen_content {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            content = Some(FastContent::Fallback);
+                        } else {
+                            seen_content = true;
+                            content = Some(map.next_value_seed(FastContentSeed)?);
+                        }
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(content)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct CodexReasoningPartsSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for CodexReasoningPartsSeed {
+    type Value = Option<Vec<String>>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct PartSeed;
+        impl<'de> serde::de::DeserializeSeed<'de> for PartSeed {
+            type Value = Option<String>;
+            fn deserialize<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                struct PV;
+                impl<'de> serde::de::Visitor<'de> for PV {
+                    type Value = Option<String>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("reasoning part")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        v: &'de str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((!v.trim().is_empty()).then(|| v.to_owned()))
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((!v.trim().is_empty()).then(|| v.to_owned()))
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        v: String,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((!v.trim().is_empty()).then_some(v))
+                    }
+                    fn visit_i64<E: serde::de::Error>(
+                        self,
+                        _: i64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_u64<E: serde::de::Error>(
+                        self,
+                        _: u64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_f64<E: serde::de::Error>(
+                        self,
+                        _: f64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_bool<E: serde::de::Error>(
+                        self,
+                        _: bool,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_none<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_unit<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_some<D3: serde::Deserializer<'de>>(
+                        self,
+                        d: D3,
+                    ) -> std::result::Result<Self::Value, D3::Error> {
+                        d.deserialize_any(self)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(None)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        let mut text: Option<String> = None;
+                        while let Some(k) = map.next_key_seed(CowStrSeed)? {
+                            if k.as_ref() == "text" {
+                                match map.next_value_seed(JsonValSeed)? {
+                                    JsonVal::Str(s) => {
+                                        text = (!s.trim().is_empty()).then(|| s.into_owned());
+                                    }
+                                    _ => text = None,
+                                }
+                            } else {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        Ok(text)
+                    }
+                }
+                d.deserialize_any(PV)
+            }
+        }
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Option<Vec<String>>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("reasoning array")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(None)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut parts = Vec::new();
+                while let Some(elem) = seq.next_element_seed(PartSeed)? {
+                    if let Some(p) = elem {
+                        parts.push(p);
+                    }
+                }
+                Ok(Some(parts))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum CodexPayloadParsed {
+    Operational,
+    Fallback,
+    Reasoning {
+        summary_parts: Vec<String>,
+        content_parts: Vec<String>,
+    },
+    Message {
+        role: Option<String>,
+        content: Option<FastContent>,
+    },
+}
+
+struct CodexPayloadSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for CodexPayloadSeed {
+    type Value = CodexPayloadParsed;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = CodexPayloadParsed;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("codex payload")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(CodexPayloadParsed::Fallback)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut payload_type: Option<String> = None;
+                let mut seen_type = false;
+                let mut is_operational = false;
+                let mut fallback = false;
+                let mut role: Option<String> = None;
+                let mut seen_role = false;
+                let mut msg_content: Option<FastContent> = None;
+                let mut seen_content = false;
+                let mut summary_parts: Vec<String> = Vec::new();
+                let mut reasoning_content_parts: Vec<String> = Vec::new();
+
+                while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                    if is_operational || fallback {
+                        if key.as_ref() == "type" {
+                            fallback = true;
+                        }
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
+                    }
+                    match key.as_ref() {
+                        "type" => {
+                            if seen_type {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_type = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => {
+                                    match transcript_class(
+                                        CliProvider::Codex,
+                                        TranscriptLayer::Payload,
+                                        s.as_ref(),
+                                    ) {
+                                        Some(TranscriptClass::Operational) => {
+                                            is_operational = true;
+                                        }
+                                        Some(_)
+                                            if matches!(s.as_ref(), "message" | "reasoning") =>
+                                        {
+                                            payload_type = Some(s.into_owned());
+                                        }
+                                        _ => fallback = true,
+                                    }
+                                }
+                                _ => fallback = true,
+                            }
+                        }
+                        "role" => {
+                            if seen_role {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_role = true;
+                            match map.next_value_seed(JsonValSeed)? {
+                                JsonVal::Str(s) => role = Some(s.into_owned()),
+                                _ => role = None,
+                            }
+                        }
+                        "summary" => {
+                            if let Some(parts) = map.next_value_seed(CodexReasoningPartsSeed)? {
+                                summary_parts = parts;
+                            }
+                        }
+                        "content" => {
+                            if seen_content {
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            seen_content = true;
+                            if payload_type.as_deref() == Some("reasoning") {
+                                if let Some(parts) = map.next_value_seed(CodexReasoningPartsSeed)? {
+                                    reasoning_content_parts = parts;
+                                }
+                            } else if payload_type.as_deref() == Some("message") {
+                                msg_content = Some(map.next_value_seed(FastContentSeed)?);
+                            } else {
+                                // `content` appeared before `type`: fall back to `Value`
+                                // rather than guessing whether `content` is reasoning or message.
+                                fallback = true;
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if fallback {
+                    return Ok(CodexPayloadParsed::Fallback);
+                }
+                if is_operational {
+                    return Ok(CodexPayloadParsed::Operational);
+                }
+                match payload_type.as_deref() {
+                    Some("reasoning") => Ok(CodexPayloadParsed::Reasoning {
+                        summary_parts,
+                        content_parts: reasoning_content_parts,
+                    }),
+                    Some("message") => Ok(CodexPayloadParsed::Message {
+                        role,
+                        content: msg_content,
+                    }),
+                    _ => Ok(CodexPayloadParsed::Fallback),
+                }
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct FastRecordSeed {
+    provider: CliProvider,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for FastRecordSeed {
+    type Value = FastRecordParsed;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct V {
+            provider: CliProvider,
+        }
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = FastRecordParsed;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("transcript record")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(FastRecordParsed::Fallback)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                match self.provider {
+                    CliProvider::Claude => {
+                        let mut role: Option<&'static str> = None;
+                        let mut seen_type = false;
+                        let mut is_operational = false;
+                        let mut fallback = false;
+                        let mut is_flags: Vec<String> = Vec::new();
+                        let mut seen_is_keys: Vec<String> = Vec::new();
+                        let mut msg_content: Option<FastContent> = None;
+                        let mut seen_message = false;
+
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if is_operational || fallback {
+                                if key.as_ref() == "type" {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            let k = key.as_ref();
+                            if k == "type" {
+                                if seen_type {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_type = true;
+                                match map.next_value_seed(JsonValSeed)? {
+                                    JsonVal::Str(s) => {
+                                        match transcript_class(
+                                            CliProvider::Claude,
+                                            TranscriptLayer::Record,
+                                            s.as_ref(),
+                                        ) {
+                                            Some(TranscriptClass::Operational) => {
+                                                is_operational = true;
+                                            }
+                                            Some(_) if s.as_ref() == "user" => {
+                                                role = Some("user");
+                                            }
+                                            Some(_) if s.as_ref() == "assistant" => {
+                                                role = Some("assistant");
+                                            }
+                                            _ => fallback = true,
+                                        }
+                                    }
+                                    _ => fallback = true,
+                                }
+                            } else if k == "message" {
+                                if seen_message {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_message = true;
+                                msg_content = map.next_value_seed(ClaudeMessageSeed)?;
+                            } else if k.starts_with("is") {
+                                if seen_is_keys.iter().any(|seen| seen == k) {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_is_keys.push(k.to_owned());
+                                if matches!(map.next_value_seed(JsonValSeed)?, JsonVal::Bool(true))
+                                {
+                                    is_flags.push(k.to_owned());
+                                }
+                            } else {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        if fallback {
+                            return Ok(FastRecordParsed::Fallback);
+                        }
+                        if is_operational {
+                            return Ok(FastRecordParsed::Operational);
+                        }
+                        let (Some(role), Some(content)) = (role, msg_content) else {
+                            return Ok(FastRecordParsed::Fallback);
+                        };
+                        Ok(FastRecordParsed::ClaudeTurn {
+                            role,
+                            is_flags,
+                            content,
+                        })
+                    }
+                    CliProvider::Codex => {
+                        let mut seen_type = false;
+                        let mut is_operational = false;
+                        let mut fallback = false;
+                        let mut payload: Option<CodexPayloadParsed> = None;
+                        let mut seen_payload = false;
+
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if is_operational || fallback {
+                                if key.as_ref() == "type" {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            match key.as_ref() {
+                                "type" => {
+                                    if seen_type {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_type = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => {
+                                            match transcript_class(
+                                                CliProvider::Codex,
+                                                TranscriptLayer::Record,
+                                                s.as_ref(),
+                                            ) {
+                                                Some(TranscriptClass::Operational) => {
+                                                    is_operational = true;
+                                                }
+                                                Some(_) => {}
+                                                None => fallback = true,
+                                            }
+                                        }
+                                        _ => fallback = true,
+                                    }
+                                }
+                                "payload" => {
+                                    if seen_payload {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_payload = true;
+                                    payload = Some(map.next_value_seed(CodexPayloadSeed)?);
+                                }
+                                _ => {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        if fallback || !seen_type {
+                            return Ok(FastRecordParsed::Fallback);
+                        }
+                        if is_operational {
+                            return Ok(FastRecordParsed::Operational);
+                        }
+                        match payload {
+                            Some(CodexPayloadParsed::Operational) => {
+                                Ok(FastRecordParsed::Operational)
+                            }
+                            Some(CodexPayloadParsed::Reasoning {
+                                summary_parts,
+                                content_parts,
+                            }) => Ok(FastRecordParsed::CodexReasoning {
+                                summary_parts,
+                                content_parts,
+                            }),
+                            Some(CodexPayloadParsed::Message { role, content }) => {
+                                Ok(FastRecordParsed::CodexMessage {
+                                    role,
+                                    content: content.unwrap_or(FastContent::Empty),
+                                })
+                            }
+                            _ => Ok(FastRecordParsed::Fallback),
+                        }
+                    }
+                    CliProvider::Gemini => {
+                        let mut source: Option<String> = None;
+                        let mut seen_source = false;
+                        let mut record_type: Option<String> = None;
+                        let mut seen_type = false;
+                        let mut content: Option<String> = None;
+                        let mut seen_content = false;
+                        let mut is_operational = false;
+                        let mut fallback = false;
+
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if is_operational || fallback {
+                                if matches!(key.as_ref(), "source" | "type") {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            match key.as_ref() {
+                                "source" => {
+                                    if seen_source {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_source = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => source = Some(s.into_owned()),
+                                        _ => fallback = true,
+                                    }
+                                }
+                                "type" => {
+                                    if seen_type {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_type = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => record_type = Some(s.into_owned()),
+                                        _ => fallback = true,
+                                    }
+                                }
+                                "content" => {
+                                    if seen_content {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_content = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => content = Some(s.into_owned()),
+                                        _ => content = None,
+                                    }
+                                }
+                                _ => {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                            if !fallback && !is_operational {
+                                if let (Some(src), Some(rt)) =
+                                    (source.as_deref(), record_type.as_deref())
+                                {
+                                    let kind = format!("{src}/{rt}");
+                                    if transcript_class(
+                                        CliProvider::Gemini,
+                                        TranscriptLayer::Record,
+                                        &kind,
+                                    ) == Some(TranscriptClass::Operational)
+                                    {
+                                        is_operational = true;
+                                    } else if src != "USER_EXPLICIT" || rt != "USER_INPUT" {
+                                        fallback = true;
+                                    }
+                                }
+                            }
+                        }
+                        if fallback {
+                            return Ok(FastRecordParsed::Fallback);
+                        }
+                        if is_operational {
+                            return Ok(FastRecordParsed::Operational);
+                        }
+                        if source.as_deref() == Some("USER_EXPLICIT")
+                            && record_type.as_deref() == Some("USER_INPUT")
+                        {
+                            Ok(FastRecordParsed::GeminiUser { content })
+                        } else {
+                            Ok(FastRecordParsed::Fallback)
+                        }
+                    }
+                    CliProvider::OpenCode | CliProvider::Grok => {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(FastRecordParsed::Fallback)
+                    }
+                }
+            }
+        }
+        deserializer.deserialize_any(V {
+            provider: self.provider,
+        })
+    }
+}
+
+fn transcript_record_fast(
+    raw_record: &str,
+    provider: CliProvider,
+    summary: &mut RestoreClassification,
+) -> RecordOutcome {
+    if matches!(provider, CliProvider::OpenCode | CliProvider::Grok) {
+        return transcript_record(raw_record, provider, summary);
+    }
+    let Ok(parsed) = serde_json::Deserializer::from_str(raw_record)
+        .deserialize_any_seed_helper(FastRecordSeed { provider })
+    else {
+        summary.count_unclassified_kind(provider, "unparsable-line", UnclassifiedOutcome::Dropped);
+        return RecordOutcome::Unclassified;
+    };
+    let outcome = match parsed {
+        FastRecordParsed::Operational => return RecordOutcome::Operational,
+        FastRecordParsed::Fallback => return transcript_record(raw_record, provider, summary),
+        FastRecordParsed::ClaudeTurn {
+            role,
+            mut is_flags,
+            content,
+        } => {
+            is_flags.sort();
+            let mut excluded = false;
+            for flag in &is_flags {
+                match transcript_class(CliProvider::Claude, TranscriptLayer::Flag, flag) {
+                    Some(TranscriptClass::Operational) => excluded = true,
+                    Some(_) => {}
+                    None => summary.defer_unclassified_kind(CliProvider::Claude, flag),
+                }
+            }
+            if excluded {
+                RecordOutcome::Operational
+            } else {
+                let Some(maybe_text) = render_fast_content(content, CliProvider::Claude, summary)
+                else {
+                    summary.deferred_kinds.clear();
+                    return transcript_record(raw_record, provider, summary);
+                };
+                match maybe_text {
+                    None => RecordOutcome::Empty,
+                    Some(text) if role == "assistant" => RecordOutcome::Turn("assistant", text),
+                    Some(text) => match claude_user_text_without_cli_plumbing(&text) {
+                        Some(clean) => RecordOutcome::Turn("user", clean),
+                        None => RecordOutcome::Empty,
+                    },
+                }
+            }
+        }
+        FastRecordParsed::CodexReasoning {
+            mut summary_parts,
+            content_parts,
+        } => {
+            summary_parts.extend(content_parts);
+            match nonempty_transcript_text(&summary_parts.join("\n\n")) {
+                Some(text) => {
+                    summary.reasoning_fragments += 1;
+                    RecordOutcome::Turn("assistant", format!("{RESTORED_REASONING_LABEL}\n{text}"))
+                }
+                None => RecordOutcome::Empty,
+            }
+        }
+        FastRecordParsed::CodexMessage { role, content } => {
+            let declared = role.as_deref().unwrap_or("assistant");
+            match transcript_class(CliProvider::Codex, TranscriptLayer::Role, declared) {
+                Some(TranscriptClass::Operational) => RecordOutcome::Operational,
+                Some(_) => {
+                    let Some(maybe_text) =
+                        render_fast_content(content, CliProvider::Codex, summary)
+                    else {
+                        return transcript_record(raw_record, provider, summary);
+                    };
+                    match maybe_text {
+                        None => RecordOutcome::Empty,
+                        Some(text) if declared == "user" => {
+                            match codex_user_text_without_cli_plumbing(&text) {
+                                Some(clean) => RecordOutcome::Turn("user", clean),
+                                None => RecordOutcome::Empty,
+                            }
+                        }
+                        Some(text) => RecordOutcome::Turn("assistant", text),
+                    }
+                }
+                None => {
+                    summary.defer_unclassified_kind(CliProvider::Codex, declared);
+                    let Some(maybe_text) =
+                        render_fast_content(content, CliProvider::Codex, summary)
+                    else {
+                        summary.deferred_kinds.clear();
+                        return transcript_record(raw_record, provider, summary);
+                    };
+                    match maybe_text {
+                        None => RecordOutcome::Empty,
+                        Some(text) => RecordOutcome::Turn("assistant", text),
+                    }
+                }
+            }
+        }
+        FastRecordParsed::GeminiUser { content } => {
+            let request = content
+                .as_deref()
+                .map(antigravity_user_request_text)
+                .and_then(|request| nonempty_transcript_text(&request));
+            match request {
+                Some(text) => RecordOutcome::Turn("user", text),
+                None => RecordOutcome::Empty,
+            }
+        }
+    };
+    summary.settle_deferred_kinds(&outcome);
+    outcome
+}
+
+trait SeedDeserializeExt<'de> {
+    fn deserialize_any_seed_helper<S: serde::de::DeserializeSeed<'de>>(
+        self,
+        seed: S,
+    ) -> std::result::Result<S::Value, serde_json::Error>;
+}
+
+impl<'de, R: serde_json::de::Read<'de>> SeedDeserializeExt<'de>
+    for &mut serde_json::Deserializer<R>
+{
+    fn deserialize_any_seed_helper<S: serde::de::DeserializeSeed<'de>>(
+        self,
+        seed: S,
+    ) -> std::result::Result<S::Value, serde_json::Error> {
+        seed.deserialize(self)
+    }
+}
+
+enum SpeechParsed {
+    None,
+    Fallback,
+    Turn(&'static str, String),
+}
+
+struct SpeechContentSeed {
+    provider: CliProvider,
+}
+
+enum SpeechContent {
+    Str(String),
+    Chunks(Vec<String>),
+    None,
+    Fallback,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for SpeechContentSeed {
+    type Value = SpeechContent;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct SpeechBlockSeed {
+            provider: CliProvider,
+        }
+        enum SpeechBlock {
+            Keep(String),
+            Skip,
+            Fallback,
+        }
+        impl<'de> serde::de::DeserializeSeed<'de> for SpeechBlockSeed {
+            type Value = SpeechBlock;
+            fn deserialize<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                struct BV {
+                    provider: CliProvider,
+                }
+                impl<'de> serde::de::Visitor<'de> for BV {
+                    type Value = SpeechBlock;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("speech block")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        _: &'de str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        _: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        _: String,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_bool<E: serde::de::Error>(
+                        self,
+                        _: bool,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_i64<E: serde::de::Error>(
+                        self,
+                        _: i64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_u64<E: serde::de::Error>(
+                        self,
+                        _: u64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_f64<E: serde::de::Error>(
+                        self,
+                        _: f64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_none<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_unit<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_some<D3: serde::Deserializer<'de>>(
+                        self,
+                        d: D3,
+                    ) -> std::result::Result<Self::Value, D3::Error> {
+                        d.deserialize_any(self)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(SpeechBlock::Skip)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        let mut bt: Option<String> = None;
+                        let mut seen_bt = false;
+                        let mut text: Option<String> = None;
+                        let mut seen_text = false;
+                        let mut fallback = false;
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if fallback {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            match key.as_ref() {
+                                "type" => {
+                                    if seen_bt {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_bt = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => bt = Some(s.into_owned()),
+                                        _ => bt = None,
+                                    }
+                                }
+                                "text" => {
+                                    if seen_text {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_text = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) => text = Some(s.into_owned()),
+                                        _ => text = None,
+                                    }
+                                }
+                                _ => {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        if fallback {
+                            return Ok(SpeechBlock::Fallback);
+                        }
+                        let (Some(bt), Some(text)) = (bt, text) else {
+                            return Ok(SpeechBlock::Skip);
+                        };
+                        if !matches!(bt.as_str(), "text" | "input_text" | "output_text")
+                            || !speech_was_said(&text, self.provider)
+                        {
+                            return Ok(SpeechBlock::Skip);
+                        }
+                        let expected_bt = match self.provider {
+                            CliProvider::Claude => bt == "text",
+                            CliProvider::Codex => {
+                                matches!(bt.as_str(), "input_text" | "output_text")
+                            }
+                            _ => false,
+                        };
+                        if !expected_bt || text.trim().is_empty() {
+                            return Ok(SpeechBlock::Fallback);
+                        }
+                        Ok(SpeechBlock::Keep(text))
+                    }
+                }
+                d.deserialize_any(BV {
+                    provider: self.provider,
+                })
+            }
+        }
+        struct V {
+            provider: CliProvider,
+        }
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = SpeechContent;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("speech content")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if speech_was_said(v, self.provider) {
+                    SpeechContent::Str(v.to_owned())
+                } else {
+                    SpeechContent::None
+                })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if speech_was_said(v, self.provider) {
+                    SpeechContent::Str(v.to_owned())
+                } else {
+                    SpeechContent::None
+                })
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if speech_was_said(&v, self.provider) {
+                    SpeechContent::Str(v)
+                } else {
+                    SpeechContent::None
+                })
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechContent::None)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(SpeechContent::None)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut chunks = Vec::new();
+                let mut fallback = false;
+                while let Some(item) = seq.next_element_seed(SpeechBlockSeed {
+                    provider: self.provider,
+                })? {
+                    match item {
+                        SpeechBlock::Keep(s) if !fallback => chunks.push(s),
+                        SpeechBlock::Keep(_) | SpeechBlock::Skip => {}
+                        SpeechBlock::Fallback => fallback = true,
+                    }
+                }
+                if fallback {
+                    Ok(SpeechContent::Fallback)
+                } else {
+                    Ok(SpeechContent::Chunks(chunks))
+                }
+            }
+        }
+        deserializer.deserialize_any(V {
+            provider: self.provider,
+        })
+    }
+}
+
+fn speech_was_said(text: &str, provider: CliProvider) -> bool {
+    let text = text.trim_start();
+    !NOT_SAID_BY_THE_PERSON
+        .iter()
+        .any(|start| text.starts_with(start))
+        && !(provider == CliProvider::Codex && is_codex_session_setup_message(text))
+}
+
+struct SpeechSeed {
+    provider: CliProvider,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for SpeechSeed {
+    type Value = SpeechParsed;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ClaudeSpeechMsgSeed;
+        impl<'de> serde::de::DeserializeSeed<'de> for ClaudeSpeechMsgSeed {
+            type Value = Option<SpeechContent>;
+            fn deserialize<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                struct MV;
+                impl<'de> serde::de::Visitor<'de> for MV {
+                    type Value = Option<SpeechContent>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("claude speech message")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        _: &'de str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        _: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        _: String,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_bool<E: serde::de::Error>(
+                        self,
+                        _: bool,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_i64<E: serde::de::Error>(
+                        self,
+                        _: i64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_u64<E: serde::de::Error>(
+                        self,
+                        _: u64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_f64<E: serde::de::Error>(
+                        self,
+                        _: f64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_none<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_unit<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(None)
+                    }
+                    fn visit_some<D3: serde::Deserializer<'de>>(
+                        self,
+                        d: D3,
+                    ) -> std::result::Result<Self::Value, D3::Error> {
+                        d.deserialize_any(self)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(None)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        let mut content: Option<SpeechContent> = None;
+                        let mut seen = false;
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if key.as_ref() == "content" {
+                                if seen {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    content = Some(SpeechContent::Fallback);
+                                } else {
+                                    seen = true;
+                                    content = Some(map.next_value_seed(SpeechContentSeed {
+                                        provider: CliProvider::Claude,
+                                    })?);
+                                }
+                            } else {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        Ok(content)
+                    }
+                }
+                d.deserialize_any(MV)
+            }
+        }
+        struct CodexSpeechPayloadSeed;
+        impl<'de> serde::de::DeserializeSeed<'de> for CodexSpeechPayloadSeed {
+            type Value = (Option<&'static str>, Option<SpeechContent>, bool);
+            fn deserialize<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                struct PV;
+                impl<'de> serde::de::Visitor<'de> for PV {
+                    type Value = (Option<&'static str>, Option<SpeechContent>, bool);
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("codex speech payload")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        _: &'de str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        _: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        _: String,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_bool<E: serde::de::Error>(
+                        self,
+                        _: bool,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_i64<E: serde::de::Error>(
+                        self,
+                        _: i64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_u64<E: serde::de::Error>(
+                        self,
+                        _: u64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_f64<E: serde::de::Error>(
+                        self,
+                        _: f64,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_none<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_unit<E: serde::de::Error>(
+                        self,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok((None, None, false))
+                    }
+                    fn visit_some<D3: serde::Deserializer<'de>>(
+                        self,
+                        d: D3,
+                    ) -> std::result::Result<Self::Value, D3::Error> {
+                        d.deserialize_any(self)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok((None, None, false))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        let mut is_message = false;
+                        let mut seen_type = false;
+                        let mut role: Option<&'static str> = None;
+                        let mut seen_role = false;
+                        let mut excluded = false;
+                        let mut fallback = false;
+                        let mut content: Option<SpeechContent> = None;
+                        let mut seen_content = false;
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if excluded || fallback {
+                                if matches!(key.as_ref(), "type" | "role") {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            match key.as_ref() {
+                                "type" => {
+                                    if seen_type {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_type = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) if s.as_ref() == "message" => {
+                                            is_message = true;
+                                        }
+                                        _ => excluded = true,
+                                    }
+                                }
+                                "role" => {
+                                    if seen_role {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_role = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) if s.as_ref() == "user" => {
+                                            role = Some("user");
+                                        }
+                                        JsonVal::Str(s) if s.as_ref() == "assistant" => {
+                                            role = Some("assistant");
+                                        }
+                                        _ => excluded = true,
+                                    }
+                                }
+                                "content" => {
+                                    if seen_content {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_content = true;
+                                    content = Some(map.next_value_seed(SpeechContentSeed {
+                                        provider: CliProvider::Codex,
+                                    })?);
+                                }
+                                _ => {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        if fallback {
+                            return Ok((None, None, true));
+                        }
+                        if excluded || !is_message {
+                            return Ok((None, None, false));
+                        }
+                        Ok((role, content, false))
+                    }
+                }
+                d.deserialize_any(PV)
+            }
+        }
+        struct V {
+            provider: CliProvider,
+        }
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = SpeechParsed;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("speech record")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_string<E: serde::de::Error>(
+                self,
+                _: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SpeechParsed::None)
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> std::result::Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(SpeechParsed::None)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                match self.provider {
+                    CliProvider::Claude => {
+                        let mut role: Option<&'static str> = None;
+                        let mut seen_type = false;
+                        let mut excluded = false;
+                        let mut fallback = false;
+                        let mut seen_message = false;
+                        let mut content: Option<SpeechContent> = None;
+                        let mut seen_is_keys: Vec<String> = Vec::new();
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if excluded || fallback {
+                                if key.as_ref() == "type" || key.as_ref().starts_with("is") {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            let k = key.as_ref();
+                            if k == "type" {
+                                if seen_type {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_type = true;
+                                match map.next_value_seed(JsonValSeed)? {
+                                    JsonVal::Str(s) if s.as_ref() == "user" => role = Some("user"),
+                                    JsonVal::Str(s) if s.as_ref() == "assistant" => {
+                                        role = Some("assistant")
+                                    }
+                                    _ => excluded = true,
+                                }
+                            } else if k == "isCompactSummary" {
+                                if seen_is_keys.iter().any(|seen| seen == k) {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_is_keys.push(k.to_owned());
+                                if matches!(map.next_value_seed(JsonValSeed)?, JsonVal::Bool(true))
+                                {
+                                    excluded = true;
+                                }
+                            } else if k.starts_with("is") {
+                                if seen_is_keys.iter().any(|seen| seen == k) {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_is_keys.push(k.to_owned());
+                                if matches!(map.next_value_seed(JsonValSeed)?, JsonVal::Bool(true))
+                                    && transcript_class(
+                                        CliProvider::Claude,
+                                        TranscriptLayer::Flag,
+                                        k,
+                                    ) == Some(TranscriptClass::Operational)
+                                {
+                                    excluded = true;
+                                }
+                            } else if k == "message" {
+                                if seen_message {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_message = true;
+                                content = map.next_value_seed(ClaudeSpeechMsgSeed)?;
+                            } else {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        if fallback {
+                            return Ok(SpeechParsed::Fallback);
+                        }
+                        if excluded {
+                            return Ok(SpeechParsed::None);
+                        }
+                        let (Some(role), Some(content)) = (role, content) else {
+                            return Ok(SpeechParsed::None);
+                        };
+                        let text = match content {
+                            SpeechContent::Fallback => return Ok(SpeechParsed::Fallback),
+                            SpeechContent::None => return Ok(SpeechParsed::None),
+                            SpeechContent::Str(s) => match nonempty_transcript_text(&s) {
+                                Some(t) => t,
+                                None => return Ok(SpeechParsed::None),
+                            },
+                            SpeechContent::Chunks(chunks) => {
+                                match nonempty_transcript_text(&chunks.join("\n\n")) {
+                                    Some(t) => t,
+                                    None => return Ok(SpeechParsed::None),
+                                }
+                            }
+                        };
+                        if role == "user" {
+                            match claude_user_text_without_cli_plumbing(&text) {
+                                Some(clean) => Ok(SpeechParsed::Turn("user", clean)),
+                                None => Ok(SpeechParsed::None),
+                            }
+                        } else {
+                            Ok(SpeechParsed::Turn("assistant", text))
+                        }
+                    }
+                    CliProvider::Codex => {
+                        let mut is_response = false;
+                        let mut seen_type = false;
+                        let mut excluded = false;
+                        let mut fallback = false;
+                        let mut payload_res: Option<(
+                            Option<&'static str>,
+                            Option<SpeechContent>,
+                            bool,
+                        )> = None;
+                        let mut seen_payload = false;
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if excluded || fallback {
+                                if key.as_ref() == "type" {
+                                    fallback = true;
+                                }
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                continue;
+                            }
+                            match key.as_ref() {
+                                "type" => {
+                                    if seen_type {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_type = true;
+                                    match map.next_value_seed(JsonValSeed)? {
+                                        JsonVal::Str(s) if s.as_ref() == "response_item" => {
+                                            is_response = true;
+                                        }
+                                        _ => excluded = true,
+                                    }
+                                }
+                                "payload" => {
+                                    if seen_payload {
+                                        fallback = true;
+                                        map.next_value::<serde::de::IgnoredAny>()?;
+                                        continue;
+                                    }
+                                    seen_payload = true;
+                                    payload_res =
+                                        Some(map.next_value_seed(CodexSpeechPayloadSeed)?);
+                                }
+                                _ => {
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        if fallback {
+                            return Ok(SpeechParsed::Fallback);
+                        }
+                        if excluded || !is_response {
+                            return Ok(SpeechParsed::None);
+                        }
+                        let Some((role, content, p_fallback)) = payload_res else {
+                            return Ok(SpeechParsed::None);
+                        };
+                        if p_fallback {
+                            return Ok(SpeechParsed::Fallback);
+                        }
+                        let (Some(role), Some(content)) = (role, content) else {
+                            return Ok(SpeechParsed::None);
+                        };
+                        let text = match content {
+                            SpeechContent::Fallback => return Ok(SpeechParsed::Fallback),
+                            SpeechContent::None => return Ok(SpeechParsed::None),
+                            SpeechContent::Str(s) => match nonempty_transcript_text(&s) {
+                                Some(t) => t,
+                                None => return Ok(SpeechParsed::None),
+                            },
+                            SpeechContent::Chunks(chunks) => {
+                                match nonempty_transcript_text(&chunks.join("\n\n")) {
+                                    Some(t) => t,
+                                    None => return Ok(SpeechParsed::None),
+                                }
+                            }
+                        };
+                        if role == "user" {
+                            match codex_user_text_without_cli_plumbing(&text) {
+                                Some(clean) => Ok(SpeechParsed::Turn("user", clean)),
+                                None => Ok(SpeechParsed::None),
+                            }
+                        } else {
+                            Ok(SpeechParsed::Turn("assistant", text))
+                        }
+                    }
+                    CliProvider::Gemini => {
+                        let mut maybe_speech = false;
+                        let mut seen_type = false;
+                        let mut fallback = false;
+                        while let Some(key) = map.next_key_seed(CowStrSeed)? {
+                            if key.as_ref() == "type" {
+                                if seen_type {
+                                    fallback = true;
+                                    map.next_value::<serde::de::IgnoredAny>()?;
+                                    continue;
+                                }
+                                seen_type = true;
+                                if matches!(
+                                    map.next_value_seed(JsonValSeed)?,
+                                    JsonVal::Str(s) if matches!(s.as_ref(), "USER_INPUT" | "PLANNER_RESPONSE")
+                                ) {
+                                    maybe_speech = true;
+                                }
+                            } else {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                        if maybe_speech || fallback {
+                            Ok(SpeechParsed::Fallback)
+                        } else {
+                            Ok(SpeechParsed::None)
+                        }
+                    }
+                    CliProvider::OpenCode | CliProvider::Grok => {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(SpeechParsed::None)
+                    }
+                }
+            }
+        }
+        deserializer.deserialize_any(V {
+            provider: self.provider,
+        })
+    }
+}
+
+fn transcript_speech_from_slice(
+    line: &[u8],
+    provider: CliProvider,
+) -> std::result::Result<Option<(&'static str, String)>, serde_json::Error> {
+    if matches!(provider, CliProvider::OpenCode | CliProvider::Grok) {
+        let _: serde::de::IgnoredAny = serde_json::from_slice(line)?;
+        return Ok(None);
+    }
+    let parsed = serde_json::Deserializer::from_slice(line)
+        .deserialize_any_seed_helper(SpeechSeed { provider })?;
+    match parsed {
+        SpeechParsed::None => Ok(None),
+        SpeechParsed::Turn(role, text) => Ok(Some((role, text))),
+        SpeechParsed::Fallback => {
+            let value = serde_json::from_slice::<serde_json::Value>(line)?;
+            Ok(transcript_speech(value, provider))
+        }
+    }
+}
+
 pub(crate) fn transcript_value_record(
     value: &serde_json::Value,
     provider: CliProvider,
@@ -2748,12 +5356,13 @@ pub(crate) fn transcript_value_record(
 
 /// One record's turn, for the callers that read a transcript for a single
 /// answer rather than to restore it.
+#[cfg(test)]
 pub(crate) fn transcript_conversation_turn(
     raw_record: &str,
     provider: CliProvider,
 ) -> Option<(&'static str, String)> {
     let mut summary = RestoreClassification::default();
-    match transcript_record(raw_record, provider, &mut summary) {
+    match transcript_record_fast(raw_record, provider, &mut summary) {
         RecordOutcome::Turn(role, text) => Some((role, text)),
         _ => None,
     }
@@ -3058,6 +5667,83 @@ fn claude_transcript_record(
     }
 }
 
+fn claude_wrapper_tags() -> &'static [&'static str] {
+    static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    TAGS.get_or_init(|| {
+        transcript_wrappers(CliProvider::Claude, TranscriptClass::Operational)
+            .chain(transcript_wrappers(
+                CliProvider::Claude,
+                TranscriptClass::Conversation,
+            ))
+            .collect()
+    })
+}
+
+fn find_open_tag(text: &str, tag: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = bytes[offset..].iter().position(|&b| b == b'<') {
+        let idx = offset + pos;
+        let after = idx + 1;
+        if bytes.len() > after + tag_bytes.len()
+            && &bytes[after..after + tag_bytes.len()] == tag_bytes
+            && bytes[after + tag_bytes.len()] == b'>'
+        {
+            return Some(idx);
+        }
+        offset = after;
+    }
+    None
+}
+
+fn find_close_tag(text: &str, tag: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = bytes[offset..].iter().position(|&b| b == b'<') {
+        let idx = offset + pos;
+        let after = idx + 2;
+        if bytes.get(idx + 1) == Some(&b'/')
+            && bytes.len() > after + tag_bytes.len()
+            && &bytes[after..after + tag_bytes.len()] == tag_bytes
+            && bytes[after + tag_bytes.len()] == b'>'
+        {
+            return Some(idx);
+        }
+        offset = idx + 1;
+    }
+    None
+}
+
+fn tagged_block_text_slice<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open_idx = find_open_tag(text, tag)?;
+    let start = open_idx + 1 + tag.len() + 1;
+    let close_rel = find_close_tag(&text[start..], tag)?;
+    Some(text[start..start + close_rel].trim())
+}
+
+fn contains_any_open_tag(text: &str, tags: &[&str]) -> bool {
+    let bytes = text.as_bytes();
+    if !bytes.contains(&b'<') {
+        return false;
+    }
+    let mut offset = 0_usize;
+    while let Some(rel) = bytes[offset..].iter().position(|&b| b == b'<') {
+        let after = offset + rel + 1;
+        if tags.iter().copied().any(|tag| {
+            let tb = tag.as_bytes();
+            bytes.len() > after + tb.len()
+                && &bytes[after..after + tb.len()] == tb
+                && bytes[after + tb.len()] == b'>'
+        }) {
+            return true;
+        }
+        offset = after;
+    }
+    false
+}
+
 /// Claude Code wraps its own terminal plumbing into user messages: the caveat
 /// it prepends to locally-run commands, the command's stdout, subagent task
 /// notifications, and the expansion of a typed slash command. Restoring those
@@ -3069,27 +5755,78 @@ fn claude_transcript_record(
 /// `TRANSCRIPT_VOCABULARY`. The list used to be written here, which meant a tag
 /// could be classified in one place and stripped in the other.
 pub(crate) fn claude_user_text_without_cli_plumbing(text: &str) -> Option<String> {
-    let provider = CliProvider::Claude;
-    let command = tagged_block_text(text, "command-name").map(|name| {
-        match tagged_block_text(text, "command-args").filter(|args| !args.is_empty()) {
-            Some(arguments) => format!("{name} {arguments}"),
-            None => name,
-        }
-    });
-    let mut remainder = text.to_owned();
-    // Both classes are removed from the remainder: the person's own wrappers
-    // have already been read out into `command`, so leaving them in would
-    // restore the typed command twice.
-    for tag in transcript_wrappers(provider, TranscriptClass::Operational)
-        .chain(transcript_wrappers(provider, TranscriptClass::Conversation))
-    {
-        remainder = remove_tagged_blocks(&remainder, tag);
+    if !text.as_bytes().contains(&b'<') {
+        return nonempty_transcript_text(text.trim());
     }
-    let remainder = remainder.trim();
-    let restored = match (command, remainder.is_empty()) {
-        (Some(command), true) => command,
-        (Some(command), false) => format!("{command}\n{remainder}"),
-        (None, _) => remainder.to_owned(),
+    let command_name = tagged_block_text_slice(text, "command-name");
+    let command_args = command_name
+        .and_then(|_| tagged_block_text_slice(text, "command-args"))
+        .filter(|args| !args.is_empty());
+
+    let tags = claude_wrapper_tags();
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0_usize;
+    let mut cursor = 0_usize;
+    let mut needs_sequential_fallback = false;
+    while let Some(rel) = bytes[cursor..].iter().position(|&b| b == b'<') {
+        let idx = cursor + rel;
+        let after = idx + 1;
+        let matched = tags.iter().copied().find(|tag| {
+            let tb = tag.as_bytes();
+            bytes.len() > after + tb.len()
+                && &bytes[after..after + tb.len()] == tb
+                && bytes[after + tb.len()] == b'>'
+        });
+        if let Some(tag) = matched {
+            let body_start = after + tag.len() + 1;
+            match find_close_tag(&text[body_start..], tag) {
+                Some(close_rel) => {
+                    let inner_body = &text[body_start..body_start + close_rel];
+                    if contains_any_open_tag(inner_body, tags) {
+                        needs_sequential_fallback = true;
+                        break;
+                    }
+                    let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                    buf.push_str(&text[copied..idx]);
+                    cursor = body_start + close_rel + 2 + tag.len() + 1;
+                }
+                None => {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                    buf.push_str(&text[copied..idx]);
+                    cursor = text.len();
+                }
+            }
+            copied = cursor;
+        } else {
+            cursor = after;
+        }
+    }
+    let remainder_owned: String;
+    let remainder: &str = if needs_sequential_fallback {
+        let mut seq = text.to_owned();
+        for tag in tags {
+            seq = remove_tagged_blocks(&seq, tag);
+        }
+        remainder_owned = seq;
+        remainder_owned.trim()
+    } else {
+        match out {
+            Some(mut buf) => {
+                buf.push_str(&text[copied..]);
+                remainder_owned = buf;
+                remainder_owned.trim()
+            }
+            None => text.trim(),
+        }
+    };
+
+    let restored = match (command_name, command_args, remainder.is_empty()) {
+        (Some(name), Some(args), true) => format!("{name} {args}"),
+        (Some(name), None, true) => name.to_owned(),
+        (Some(name), Some(args), false) => format!("{name} {args}\n{remainder}"),
+        (Some(name), None, false) => format!("{name}\n{remainder}"),
+        (None, _, _) => return nonempty_transcript_text(remainder),
     };
     nonempty_transcript_text(&restored)
 }
@@ -3098,24 +5835,27 @@ pub(crate) fn claude_user_text_without_cli_plumbing(text: &str) -> Option<String
 /// Codex wrap what a person said inside their own tagged blocks, so the same
 /// reader recovers it from either.
 pub(crate) fn tagged_block_text(text: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.find(&open)? + open.len();
-    let end = text[start..].find(&close)? + start;
-    Some(text[start..end].trim().to_owned())
+    tagged_block_text_slice(text, tag).map(str::to_owned)
 }
 
 /// Remove every `<tag>…</tag>` block. An unterminated block is removed to the
 /// end of the message: a truncated wrapper is still not conversation.
 pub(crate) fn remove_tagged_blocks(text: &str, tag: &str) -> String {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
+    let Some(first) = find_open_tag(text, tag) else {
+        return text.to_owned();
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(&open) {
+    out.push_str(&text[..first]);
+    let open_len = 1 + tag.len() + 1;
+    let close_len = 2 + tag.len() + 1;
+    let mut rest = match find_close_tag(&text[first + open_len..], tag) {
+        Some(end) => &text[first + open_len + end + close_len..],
+        None => "",
+    };
+    while let Some(start) = find_open_tag(rest, tag) {
         out.push_str(&rest[..start]);
-        rest = match rest[start..].find(&close) {
-            Some(end) => &rest[start + end + close.len()..],
+        rest = match find_close_tag(&rest[start + open_len..], tag) {
+            Some(end) => &rest[start + open_len + end + close_len..],
             None => "",
         };
     }

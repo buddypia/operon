@@ -172919,3 +172919,1340 @@ pub(crate) fn remote_459_a_paired_phone_can_pair_again_and_a_stranger_cannot_be_
     relay.join().unwrap();
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+pub(crate) fn perf_100x_m1_transcript_search() {
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-100x-m1");
+    let claude_dir = root.join("claude");
+    let codex_dir = root.join("codex");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    // Realistic 40-file corpus (~500 lines/file, mix of tool_result, ASCII, UTF-8 CJK/Korean, escapes).
+    let padding_ascii = "status=ok module=terminal_pipeline latency_us=42 ".repeat(8);
+    let padding_cjk = "ログ確認: 接続は正常です。재연결 상태를 확인했습니다. ".repeat(4);
+    for file_idx in 0..40usize {
+        let dir = if file_idx % 2 == 0 {
+            &claude_dir
+        } else {
+            &codex_dir
+        };
+        let path = dir.join(format!("session-{file_idx:02}.jsonl"));
+        let mut buf = String::with_capacity(500 * 640);
+        for line_idx in 0..500usize {
+            if line_idx == 0 {
+                buf.push_str(&format!(
+                    r#"{{"type":"ai-title","aiTitle":"Session Title {file_idx:02}"}}"#
+                ));
+                buf.push('\n');
+                continue;
+            }
+            if file_idx == 1 && line_idx == 490 {
+                buf.push_str(
+                    r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"再起動 の後に エラー が発生しました"}]}}"#,
+                );
+                buf.push('\n');
+                continue;
+            }
+            if file_idx == 2 && line_idx == 490 {
+                buf.push_str(
+                    r#"{"payload":{"role":"assistant","content":"재시작 오류 확인 완료"},"type":"response_item"}"#,
+                );
+                buf.push('\n');
+                continue;
+            }
+            if file_idx == 3 && line_idx == 490 {
+                buf.push_str(
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"needle_alpha encountered needle_beta in pipeline"}]}}"#,
+                );
+                buf.push('\n');
+                continue;
+            }
+            if line_idx % 10 == 0 {
+                // Large tool_result line (~1.8 KB) with varied key order (`payload` first).
+                buf.push_str(&format!(
+                    r#"{{"payload":{{"type":"tool_result","text":"tool output {file_idx}-{line_idx} {padding_ascii} {padding_ascii}"}},"type":"event_msg"}}"#
+                ));
+            } else if line_idx % 3 == 0 {
+                buf.push_str(&format!(
+                    r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"turn {line_idx}: {padding_cjk}"}}]}}}}"#
+                ));
+            } else {
+                buf.push_str(&format!(
+                    r#"{{"type":"user","message":{{"role":"user","content":"turn {line_idx}: {padding_ascii}"}}}}"#
+                ));
+            }
+            buf.push('\n');
+        }
+        fs::write(&path, buf).unwrap();
+    }
+
+    // Separate escape verification file (\uXXXX, \", \\, \/, and payload-before-text key ordering).
+    let escape_path = claude_dir.join("escape-check.jsonl");
+    fs::write(
+        &escape_path,
+        concat!(
+            r#"{"type":"assistant","message":{"content":"\u518d\u8d77\u52d5 \u30a8\u30e9\u30fc"}}"#,
+            "\n",
+            r#"{"payload":"after_payload","type":"assistant","text":"escape_ok quote=\" slash=\/ backslash=\\"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let esc_hit = search_transcript_hit_limited(
+        &escape_path,
+        &["再起動".to_owned(), "エラー".to_owned()],
+        1024 * 1024,
+        100,
+    );
+    assert!(
+        esc_hit.hit.is_some(),
+        "must match \\uXXXX escaped non-ASCII text"
+    );
+    let slash_hit = search_transcript_hit_limited(
+        &escape_path,
+        &[
+            "escape_ok".to_owned(),
+            "quote=\"".to_owned(),
+            "slash=/".to_owned(),
+            "backslash=\\".to_owned(),
+        ],
+        1024 * 1024,
+        100,
+    );
+    assert!(
+        slash_hit.hit.is_some(),
+        "must match JSON escaped quotes/slashes"
+    );
+    let _ = fs::remove_file(&escape_path);
+
+    // Codex session_index.jsonl title scan (4,000 lines).
+    let titles_path = root.join("session_index.jsonl");
+    let mut titles_buf = String::with_capacity(4_000 * 80);
+    for i in 0..4_000usize {
+        titles_buf.push_str(&format!(
+            r#"{{"id":"00000000-0000-0000-0000-{i:012}","thread_name":"Thread Title {i}"}}"#
+        ));
+        titles_buf.push('\n');
+    }
+    fs::write(&titles_path, &titles_buf).unwrap();
+
+    let roots = vec![
+        ("Claude".to_owned(), claude_dir, 2),
+        ("Codex".to_owned(), codex_dir, 2),
+    ];
+    let limits = TranscriptSearchLimits {
+        visited_entries: 10_000,
+        candidates: 100,
+        bytes: 64 * 1024 * 1024,
+        lines: 500_000,
+    };
+
+    let t_non_ascii = Instant::now();
+    let non_ascii_scan = black_box(search_local_transcripts_in(
+        &roots,
+        &HashMap::new(),
+        "再起動 エラー",
+        50,
+        limits,
+    ));
+    let non_ascii_search_ms = t_non_ascii.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(non_ascii_scan.matches.len(), 1);
+    assert_eq!(non_ascii_scan.scanned_files, 40);
+
+    let korean_scan =
+        search_local_transcripts_in(&roots, &HashMap::new(), "재시작 오류", 50, limits);
+    assert_eq!(korean_scan.matches.len(), 1);
+
+    let t_ascii = Instant::now();
+    let ascii_scan = black_box(search_local_transcripts_in(
+        &roots,
+        &HashMap::new(),
+        "needle_alpha needle_beta",
+        50,
+        limits,
+    ));
+    let ascii_search_ms = t_ascii.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(ascii_scan.matches.len(), 1);
+    assert_eq!(ascii_scan.scanned_files, 40);
+
+    let t_titles = Instant::now();
+    let title_scan = black_box(read_codex_session_titles(
+        &titles_path,
+        16 * 1024 * 1024,
+        10_000,
+    ));
+    let codex_titles_ms = t_titles.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(title_scan.titles.len(), 4_000);
+
+    println!(
+        "METRIC perf_100x_m1_transcript_search non_ascii_search_ms={non_ascii_search_ms:.2} ascii_search_ms={ascii_search_ms:.2} codex_titles_ms={codex_titles_ms:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m2_history_handoff_and_tags() {
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-100x-m2");
+    let archive_path = root.join("archive.jsonl");
+    let source = CliSession {
+        provider: CliProvider::Claude,
+        native_id: "claude-m2-bench".to_owned(),
+        id: "claude-m2-bench".to_owned(),
+        title: Some("Optimize core pipeline".to_owned()),
+        last_user_message: Some("Please optimize core loops".to_owned()),
+        branch: Some("main".to_owned()),
+        updated_at: 1_700_000_000,
+        path: archive_path.clone(),
+        cwd: Some(root.clone()),
+    };
+
+    // 2,000 turns (~8 MB total, ~4 KB/turn) with secrets and CLI wrapper noise.
+    let turn_pad =
+        "investigating module throughput and allocation profile in workspace ".repeat(60);
+    let mut turns: Vec<(&'static str, String)> = Vec::with_capacity(2_000);
+    for i in 0..2_000usize {
+        if i % 2 == 0 {
+            let extra = if i % 40 == 0 {
+                "<system-reminder>internal harness prompt</system-reminder> sk-proj1234567890abcdef1234567890 "
+            } else {
+                ""
+            };
+            turns.push((
+                "user",
+                format!("Turn {i:04} user request: {extra}{turn_pad}"),
+            ));
+        } else if i >= 1_996 {
+            turns.push((
+                "user",
+                format!(
+                    "[Tool result]\nchecked file {i} with ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+                ),
+            ));
+        } else {
+            turns.push((
+                "assistant",
+                format!("Turn {i:04} assistant response: {turn_pad}"),
+            ));
+        }
+    }
+
+    let t_handoff = Instant::now();
+    for _ in 0..3 {
+        let (bundle, included) = black_box(build_compact_handoff_bundle(
+            &source,
+            CliProvider::Codex,
+            &turns,
+            &archive_path,
+            "Continue with sk-note1234567890abcdef1234567890",
+        ));
+        assert!(!bundle.is_empty());
+        assert!(included > 0);
+        assert!(!bundle.contains("sk-note1234567890abcdef1234567890"));
+    }
+    let handoff_bundle_ms = t_handoff.elapsed().as_secs_f64() * 1e3 / 3.0;
+
+    // 10,000 calls to claude_user_text_without_cli_plumbing (90% clean, 10% multi-tag).
+    let inputs: Vec<String> = (0..100)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!(
+                    "<command-name>/review</command-name><command-args>src/cli.rs</command-args><system-reminder>noise {i}</system-reminder><local-command-stdout>ignored</local-command-stdout>actual prompt {i}"
+                )
+            } else {
+                format!("Clean user message number {i} asking about terminal rendering and tests.")
+            }
+        })
+        .collect();
+    let t_strip = Instant::now();
+    let mut non_empty_count = 0usize;
+    for i in 0..10_000usize {
+        if black_box(claude_user_text_without_cli_plumbing(
+            &inputs[i % inputs.len()],
+        ))
+        .is_some()
+        {
+            non_empty_count += 1;
+        }
+    }
+    let strip_plumbing_us = t_strip.elapsed().as_secs_f64() * 1e6;
+    assert_eq!(non_empty_count, 10_000);
+
+    // 2,000-line JSONL transcript (~1.5 MB) for SpokenTranscript::read_on & transcript_last_user_message.
+    let tx_path = root.join("spoken.jsonl");
+    let big_reply = "Analyzing call stacks and serialization allocations. ".repeat(15);
+    let mut tx_buf = String::with_capacity(2_000 * 800);
+    for i in 0..2_000usize {
+        match i % 4 {
+            0 => tx_buf.push_str(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":"user prompt {i}: inspect bottleneck"}}}}"#
+            )),
+            1 => tx_buf.push_str(&format!(
+                r#"{{"type":"progress","data":{{"step":{i},"detail":"{big_reply}"}}}}"#
+            )),
+            _ => tx_buf.push_str(&format!(
+                r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"reply {i}: {big_reply}"}}]}}}}"#
+            )),
+        }
+        tx_buf.push('\n');
+    }
+    fs::write(&tx_path, &tx_buf).unwrap();
+
+    let t_last = Instant::now();
+    for _ in 0..5 {
+        let last = black_box(transcript_last_user_message(&tx_path, CliProvider::Claude));
+        assert!(last
+            .as_deref()
+            .is_some_and(|s| s.contains("user prompt 1996")));
+    }
+    let last_user_msg_ms = t_last.elapsed().as_secs_f64() * 1e3 / 5.0;
+
+    let t_spoken = Instant::now();
+    let spoken = black_box(
+        SpokenTranscript::default()
+            .read_on(&tx_path, CliProvider::Claude)
+            .unwrap(),
+    );
+    let spoken_read_ms = t_spoken.elapsed().as_secs_f64() * 1e3;
+    assert!(!spoken.turns.is_empty());
+
+    let (restored, class) = read_transcript_conversation(&tx_path, CliProvider::Claude).unwrap();
+    assert_eq!(class.records, 2_000);
+    assert!(!restored.is_empty());
+
+    println!(
+        "METRIC perf_100x_m2_history_handoff_and_tags handoff_bundle_ms={handoff_bundle_ms:.2} strip_plumbing_us={strip_plumbing_us:.2} last_user_msg_ms={last_user_msg_ms:.2} spoken_read_ms={spoken_read_ms:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m3_meter_scan() {
+    use std::hint::black_box;
+
+    let (root, codex_dir, claude_dir) = meter_stores("perf-100x-m3");
+    let big_text = "assistant tool call output and reasoning trace ".repeat(55); // ~2.5 KB
+
+    // 15 Claude files (~1 MB each = ~15 MB)
+    for f in 0..15usize {
+        let path = claude_dir.join(format!("claude-{f:02}.jsonl"));
+        let mut buf = String::with_capacity(400 * 2_600);
+        for l in 0..400usize {
+            buf.push_str(&format!(
+                r#"{{"type":"assistant","requestId":"req-{f}-{l}","timestamp":"2026-12-22T10:00:00Z","message":{{"id":"msg-{f}-{l}","model":"claude-opus-5-5","content":[{{"type":"text","text":"{big_text}"}}],"usage":{{"input_tokens":120,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"output_tokens":35}}}}}}"#
+            ));
+            buf.push('\n');
+        }
+        fs::write(&path, buf).unwrap();
+    }
+
+    // 15 Codex files (~1 MB each = ~15 MB)
+    for f in 0..15usize {
+        let path = codex_dir.join(format!("codex-{f:02}.jsonl"));
+        let mut buf = String::with_capacity(400 * 2_600);
+        buf.push_str("{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6-sol\"}}\n");
+        for l in 1..400usize {
+            let total_in = (l as u64) * 150;
+            let total_out = (l as u64) * 25;
+            buf.push_str(&format!(
+                r#"{{"type":"event_msg","timestamp":"2026-12-22T10:00:00Z","payload":{{"type":"token_count","trace":"{big_text}","info":{{"total_token_usage":{{"input_tokens":{total_in},"output_tokens":{total_out}}},"last_token_usage":{{"input_tokens":150}}}}}}}}"#
+            ));
+            buf.push('\n');
+        }
+        fs::write(&path, buf).unwrap();
+    }
+
+    // Partially-malformed field check (must not drop valid sibling fields).
+    let malformed_path = claude_dir.join("malformed-partial.jsonl");
+    fs::write(
+        &malformed_path,
+        "{\"type\":\"assistant\",\"requestId\":\"req-bad\",\"message\":{\"id\":\"msg-bad\",\"model\":123,\"usage\":{\"input_tokens\":50,\"output_tokens\":\"bad\"}}}\n",
+    )
+    .unwrap();
+
+    let at = Instant::now();
+    let mut index = MeterIndex::default();
+    let t_cold = Instant::now();
+    let snap = black_box(refresh_meters(&mut index, &root, &[], at, u64::MAX));
+    let meter_cold_scan_ms = t_cold.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(snap.summary.rows.len(), 2);
+    let claude_row = snap
+        .summary
+        .rows
+        .iter()
+        .find(|r| r.provider == CliProvider::Claude)
+        .expect("claude summary row");
+    assert_eq!(claude_row.calls, 15 * 400 + 1);
+
+    // Incremental append check
+    let append_path = claude_dir.join("claude-00.jsonl");
+    let mut extra = String::new();
+    for l in 400..410usize {
+        extra.push_str(&format!(
+            r#"{{"type":"assistant","requestId":"req-0-{l}","timestamp":"2026-12-22T10:01:00Z","message":{{"id":"msg-0-{l}","model":"claude-opus-5-5","content":[{{"type":"text","text":"{big_text}"}}],"usage":{{"input_tokens":120,"cache_read_input_tokens":80,"output_tokens":35}}}}}}"#
+        ));
+        extra.push('\n');
+    }
+    append_to(&append_path, &extra);
+    let t_append = Instant::now();
+    let snap2 = black_box(refresh_meters(&mut index, &root, &[], at, u64::MAX));
+    let meter_append_ms = t_append.elapsed().as_secs_f64() * 1e3;
+    let claude_row2 = snap2
+        .summary
+        .rows
+        .iter()
+        .find(|r| r.provider == CliProvider::Claude)
+        .unwrap();
+    assert_eq!(claude_row2.calls, claude_row.calls + 10);
+
+    println!(
+        "METRIC perf_100x_m3_meter_scan meter_cold_scan_ms={meter_cold_scan_ms:.2} meter_append_ms={meter_append_ms:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m4_knowledge_brief_and_vectors() {
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-100x-m4");
+    let knowledge_root = root.join("knowledge");
+    let project = Project {
+        id: Uuid::new_v4(),
+        path: root.join("repo"),
+        name: "repo".to_owned(),
+        added_at: 0,
+    };
+    fs::create_dir_all(&project.path).unwrap();
+    let embedder = KnowledgeTestEmbedder::new();
+    let db_path = knowledge_database_path(&knowledge_root, project.id);
+    let database = KnowledgeDatabase::open(&db_path).unwrap();
+    database.set_enabled(true).unwrap();
+
+    let q_vec = embedder
+        .embed(&[query_input("retry crashed terminal")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut ortho = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+    ortho[0] = 1.0;
+
+    // Precompute 64 distinct normalized vector blobs so fixture seeding is instant.
+    let mut pool_vecs = Vec::with_capacity(64);
+    let mut pool_blobs = Vec::with_capacity(64);
+    for i in 0..64usize {
+        let vec = if i < 8 {
+            blended(&q_vec, &ortho, (i as f32) * 0.02)
+        } else {
+            let mut v = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+            v[(i % (EMBEDDING_DIMENSIONS - 1)) + 1] = 1.0;
+            v[0] = (i as f32) * 1e-4;
+            normalised(&v)
+        };
+        pool_blobs.push(vector_to_blob(&vec));
+        pool_vecs.push(vec);
+    }
+
+    let body_4k =
+        "Knowledge entry context describing crash recovery, terminal bounds, and retry limits. "
+            .repeat(48);
+    let ts_now = now() as i64;
+    database
+        .connection_for_tests()
+        .execute_batch("BEGIN")
+        .unwrap();
+    {
+        let conn = database.connection_for_tests();
+        let mut insert_entry = conn
+            .prepare(
+                "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at,
+                                      reference_count, recurrences, pinned, verified, vector)
+                 VALUES ('decision', ?1, ?2, ?3, ?3, ?3, ?4, 1, ?5, ?6, ?7)",
+            )
+            .unwrap();
+        let mut insert_source = conn
+            .prepare(
+                "INSERT INTO sources (entry_id, provider, session_id, transcript_path, exchange_index, recorded_at, text, vector)
+                 VALUES (?1, 'claude', ?2, '/nonexistent/s.jsonl', ?3, ?4, ?5, ?6)",
+            )
+            .unwrap();
+        for i in 0..3_000usize {
+            let blob = &pool_blobs[i % 64];
+            let pinned = i < 4;
+            let verified = i % 3 == 0;
+            insert_entry
+                .execute(rusqlite::params![
+                    format!("Decision rule {i:04}: retry terminal on crash"),
+                    format!("Entry {i:04}: {body_4k}"),
+                    ts_now - (i as i64),
+                    (3_000 - i) as i64,
+                    pinned,
+                    verified,
+                    blob,
+                ])
+                .unwrap();
+            let entry_id = conn.last_insert_rowid();
+            for s in 0..5usize {
+                insert_source
+                    .execute(rusqlite::params![
+                        entry_id,
+                        format!("sess-{i:04}-{s}"),
+                        s as i64,
+                        ts_now,
+                        "source context snippet",
+                        &pool_blobs[(i + s) % 64],
+                    ])
+                    .unwrap();
+            }
+        }
+
+        let mut insert_session = conn
+            .prepare(
+                "INSERT INTO sessions (provider, session_id, transcript_path, mtime, size, cursor, state, attempts, processed_at, title, text, vector)
+                 VALUES ('codex', ?1, ?2, 1, 1024, 0, 'done', 1, ?3, ?4, ?5, ?6)",
+            )
+            .unwrap();
+        for i in 0..500usize {
+            insert_session
+                .execute(rusqlite::params![
+                    format!("idx-sess-{i:04}"),
+                    format!("/nonexistent/sess-{i:04}.jsonl"),
+                    ts_now,
+                    format!("Indexed session {i:04}"),
+                    format!("Indexed summary for session {i:04}"),
+                    &pool_blobs[i % 64],
+                ])
+                .unwrap();
+        }
+    }
+    database
+        .connection_for_tests()
+        .execute_batch("COMMIT")
+        .unwrap();
+
+    let executable = Path::new("/Applications/Operon.app/Contents/MacOS/Operon");
+    let projects_arg = std::slice::from_ref(&project);
+    let t_brief = Instant::now();
+    for _ in 0..20 {
+        let out = black_box(knowledge_brief_cli(
+            &project.path,
+            projects_arg,
+            &knowledge_root,
+            executable,
+        ));
+        assert_eq!(out.code, 0);
+        assert!(!out.stdout.is_empty());
+    }
+    let brief_20_ms = t_brief.elapsed().as_secs_f64() * 1e3;
+
+    let t_open_entries = Instant::now();
+    for _ in 0..20 {
+        let reopened = KnowledgeDatabase::open_existing(&db_path)
+            .unwrap()
+            .expect("db exists");
+        let hits =
+            black_box(search_entries(&reopened, &embedder, "retry crashed terminal", 20).unwrap());
+        assert!(!hits.is_empty());
+    }
+    let open_search_entries_ms = t_open_entries.elapsed().as_secs_f64() * 1e3;
+
+    let project_pairs = [(project.id, project.name.clone())];
+    let t_open_sessions = Instant::now();
+    for _ in 0..20 {
+        let hits = black_box(
+            search_indexed_sessions(
+                &knowledge_root,
+                &project_pairs,
+                &embedder,
+                "retry crashed terminal",
+                20,
+            )
+            .unwrap(),
+        );
+        assert!(!hits.is_empty());
+    }
+    let open_search_sessions_ms = t_open_sessions.elapsed().as_secs_f64() * 1e3;
+
+    let rel_queries = vec![
+        pool_vecs[0].clone(),
+        pool_vecs[1].clone(),
+        pool_vecs[2].clone(),
+    ];
+    let t_related = Instant::now();
+    for _ in 0..5 {
+        let rel = black_box(database.related_entries(&rel_queries).unwrap());
+        assert!(!rel.is_empty());
+    }
+    let related_ms = t_related.elapsed().as_secs_f64() * 1e3 / 5.0;
+
+    println!(
+        "METRIC perf_100x_m4_knowledge_brief_and_vectors brief_20_ms={brief_20_ms:.2} open_search_entries_ms={open_search_entries_ms:.2} open_search_sessions_ms={open_search_sessions_ms:.2} related_ms={related_ms:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m5_ui_frame_and_agents() {
+    use crate::i18n::with_test_language;
+    use std::hint::black_box;
+
+    let root = temporary_directory("perf-100x-m5");
+    let names: Vec<String> = (0..100).map(|i| format!("m5-sess-{i:03}")).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut app, project_id, ids) = session_285_app(&root, &name_refs);
+
+    let mut all_projects = vec![project_id];
+    for p_idx in 0..9 {
+        let pid = Uuid::new_v4();
+        app.store.projects.push(Project {
+            id: pid,
+            path: root.join(format!("proj-{p_idx}")),
+            name: format!("proj-{p_idx}"),
+            added_at: now(),
+        });
+        app.session_arrangement.unfolded.push(pid);
+        all_projects.push(pid);
+    }
+    app.session_arrangement.unfolded.push(project_id);
+    for (idx, session) in app.store.sessions.iter_mut().enumerate() {
+        session.project_id = all_projects[idx % all_projects.len()];
+        session.status = SessionStatus::Exited;
+        session.native_session_id = Some(format!("native-{idx:03}"));
+        if idx % 2 == 0 {
+            session.agent = "claude".to_owned();
+            session.agent_command = if idx % 4 == 0 {
+                "claude --dangerously-skip-permissions --model claude-opus-4-6".to_owned()
+            } else {
+                "claude --model claude-sonnet-4-6".to_owned()
+            };
+        } else {
+            session.agent = "codex".to_owned();
+            session.agent_command = if idx % 4 == 1 {
+                "codex --full-auto -m gpt-5.4".to_owned()
+            } else {
+                "codex -s workspace-write".to_owned()
+            };
+        }
+    }
+    app.workspace_project = Some(project_id);
+    app.selected_session = Some(ids[0]);
+    app.sync_workspace_live_sessions();
+    app.session_output.insert(
+        ids[0],
+        "> fix build failure\nChecking cargo test output now.\n".to_owned(),
+    );
+
+    // (a) 500 steady iterations of resume_verb (via session_verb) + carried_launch_*
+    with_test_language(Language::En, || {
+        let labels = carried_launch_option_labels(
+            "claude",
+            "claude --dangerously-skip-permissions --model claude-opus-4-6",
+        );
+        assert!(!labels.is_empty());
+        assert!(carried_launch_is_dangerous(
+            "claude",
+            "claude --dangerously-skip-permissions --model claude-opus-4-6",
+        ));
+    });
+    let t_verb = Instant::now();
+    with_test_language(Language::Ja, || {
+        for _ in 0..500 {
+            for session in &app.store.sessions {
+                let verb = black_box(session_verb(session, false)).expect("resume verb");
+                assert!(!verb.hint.is_empty());
+            }
+        }
+    });
+    let resume_verb_100_us = t_verb.elapsed().as_secs_f64() * 1e6 / 500.0;
+
+    // (b) Steady frames of ui_terminal_session_tabs / ui_session_grid + sync_prompt_turns_from_sources
+    let ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    let draw_tabs = |app: &mut OperonApp| {
+        let _ = ctx.run_ui(raw_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.ui_terminal_session_tabs(ui);
+            });
+        });
+    };
+    // Warm up 2 frames for tabs and 2 frames for grid (via session_library_open + SessionView::Grid).
+    draw_tabs(&mut app);
+    draw_tabs(&mut app);
+    app.session_library_open = true;
+    app.session_view = SessionView::Grid;
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    workspace_pointer_frame(&mut app, &ctx, Vec::new());
+    app.sync_prompt_turns_from_sources(ids[0]);
+
+    let frame_iters = 200usize;
+    let t_ui = Instant::now();
+    for i in 0..frame_iters {
+        if i % 2 == 0 {
+            draw_tabs(&mut app);
+        } else {
+            workspace_pointer_frame(&mut app, &ctx, Vec::new());
+        }
+    }
+    let tabs_grid_frame_us = t_ui.elapsed().as_secs_f64() * 1e6 / frame_iters as f64;
+
+    let t_prompt = Instant::now();
+    for _ in 0..500 {
+        app.sync_prompt_turns_from_sources(ids[0]);
+    }
+    let prompt_sync_us = t_prompt.elapsed().as_secs_f64() * 1e6 / 500.0;
+
+    // (c) 100 steady calls to track_agent_snapshot with agent_snapshot_checked reset to None
+    app.agent_snapshot_checked = None;
+    app.track_agent_snapshot(Instant::now());
+    let t_snap = Instant::now();
+    for _ in 0..100 {
+        app.agent_snapshot_checked = None;
+        app.track_agent_snapshot(Instant::now());
+    }
+    let snapshot_idle_us = t_snap.elapsed().as_secs_f64() * 1e6 / 100.0;
+    app.finish_agent_snapshot();
+
+    println!(
+        "METRIC perf_100x_m5_ui_frame_and_agents resume_verb_100_us={resume_verb_100_us:.2} tabs_grid_frame_us={tabs_grid_frame_us:.2} prompt_sync_us={prompt_sync_us:.2} snapshot_idle_us={snapshot_idle_us:.2}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m1_equivalence() {
+    let root = temporary_directory("perf-100x-m1-eq");
+    let root = root.canonicalize().unwrap_or(root);
+
+    // 1. Standalone escaped-word search, \uXXXX escapes, I-with-dot / Kelvin sign case folding,
+    //    empty-string "" chunk join parity, and depth >= 48 fallback parity.
+    let escape_path = root.join("escapes.jsonl");
+    let mut deep_json = String::new();
+    for _ in 0..55 {
+        deep_json.push_str(r#"{"payload":"#);
+    }
+    deep_json.push_str(r#""deep_needle_55""#);
+    for _ in 0..55 {
+        deep_json.push('}');
+    }
+    let lines = [
+        r#"{"type":"assistant","text":"slash=\/"}"#.to_owned(),
+        r#"{"type":"assistant","text":"quote=\""}"#.to_owned(),
+        r#"{"type":"assistant","text":"backslash=\\"}"#.to_owned(),
+        r#"{"type":"assistant","message":{"content":"\u518d\u8d77\u52d5"}}"#.to_owned(),
+        "{\"type\":\"assistant\",\"text\":\"\u{0130}stanbul \u{212a}elvin\"}".to_owned(),
+        r#"{"type":"assistant","text":"","message":{"content":""},"payload":"empty_join_tail"}"#
+            .to_owned(),
+        deep_json,
+    ];
+    fs::write(&escape_path, lines.join("\n") + "\n").unwrap();
+
+    for word in [
+        "slash=/",
+        "quote=\"",
+        "backslash=\\",
+        "再起動",
+        "i\u{0307}stanbul",
+        "kelvin",
+        "  empty_join_tail",
+        "deep_needle_55",
+    ] {
+        let hit = search_transcript_hit_limited(&escape_path, &[word.to_owned()], 1024 * 1024, 100);
+        assert!(hit.hit.is_some(), "missing standalone match for {word:?}");
+    }
+
+    // Verify canonical transcript_text output matches "" join and depth >= 48.
+    let empty_val: serde_json::Value = serde_json::from_str(&lines[5]).unwrap();
+    assert_eq!(transcript_text(&empty_val), "  empty_join_tail");
+    let deep_val: serde_json::Value = serde_json::from_str(&lines[6]).unwrap();
+    assert_eq!(transcript_text(&deep_val), "deep_needle_55");
+
+    // 2. Parallel boundary parity: file_len > remaining_bytes and limit early cutoff.
+    let search_dir = root.join("parallel");
+    fs::create_dir_all(&search_dir).unwrap();
+    let pad = "alpha_shared_word ".repeat(25);
+    for idx in 0..6usize {
+        let p = search_dir.join(format!("f-{idx:02}.jsonl"));
+        fs::write(
+            &p,
+            format!(r#"{{"type":"assistant","text":"{pad} hit_marker_{idx}"}}"#) + "\n",
+        )
+        .unwrap();
+    }
+    let single_len = fs::metadata(search_dir.join("f-00.jsonl")).unwrap().len();
+    let byte_budget = single_len * 2 + 10;
+    let roots = vec![("Claude".to_owned(), search_dir.clone(), 1)];
+    let bounded = search_local_transcripts_in(
+        &roots,
+        &HashMap::new(),
+        "alpha_shared_word",
+        50,
+        TranscriptSearchLimits {
+            visited_entries: 100,
+            candidates: 10,
+            bytes: byte_budget,
+            lines: 10_000,
+        },
+    );
+    assert!(bounded.truncated, "exceeding remaining_bytes must truncate");
+    assert!(bounded.scanned_bytes <= byte_budget);
+    assert_eq!(bounded.matches.len(), 2);
+    assert_eq!(bounded.scanned_files, 6);
+
+    let capped = search_local_transcripts_in(
+        &roots,
+        &HashMap::new(),
+        "alpha_shared_word",
+        1,
+        TranscriptSearchLimits {
+            visited_entries: 100,
+            candidates: 10,
+            bytes: 1024 * 1024,
+            lines: 10_000,
+        },
+    );
+    assert_eq!(capped.matches.len(), 1);
+    assert!(
+        capped.truncated,
+        "limit=1 across 6 files must set truncated"
+    );
+
+    // 3. Immediate worktree visibility (no stale global TTL cache).
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = git_command(cwd);
+        cmd.args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&repo, &["init", "-q"]);
+    fs::write(repo.join("README.md"), "hi\n").unwrap();
+    run_git(&repo, &["add", "README.md"]);
+    run_git(&repo, &["commit", "-q", "-m", "init"]);
+
+    let wt = root.join("wt-added");
+    let claude_root = root.join("claude-projects");
+    let wt_encoded = claude_root.join(encode_claude_project_path(&wt));
+    fs::create_dir_all(&wt_encoded).unwrap();
+    fs::write(
+        wt_encoded.join("11111111-1111-4111-8111-111111111111.jsonl"),
+        format!(
+            r#"{{"type":"user","cwd":"{}","message":{{"content":"from added worktree"}}}}"#,
+            wt.display()
+        ) + "\n",
+    )
+    .unwrap();
+
+    let before_wt = scan_claude_cli_sessions_in(&claude_root, &repo, 10);
+    assert!(
+        before_wt.sessions.is_empty(),
+        "unlinked worktree path must not match before git worktree add"
+    );
+    run_git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    let after_wt = scan_claude_cli_sessions_in(&claude_root, &repo, 10);
+    assert_eq!(
+        after_wt.sessions.len(),
+        1,
+        "added worktree must be visible immediately on the next scan"
+    );
+    let _ = scan_native_cli_sessions(&repo, 1);
+
+    // 4. Exact max_lines EOF/truncation parity across <= 256 KiB and > 256 KiB 2-line UTF-8 files.
+    let small_two = root.join("two-small.jsonl");
+    fs::write(&small_two, "a\nb\n").unwrap();
+    let small_scan = search_transcript_hit_limited(&small_two, &[], 1024 * 1024, 2);
+    assert!(
+        small_scan.truncated,
+        "2-line <=256 KiB file with max_lines=2 must report truncated=true"
+    );
+    assert_eq!(small_scan.lines_read, 2);
+
+    let big_two = root.join("two-big.jsonl");
+    let big_line = "b".repeat(270 * 1024);
+    fs::write(&big_two, format!("a\n{big_line}\n")).unwrap();
+    let big_scan = search_transcript_hit_limited(&big_two, &[], 1024 * 1024, 2);
+    assert!(
+        big_scan.truncated,
+        "2-line >256 KiB file with max_lines=2 must report truncated=true"
+    );
+    assert_eq!(big_scan.lines_read, 2);
+
+    // 5. Codex session_meta explicit `"session_id": null` must not fall back to `"id": "abc"`.
+    let mut allowed_codex = HashSet::new();
+    allowed_codex.insert(repo.clone());
+    let repo_json = serde_json::to_string(&repo).unwrap();
+    for (name, line) in [
+        (
+            "codex-null-first.jsonl",
+            format!(
+                r#"{{"type":"session_meta","payload":{{"session_id":null,"id":"abc","cwd":{repo_json}}}}}"#
+            ),
+        ),
+        (
+            "codex-null-second.jsonl",
+            format!(
+                r#"{{"type":"session_meta","payload":{{"id":"abc","session_id":null,"cwd":{repo_json}}}}}"#
+            ),
+        ),
+    ] {
+        let p = root.join(name);
+        fs::write(&p, format!("{line}\n")).unwrap();
+        let scan =
+            parse_codex_cli_session_limited(&p, &HashMap::new(), &allowed_codex, 1024 * 1024, 100);
+        assert!(
+            scan.session.is_none(),
+            "{name}: explicit session_id: null must not fall back to id"
+        );
+    }
+    let codex_id_only = root.join("codex-id-only.jsonl");
+    fs::write(
+        &codex_id_only,
+        format!(r#"{{"type":"session_meta","payload":{{"id":"abc","cwd":{repo_json}}}}}"#) + "\n",
+    )
+    .unwrap();
+    let control_scan = parse_codex_cli_session_limited(
+        &codex_id_only,
+        &HashMap::new(),
+        &allowed_codex,
+        1024 * 1024,
+        100,
+    );
+    assert_eq!(
+        control_scan.session.as_ref().map(|s| s.id.as_str()),
+        Some("abc")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m2_equivalence() {
+    let root = temporary_directory("perf-100x-m2-eq");
+    let archive_path = root.join("archive.jsonl");
+    let source = CliSession {
+        provider: CliProvider::Claude,
+        native_id: "m2-eq".to_owned(),
+        id: "m2-eq".to_owned(),
+        title: None,
+        last_user_message: None,
+        branch: None,
+        updated_at: 0,
+        path: archive_path.clone(),
+        cwd: None,
+    };
+
+    // 1. build_compact_handoff_bundle empty-filter fallback on turns.last().
+    let turns = vec![
+        (
+            "user",
+            "<system-reminder>filtered first</system-reminder>".to_owned(),
+        ),
+        (
+            "assistant",
+            "<local-command-stdout>filtered middle</local-command-stdout>".to_owned(),
+        ),
+        (
+            "assistant",
+            "<system-reminder>last raw fallback content</system-reminder>".to_owned(),
+        ),
+    ];
+    let (bundle, included) =
+        build_compact_handoff_bundle(&source, CliProvider::Codex, &turns, &archive_path, "");
+    assert_eq!(included, 3);
+    assert!(
+        bundle.contains("last raw fallback content"),
+        "empty filtered turns must fall back to turns.last(): {bundle}"
+    );
+
+    // 2. record_is_excluded_by_flag unknown `is*` bool parity via read_transcript_conversation.
+    let conv_path = root.join("conv.jsonl");
+    fs::write(
+        &conv_path,
+        concat!(
+            r#"{"type":"user","isSidechain":true,"message":{"content":"sidechain ignored"}}"#,
+            "\n",
+            r#"{"type":"user","isCustomExcluded":true,"message":{"content":"unknown flag ignored"}}"#,
+            "\n",
+            r#"{"type":"user","isCustomExcluded":false,"message":{"content":"kept user turn"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let (restored, class) = read_transcript_conversation(&conv_path, CliProvider::Claude).unwrap();
+    assert_eq!(class.records, 3);
+    assert_eq!(class.operational, 1);
+    assert_eq!(class.restored, 2);
+    assert_eq!(
+        class
+            .unclassified_kinds
+            .iter()
+            .find(|kind| kind.name == "claude/isCustomExcluded")
+            .map(|kind| kind.carried),
+        Some(1)
+    );
+    assert_eq!(restored[0], ("user", "unknown flag ignored".to_owned()));
+    assert_eq!(restored[1], ("user", "kept user turn".to_owned()));
+
+    // 3. Invalid-UTF-8 transcript_last_user_message early-break parity.
+    let bad_utf8_path = root.join("bad-utf8.jsonl");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(
+        br#"{"type":"user","message":{"role":"user","content":"first valid prompt"}}"#,
+    );
+    bytes.push(b'\n');
+    bytes.extend_from_slice(b"{\"type\":\"user\",\"raw\":\"\xff\xfe\xfd\"}\n");
+    bytes.extend_from_slice(
+        br#"{"type":"user","message":{"role":"user","content":"after invalid utf8"}}"#,
+    );
+    bytes.push(b'\n');
+    fs::write(&bad_utf8_path, &bytes).unwrap();
+    let last = transcript_last_user_message(&bad_utf8_path, CliProvider::Claude);
+    assert_eq!(
+        last.as_deref(),
+        Some("first valid prompt"),
+        "invalid UTF-8 must trigger early break matching forward read_line scan"
+    );
+
+    // 4. Nested/interleaved CLI wrapper tag stripping parity.
+    assert_eq!(
+        claude_user_text_without_cli_plumbing(
+            "<system-reminder>note <command-message>unclosed</system-reminder> keep"
+        ),
+        None
+    );
+    assert_eq!(
+        claude_user_text_without_cli_plumbing(
+            "<system-reminder>a <local-command-stdout>b</system-reminder> c</local-command-stdout> tail"
+        ),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m3_equivalence() {
+    let (root, codex_dir, claude_dir) = meter_stores("perf-100x-m3-eq");
+
+    // 1. summary_budget boundary parity across 4 Claude files (distinct message IDs per line).
+    for i in 0..4usize {
+        let p = claude_dir.join(format!("c-{i:02}.jsonl"));
+        let mut body = String::new();
+        for j in 0..3usize {
+            body.push_str(&claude_usage_line(&format!("m-{i}-{j}"), 100, 10));
+        }
+        fs::write(&p, body).unwrap();
+    }
+    let single_file_bytes = fs::metadata(claude_dir.join("c-00.jsonl")).unwrap().len();
+    let at = Instant::now();
+    let budget = single_file_bytes * 2;
+    let snap_bounded = refresh_meters(&mut MeterIndex::default(), &root, &[], at, budget);
+    let claude_bounded = snap_bounded
+        .summary
+        .rows
+        .iter()
+        .find(|r| r.provider == CliProvider::Claude)
+        .unwrap();
+    assert_eq!(
+        claude_bounded.calls,
+        2 * 3,
+        "summary_budget must stop before exceeding remaining budget across files"
+    );
+
+    // 2. Codex turn_context + token_count last_codex_totals diffing & malformed field fallback.
+    let codex_path = codex_dir.join("codex-eq.jsonl");
+    fs::write(
+        &codex_path,
+        concat!(
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6-sol\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1000,\"output_tokens\":20},\"last_token_usage\":{\"input_tokens\":20}}}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2500,\"output_tokens\":50},\"last_token_usage\":{\"input_tokens\":30}}}}\n",
+        ),
+    )
+    .unwrap();
+    let bad_claude = claude_dir.join("c-00.jsonl");
+    append_to(
+        &bad_claude,
+        "{\"type\":\"assistant\",\"requestId\":\"r-mal\",\"message\":{\"id\":\"m-mal\",\"model\":123,\"usage\":{\"input_tokens\":42,\"output_tokens\":\"bad\"}}}\n",
+    );
+    let targets = [
+        meter_target(CliProvider::Codex, &codex_path),
+        meter_target(CliProvider::Claude, &bad_claude),
+    ];
+    let snap_full = refresh_meters(&mut MeterIndex::default(), &root, &targets, at, u64::MAX);
+    let codex_m = &snap_full.by_session[&targets[0].session_id];
+    assert_eq!(codex_m.model.as_deref(), Some("gpt-6-sol"));
+    assert_eq!(
+        (codex_m.calls, codex_m.input_tokens, codex_m.output_tokens),
+        (2, 2500, 50)
+    );
+    assert_eq!(codex_m.last_context_tokens, 30);
+
+    let claude_m = &snap_full.by_session[&targets[1].session_id];
+    assert_eq!(claude_m.calls, 4);
+    assert_eq!(claude_m.input_tokens, 600 + 42);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m4_equivalence() {
+    let root = temporary_directory("perf-100x-m4-eq");
+    let executable = Path::new("/Applications/Operon.app/Contents/MacOS/Operon");
+    let embedder = KnowledgeTestEmbedder::new();
+
+    // 1. Legacy DB missing `verified` column fallback in knowledge_brief_cli.
+    let legacy_proj_dir = root.join("legacy-proj");
+    fs::create_dir_all(&legacy_proj_dir).unwrap();
+    let legacy_proj = Project {
+        id: Uuid::new_v4(),
+        path: legacy_proj_dir.clone(),
+        name: "legacy".to_owned(),
+        added_at: 0,
+    };
+    let kn_root = root.join("knowledge");
+    let legacy_db_path = knowledge_database_path(&kn_root, legacy_proj.id);
+    fs::create_dir_all(legacy_db_path.parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&legacy_db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('enabled', '1'), ('model', 'embeddinggemma-300m');
+             CREATE TABLE entries (
+                 id INTEGER PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 reinforced_at INTEGER NOT NULL,
+                 referenced_at INTEGER NOT NULL,
+                 reference_count INTEGER NOT NULL DEFAULT 0,
+                 recurrences INTEGER NOT NULL DEFAULT 0,
+                 pinned INTEGER NOT NULL DEFAULT 0,
+                 vector BLOB NOT NULL
+             );
+             CREATE TABLE sources (
+                 id INTEGER PRIMARY KEY,
+                 entry_id INTEGER NOT NULL,
+                 provider TEXT NOT NULL,
+                 session_id TEXT NOT NULL,
+                 transcript_path TEXT NOT NULL,
+                 exchange_index INTEGER NOT NULL,
+                 recorded_at INTEGER NOT NULL,
+                 text TEXT NOT NULL,
+                 vector BLOB NOT NULL
+             );",
+        )
+        .unwrap();
+        let vec_blob = vector_to_blob(&vec![0.1_f32; EMBEDDING_DIMENSIONS]);
+        conn.execute(
+            "INSERT INTO entries (kind, title, body, created_at, reinforced_at, referenced_at, reference_count, recurrences, pinned, vector)
+             VALUES ('decision', 'Legacy brief title', 'Legacy body', 100, 100, 100, 1, 1, 1, ?1)",
+            rusqlite::params![vec_blob],
+        )
+        .unwrap();
+    }
+    let legacy_out = knowledge_brief_cli(
+        &legacy_proj_dir,
+        std::slice::from_ref(&legacy_proj),
+        &kn_root,
+        executable,
+    );
+    assert_eq!(legacy_out.code, 0);
+    assert!(
+        legacy_out.stdout.contains("Legacy brief title"),
+        "legacy DB fallback must return brief: {}",
+        legacy_out.stdout
+    );
+
+    // 2. Uncheckpointed WAL + external fresh-connection cache invalidation + BEGIN/ROLLBACK isolation
+    //    + non-unit DB vector < 1e-5 parity vs scalar cosine.
+    let proj_dir = root.join("wal-proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let proj = Project {
+        id: Uuid::new_v4(),
+        path: proj_dir.clone(),
+        name: "wal-proj".to_owned(),
+        added_at: 0,
+    };
+    let db_path = knowledge_database_path(&kn_root, proj.id);
+    let db1 = KnowledgeDatabase::open(&db_path).unwrap();
+    db1.set_enabled(true).unwrap();
+
+    let q_vec = embedder
+        .embed(&[query_input("wal and non unit vector check")])
+        .unwrap()
+        .pop()
+        .unwrap();
+    // Non-unit scaled vector (scale = 3.5) stored directly in DB.
+    let scaled_vec: Vec<f32> = q_vec.iter().map(|x| x * 3.5).collect();
+    let id1 = insert_entry_row(&db1, ("Entry one", "body one"), &scaled_vec, false);
+
+    // Warm search cache on db1 and verify < 1e-5 parity vs scalar cosine.
+    let hits1 = search_entries(&db1, &embedder, "wal and non unit vector check", 10).unwrap();
+    assert_eq!(hits1.len(), 1);
+    let expected_cos = cosine(&scaled_vec, &q_vec);
+    assert!(
+        (hits1[0].similarity - expected_cos).abs() < 1e-5,
+        "got {} vs scalar {}",
+        hits1[0].similarity,
+        expected_cos
+    );
+
+    // External writer via fresh connection (uncheckpointed WAL write while db1 holds connection).
+    let db2 = KnowledgeDatabase::open_existing(&db_path).unwrap().unwrap();
+    let id2 = insert_entry_row(
+        &db2,
+        ("WAL uncheckpointed entry", "body two"),
+        &scaled_vec,
+        false,
+    );
+    let hits2 = search_entries(&db1, &embedder, "wal and non unit vector check", 10).unwrap();
+    assert_eq!(hits2.len(), 2);
+    assert!(hits2.iter().any(|h| h.entry.id == id2));
+
+    let wal_brief =
+        knowledge_brief_cli(&proj_dir, std::slice::from_ref(&proj), &kn_root, executable);
+    assert_eq!(wal_brief.code, 0);
+    assert!(
+        wal_brief.stdout.contains("WAL uncheckpointed entry")
+            || wal_brief.stdout.contains("Entry one"),
+        "WAL brief must succeed: {}",
+        wal_brief.stdout
+    );
+
+    // BEGIN / ROLLBACK isolation (!is_autocommit()).
+    db1.connection_for_tests().execute_batch("BEGIN").unwrap();
+    let _temp_id = insert_entry_row(&db1, ("Uncommitted entry", "temp"), &scaled_vec, false);
+    let hits_txn = search_entries(&db1, &embedder, "wal and non unit vector check", 10).unwrap();
+    assert_eq!(hits_txn.len(), 3);
+    db1.connection_for_tests()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    let hits_after = search_entries(&db1, &embedder, "wal and non unit vector check", 10).unwrap();
+    assert_eq!(hits_after.len(), 2);
+    assert!(hits_after.iter().any(|h| h.entry.id == id1));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn perf_100x_m5_equivalence() {
+    use crate::i18n::with_test_language;
+
+    let root = temporary_directory("perf-100x-m5-eq");
+    let (mut app, _project_id, ids) = session_285_app(&root, &["m5-eq"]);
+    let sid = ids[0];
+    let cmd = "claude --dangerously-skip-permissions --model claude-opus-4-6";
+    {
+        let s = &mut app.store.sessions[0];
+        s.agent = "claude".to_owned();
+        s.agent_command = cmd.to_owned();
+        s.status = SessionStatus::Exited;
+        s.native_session_id = Some("native-eq".to_owned());
+        s.name = "repo · Claude Code".to_owned();
+        s.goal.clear();
+    }
+
+    // 1. with_test_language i18n label parity across Ja -> En -> Ko without stale cache leakage.
+    let (ja_labels, ja_hint) = with_test_language(Language::Ja, || {
+        (
+            carried_launch_option_labels("claude", cmd),
+            session_verb(&app.store.sessions[0], false).unwrap().hint,
+        )
+    });
+    let (en_labels, en_hint) = with_test_language(Language::En, || {
+        (
+            carried_launch_option_labels("claude", cmd),
+            session_verb(&app.store.sessions[0], false).unwrap().hint,
+        )
+    });
+    let (ko_labels, ko_hint) = with_test_language(Language::Ko, || {
+        (
+            carried_launch_option_labels("claude", cmd),
+            session_verb(&app.store.sessions[0], false).unwrap().hint,
+        )
+    });
+    assert!(!ja_labels.is_empty() && !en_labels.is_empty() && !ko_labels.is_empty());
+    assert_ne!(ja_labels, en_labels, "Ja and En option labels must differ");
+    assert_ne!(ja_hint, en_hint, "Ja and En resume hints must differ");
+    assert_ne!(en_hint, ko_hint, "En and Ko resume hints must differ");
+
+    // 2. agent_snapshot invalidation across session status, meter, and prompt turn mutations.
+    app.agent_snapshot_checked = None;
+    app.track_agent_snapshot(Instant::now());
+    let snap0 = app
+        .agent_snapshot_written
+        .clone()
+        .expect("initial snapshot");
+
+    // Mutation A: session status change (Exited -> Active).
+    app.store.sessions[0].status = SessionStatus::Active;
+    app.agent_snapshot_checked = None;
+    app.track_agent_snapshot(Instant::now());
+    let snap1 = app.agent_snapshot_written.clone().unwrap();
+    assert_ne!(snap1, snap0, "status change must invalidate agent_snapshot");
+    assert_eq!(
+        snap1,
+        serde_json::to_string(&app.agent_snapshot(0)).unwrap()
+    );
+
+    // Mutation B: meter context_percent change.
+    app.meter.by_session.insert(
+        sid,
+        SessionMeter {
+            last_context_tokens: 40_000,
+            context_window: Some(100_000),
+            ..SessionMeter::default()
+        },
+    );
+    app.agent_snapshot_checked = None;
+    app.track_agent_snapshot(Instant::now());
+    let snap2 = app.agent_snapshot_written.clone().unwrap();
+    assert_ne!(snap2, snap1, "meter change must invalidate agent_snapshot");
+    assert_eq!(
+        snap2,
+        serde_json::to_string(&app.agent_snapshot(0)).unwrap()
+    );
+
+    // Mutation C: prompt turn title change.
+    app.session_prompt_turns.insert(
+        sid,
+        vec![PromptTurn {
+            turn: 1,
+            prompt: "updated prompt turn title".to_owned(),
+            reply: None,
+            timestamp: Instant::now(),
+            line: 0,
+            completed: true,
+        }],
+    );
+    app.agent_snapshot_checked = None;
+    app.track_agent_snapshot(Instant::now());
+    let snap3 = app.agent_snapshot_written.clone().unwrap();
+    assert_ne!(
+        snap3, snap2,
+        "prompt turn change must invalidate agent_snapshot"
+    );
+    assert_eq!(
+        snap3,
+        serde_json::to_string(&app.agent_snapshot(0)).unwrap()
+    );
+
+    app.finish_agent_snapshot();
+    let _ = fs::remove_dir_all(&root);
+}
