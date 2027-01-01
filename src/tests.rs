@@ -64811,9 +64811,22 @@ pub(crate) fn a_running_session_stops_from_its_row() {
         stop.unwrap(),
         egui::PointerButton::Primary,
     );
+    assert_eq!(
+        app.pending_session_stop,
+        Some(first),
+        "行の停止ボタンで確認モーダルが開きません"
+    );
+    assert!(
+        !stop_was_requested(&app, first),
+        "確認前に停止が始まっています"
+    );
+    let modal_size = egui::vec2(900.0, 600.0);
+    let _ = session_stop_modal_texts(&mut app, &context, modal_size, Vec::new());
+    session_stop_modal_click(&mut app, &context, modal_size, "終了する");
+    assert_eq!(app.pending_session_stop, None);
     assert!(
         stop_was_requested(&app, first),
-        "行の停止ボタンで停止されません"
+        "確認後の停止ボタンで停止されません"
     );
     fs::remove_dir_all(&root).ok();
 }
@@ -64860,9 +64873,22 @@ pub(crate) fn a_session_rows_menus_offer_stop_and_remove() {
         stop.center(),
         egui::PointerButton::Primary,
     );
+    assert_eq!(
+        app.pending_session_stop,
+        Some(first),
+        "··· の「停止」で確認モーダルが開きません"
+    );
+    assert!(
+        !stop_was_requested(&app, first),
+        "確認前に停止が始まっています"
+    );
+    let modal_size = egui::vec2(900.0, 600.0);
+    let _ = session_stop_modal_texts(&mut app, &context, modal_size, Vec::new());
+    session_stop_modal_click(&mut app, &context, modal_size, "終了する");
+    assert_eq!(app.pending_session_stop, None);
     assert!(
         stop_was_requested(&app, first),
-        "··· の「停止」で停止されません"
+        "確認後の停止ボタンで停止されません"
     );
 
     // A right click on the row away from its title opens the same list, and
@@ -70551,7 +70577,7 @@ pub(crate) fn a_running_run_script_is_not_started_twice() {
         .split_once("self.running_run_session(wt_to_check)")
         .map(|(_, after)| after)
         .expect("メニューが実行中の実行スクリプトを確かめていません");
-    let stop = menu.find("self.stop_session(running)");
+    let stop = menu.find("self.request_stop_session(running)");
     let launch = menu.find("self.pending_run_script = Some(");
     assert!(
         matches!((stop, launch), (Some(stop), Some(launch)) if stop < launch),
@@ -156899,6 +156925,25 @@ fn dialogs_430() -> Vec<(&'static str, f32, DialogOpener430)> {
                 })),
             });
         }),
+        ("session-stop", DIALOG_WIDTH, |app, project| {
+            let id = Uuid::new_v4();
+            let mut session = test_session(id, SessionStatus::Active);
+            session.project_id = project.id;
+            session.agent = "claude".into();
+            session.name = "とても長いセッションタイトルの確認テスト".repeat(6);
+            session.branch = Some("feature/session-stop-confirmation-modal-with-long-name".into());
+            session.worktree_path = Some(project.path.clone());
+            session.native_session_id = Some(Uuid::new_v4().to_string());
+            app.store.sessions.push(session);
+            app.session_activity.insert(
+                id,
+                ActivityTracker {
+                    settled: Some(AgentActivity::Working),
+                    candidate: None,
+                },
+            );
+            app.pending_session_stop = Some(id);
+        }),
     ]
 }
 
@@ -174255,4 +174300,373 @@ pub(crate) fn perf_100x_m5_equivalence() {
 
     app.finish_agent_snapshot();
     let _ = fs::remove_dir_all(&root);
+}
+
+fn session_stop_modal_texts(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect, Color32)> {
+    let palette = app.store.theme.palette();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ctx| app.ui_session_stop_modal(ctx, palette),
+    );
+    frame_texts_262(&output)
+}
+
+fn session_stop_modal_click(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    label: &str,
+) {
+    let texts = session_stop_modal_texts(app, ctx, size, Vec::new());
+    let at = texts
+        .iter()
+        .find(|(text, _, _)| text == label)
+        .map(|(_, rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("「{label}」がありません: {texts:?}"));
+    for pressed in [true, false] {
+        let _ = session_stop_modal_texts(
+            app,
+            ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+pub(crate) fn session_stop_confirm_opens_modal_and_only_stops_on_confirm() {
+    let (mut app, project, root) = launch_screen_fixture("session-stop-flow");
+    let id = Uuid::new_v4();
+    let mut session = test_session(id, SessionStatus::Active);
+    session.project_id = project.id;
+    session.agent = "claude".into();
+    session.name = "確認対象セッション".into();
+    session.tmux_name = managed_tmux_name(id);
+    app.store.sessions.push(session);
+
+    let size = egui::vec2(1024.0, 720.0);
+    let ctx = egui::Context::default();
+
+    // Opening asks first and does not touch stop_session.
+    app.request_stop_session(id);
+    assert_eq!(app.pending_session_stop, Some(id));
+    assert!(!stop_was_requested(&app, id));
+    assert!(app.dialog_holds_answer());
+
+    // Clicking outside the card (scrim) leaves the dialog open.
+    let _ = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    for pressed in [true, false] {
+        let _ = session_stop_modal_texts(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(8.0, 8.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(8.0, 8.0),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    assert_eq!(app.pending_session_stop, Some(id));
+
+    // Cancel closes without stopping.
+    session_stop_modal_click(&mut app, &ctx, size, "キャンセル");
+    assert_eq!(app.pending_session_stop, None);
+    assert!(!stop_was_requested(&app, id));
+
+    // Escape closes without stopping.
+    app.request_stop_session(id);
+    let _ = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let _ = session_stop_modal_texts(
+        &mut app,
+        &ctx,
+        size,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.pending_session_stop, None);
+    assert!(!stop_was_requested(&app, id));
+
+    // Close icon (×) closes without stopping.
+    app.request_stop_session(id);
+    let _ = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let close_at = texts
+        .iter()
+        .find(|(text, _, _)| text == ICON_CLOSE)
+        .map(|(_, rect, _)| rect.center())
+        .expect("閉じるアイコンがありません");
+    for pressed in [true, false] {
+        let _ = session_stop_modal_texts(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(close_at),
+                egui::Event::PointerButton {
+                    pos: close_at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    assert_eq!(app.pending_session_stop, None);
+    assert!(!stop_was_requested(&app, id));
+
+    // Confirming closes the modal and starts stop_session.
+    app.request_stop_session(id);
+    session_stop_modal_click(&mut app, &ctx, size, "終了する");
+    assert_eq!(app.pending_session_stop, None);
+    assert!(stop_was_requested(&app, id));
+
+    // An already-pending cancellation retries directly without reopening the modal.
+    app.background_tasks.remove(&BackgroundKey::SessionStop(id));
+    if !app.store.pending_cancellations.contains(&id) {
+        app.store.pending_cancellations.push(id);
+    }
+    app.request_stop_session(id);
+    assert_eq!(app.pending_session_stop, None);
+    assert!(stop_was_requested(&app, id));
+
+    // Non-active session bypasses the modal and keeps the refusal notice.
+    app.background_tasks.remove(&BackgroundKey::SessionStop(id));
+    app.store.pending_cancellations.retain(|p| *p != id);
+    app.store.sessions[0].status = SessionStatus::Exited;
+    app.notice = None;
+    app.request_stop_session(id);
+    assert_eq!(app.pending_session_stop, None);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr(
+            "停止できるのは、実行中または停止保留中のセッションだけです。"
+        ))
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn session_stop_confirm_shows_contextual_warnings_and_resumability() {
+    let (mut app, project, root) = launch_screen_fixture("session-stop-warnings");
+    let size = egui::vec2(1024.0, 760.0);
+    let ctx = egui::Context::default();
+
+    let id = Uuid::new_v4();
+    let mut session = test_session(id, SessionStatus::Active);
+    session.project_id = project.id;
+    session.agent = "claude".into();
+    session.name = "作業中のAPI実装".into();
+    session.branch = Some("feature/api".into());
+    session.worktree_path = Some(project.path.clone());
+    session.native_session_id = Some(Uuid::new_v4().to_string());
+    let mut dep = test_session(Uuid::new_v4(), SessionStatus::Queued);
+    dep.project_id = project.id;
+    dep.depends_on.push(id);
+    app.store.sessions.push(session);
+    app.store.sessions.push(dep);
+    app.session_activity.insert(
+        id,
+        ActivityTracker {
+            settled: Some(AgentActivity::Working),
+            candidate: None,
+        },
+    );
+    app.listening_ports.push(AttributedPort {
+        port: port_262(12345, "node", 3000),
+        directory: Some(project.path.clone()),
+        root: Some(Arc::new(ports::PortRoot {
+            path: project.path.clone(),
+            spellings: vec![project.path.clone()],
+            project_id: project.id,
+            label: String::new(),
+        })),
+        process: None,
+    });
+    app.session_arrangement.pinned.push(id);
+    app.pending_session_stop = Some(id);
+
+    let _ = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let joined = texts
+        .iter()
+        .map(|(text, _, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "セッションを終了しますか？",
+        "作業中のAPI実装",
+        "作業中",
+        "feature/api",
+        "エージェントが応答を生成中です。終了すると進行中の処理が中断されます。",
+        ":3000",
+        "1 件",
+        "ピン留めされています",
+        "会話履歴は保存されており、あとから「履歴」から再開できます。",
+    ] {
+        assert!(
+            joined.contains(needle),
+            "モーダルに「{needle}」がありません:\n{joined}"
+        );
+    }
+
+    // Idle resumable CLI omits the interruption warning while keeping resumable info.
+    app.listening_ports.clear();
+    app.store.sessions.truncate(1);
+    app.session_arrangement.pinned.clear();
+    app.session_activity.insert(
+        id,
+        ActivityTracker {
+            settled: Some(AgentActivity::Idle),
+            candidate: None,
+        },
+    );
+    let _ = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    let idle_texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new())
+        .into_iter()
+        .map(|(t, _, _)| t)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !idle_texts.contains("進行中の処理が中断されます"),
+        "アイドル時は中断警告を出さないはずです:\n{idle_texts}"
+    );
+    assert!(idle_texts.contains("会話履歴は保存されており"));
+
+    // Plain terminal shows the plain-terminal aftermath note.
+    app.store.sessions[0].agent = "terminal".into();
+    app.store.sessions[0].native_session_id = None;
+    let term_texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new())
+        .into_iter()
+        .map(|(t, _, _)| t)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(term_texts.contains("ターミナルプロセスを終了します。"));
+
+    // Non-resumable CLI notes that it cannot be resumed from History.
+    app.store.sessions[0].agent = "claude".into();
+    app.store.sessions[0].native_session_id = None;
+    let no_id_texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new())
+        .into_iter()
+        .map(|(t, _, _)| t)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(no_id_texts.contains("会話 ID がないため履歴からは再開できません。"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn session_stop_confirm_auto_dismisses_when_session_ends_or_removed() {
+    let (mut app, project, root) = launch_screen_fixture("session-stop-dismiss");
+    let id = Uuid::new_v4();
+    let mut session = test_session(id, SessionStatus::Active);
+    session.project_id = project.id;
+    session.agent = "claude".into();
+    app.store.sessions.push(session);
+    let size = egui::vec2(900.0, 600.0);
+    let ctx = egui::Context::default();
+
+    // Session exits while modal is open.
+    app.pending_session_stop = Some(id);
+    app.store.sessions[0].status = SessionStatus::Exited;
+    let texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    assert_eq!(app.pending_session_stop, None);
+    assert!(texts.is_empty());
+
+    // Cancellation becomes pending while modal is open.
+    app.store.sessions[0].status = SessionStatus::Active;
+    app.pending_session_stop = Some(id);
+    app.store.pending_cancellations.push(id);
+    let texts = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+    assert_eq!(app.pending_session_stop, None);
+    assert!(texts.is_empty());
+
+    // Session is removed via cleanup_removed_session_state.
+    app.store.pending_cancellations.clear();
+    app.pending_session_stop = Some(id);
+    app.cleanup_removed_session_state(id);
+    assert_eq!(app.pending_session_stop, None);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+pub(crate) fn session_stop_confirm_renders_cleanly_in_all_themes_and_languages() {
+    let ctx = egui::Context::default();
+    let mut fonts = None;
+    let size = egui::vec2(760.0, 540.0);
+    for theme in [AppTheme::Dark, AppTheme::Light, AppTheme::HighContrast] {
+        for (lang, expected_title, expected_confirm) in [
+            (Language::Ja, "セッションを終了しますか？", "終了する"),
+            (Language::En, "End this session?", "End session"),
+            (Language::Ko, "세션을 종료할까요?", "종료"),
+        ] {
+            i18n::with_test_language(lang, || {
+                let (mut app, project, root) = launch_screen_fixture("session-stop-i18n");
+                app.store.theme = theme;
+                app.applied_terminal_font = fonts;
+                ctx.memory_mut(|memory| *memory = egui::Memory::default());
+                app.apply_appearance(&ctx);
+                fonts = app.applied_terminal_font;
+                let id = Uuid::new_v4();
+                let mut session = test_session(id, SessionStatus::Active);
+                session.project_id = project.id;
+                session.agent = "claude".into();
+                session.name = "Multi-language stop confirmation check".into();
+                session.worktree_path = Some(project.path.clone());
+                session.native_session_id = Some(Uuid::new_v4().to_string());
+                app.store.sessions.push(session);
+                app.session_activity.insert(
+                    id,
+                    ActivityTracker {
+                        settled: Some(AgentActivity::Working),
+                        candidate: None,
+                    },
+                );
+                app.pending_session_stop = Some(id);
+                let mut last = Vec::new();
+                for _ in 0..4 {
+                    last = session_stop_modal_texts(&mut app, &ctx, size, Vec::new());
+                }
+                let card = ctx
+                    .memory(|memory| memory.area_rect(egui::Id::unique("session-stop")))
+                    .expect("session-stop card not drawn");
+                assert!(
+                    card.left() >= 0.0 && card.right() <= size.x && card.bottom() <= size.y,
+                    "{theme:?} {lang:?}: card outside viewport: {card:?}"
+                );
+                assert!(
+                    last.iter().any(|(t, _, _)| t == expected_title),
+                    "{theme:?} {lang:?}: missing title {expected_title:?} in {last:?}"
+                );
+                assert!(
+                    last.iter().any(|(t, _, _)| t == expected_confirm),
+                    "{theme:?} {lang:?}: missing button {expected_confirm:?} in {last:?}"
+                );
+                let _ = fs::remove_dir_all(&root);
+            });
+        }
+    }
 }
