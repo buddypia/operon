@@ -176587,3 +176587,827 @@ pub(crate) fn keymap_467_settings_keys_ui_renders_cleanly_in_all_themes_and_lang
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// Helper for Change 473: drives `paint_terminal_grid` + `handle_terminal_grid_interaction`
+/// over a configurable grid width for plain URLs, wrapped URLs, OSC 8 hyperlinks,
+/// and mouse-tracking CLIs.
+struct UrlGridPane473 {
+    ctx: egui::Context,
+    engine: TerminalEngine,
+    cache: TerminalGridRenderCache,
+    tracker: TerminalClickTracker,
+    resolved: HashMap<String, Option<PathBuf>>,
+    grid: egui::Rect,
+    cell: egui::Vec2,
+    cols: u16,
+    tracks: bool,
+    has_focus: bool,
+    time: f64,
+    step: f64,
+    modifiers: egui::Modifiers,
+}
+
+impl UrlGridPane473 {
+    fn new(cols: u16, line: &str, tracks: bool) -> Self {
+        let mut engine = TerminalEngine::new(cols, 6, 5_000, false);
+        engine.feed(line.as_bytes());
+        if tracks {
+            engine.feed(ALL_MOTION_403.as_bytes());
+        }
+        let mut pane = Self {
+            ctx: terminal_grid_context(),
+            engine,
+            cache: TerminalGridRenderCache::default(),
+            tracker: TerminalClickTracker::default(),
+            resolved: HashMap::new(),
+            grid: egui::Rect::NOTHING,
+            cell: egui::Vec2::ZERO,
+            cols,
+            tracks,
+            has_focus: true,
+            time: 0.0,
+            step: 1.0 / 60.0,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pane.settle();
+        pane
+    }
+
+    fn settle(&mut self) {
+        self.tracker.forget_last_press();
+        self.time += 1.0;
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn at(&self, column: usize, row: f32) -> egui::Pos2 {
+        self.grid.min
+            + egui::vec2(
+                (column as f32 + 0.25) * self.cell.x,
+                (row + 0.5) * self.cell.y,
+            )
+    }
+
+    fn button(&self, pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> TerminalGridInteractionOutcome {
+        self.time += self.step;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 500.0),
+            )),
+            time: Some(self.time),
+            predicted_dt: self.step as f32,
+            events: [vec![egui::Event::ModifiersChanged(self.modifiers)], events].concat(),
+            ..Default::default()
+        };
+        let palette = AppTheme::default().palette();
+        let ctx = self.ctx.clone();
+        let mut outcome = None;
+        let _ = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(100.0);
+                let cell = terminal_cell_size(ui);
+                let paint = paint_terminal_grid(
+                    ui,
+                    &self.engine,
+                    egui::vec2(self.cols as f32 * cell.x + 24.0, 6.0 * cell.y),
+                    0.0,
+                    cell,
+                    true,
+                    true,
+                    "",
+                    TerminalSearchOverlay {
+                        matches: &[],
+                        current: None,
+                        scroll_to: None,
+                        palette,
+                    },
+                    &mut TerminalLinkOverlay {
+                        resolved: &self.resolved,
+                        unresolved: &mut Vec::new(),
+                        palette,
+                        raw_output: None,
+                    },
+                    AppTheme::default(),
+                    &mut self.cache,
+                    palette,
+                );
+                (self.grid, self.cell) = (paint.grid_rect, cell);
+                let id = egui::Id::unique("pane-473-url");
+                let response = ui.interact(paint.shown, id, egui::Sense::click_and_drag());
+                outcome = Some(handle_terminal_grid_interaction(
+                    ui,
+                    &response,
+                    id.with("scrollbar"),
+                    &paint,
+                    cell,
+                    &mut self.engine,
+                    &mut self.tracker,
+                    self.modifiers,
+                    self.modifiers.alt || self.modifiers.command,
+                    self.has_focus,
+                    None,
+                    self.tracks,
+                ));
+            });
+        });
+        outcome.expect("the pane is drawn")
+    }
+}
+
+/// Change 473: plain single tap on terminal URLs (plain, OSC 8, wrapped, and over
+/// mouse-tracking CLIs) opens the URL action menu consistently with file links,
+/// while preserving double-click selection, Alt/Cmd direct browser launch,
+/// drag forwarding, and accurate URL boundary extraction.
+#[test]
+fn terminal_url_473_grid_tap_opens_url_menu_for_plain_osc8_wrapped_and_mouse_cli() {
+    // 1. Plain single primary click on a raw URL opens `open_path_menu` with Url and focuses.
+    let mut pane = UrlGridPane473::new(60, "visit https://example.com/docs now", false);
+    pane.has_focus = false;
+    let on_url = pane.at(12, 0.0); // over "example"
+    pane.frame(vec![egui::Event::PointerMoved(on_url)]);
+    let down = pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let up = pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert!(down.should_focus || up.should_focus);
+    assert!(
+        matches!(
+            up.open_path_menu,
+            Some((TerminalTargetKind::Url(ref url), _)) if url == "https://example.com/docs"
+        ),
+        "single plain click on URL must set open_path_menu: {:?}",
+        up.open_path_menu
+    );
+    assert_eq!(up.open_target, None);
+
+    // 2. Rapid double-click on the URL selects text instead of opening the menu.
+    pane.has_focus = true;
+    pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let dbl_up = pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert!(
+        dbl_up.open_path_menu.is_none(),
+        "double-click on URL must NOT open the menu"
+    );
+    assert!(pane
+        .engine
+        .selected_text()
+        .is_some_and(|text| text.contains("example")));
+
+    // 3. Alt-click and Cmd-click still open the URL directly via `open_target`.
+    for mods in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        pane.settle();
+        pane.modifiers = mods;
+        pane.frame(vec![egui::Event::PointerMoved(on_url)]);
+        pane.frame(vec![pane.button(
+            on_url,
+            egui::PointerButton::Primary,
+            true,
+        )]);
+        let mod_up = pane.frame(vec![pane.button(
+            on_url,
+            egui::PointerButton::Primary,
+            false,
+        )]);
+        assert_eq!(
+            mod_up.open_target,
+            Some(TerminalTargetKind::Url("https://example.com/docs".into())),
+            "{mods:?}-click must still open URL directly"
+        );
+        assert!(mod_up.open_path_menu.is_none());
+    }
+    pane.modifiers = egui::Modifiers::NONE;
+
+    // 4. Right-click on the URL also emits `open_path_menu`.
+    pane.settle();
+    pane.frame(vec![egui::Event::PointerMoved(on_url)]);
+    pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Secondary,
+        true,
+    )]);
+    let right_up = pane.frame(vec![pane.button(
+        on_url,
+        egui::PointerButton::Secondary,
+        false,
+    )]);
+    assert!(matches!(
+        right_up.open_path_menu,
+        Some((TerminalTargetKind::Url(ref url), _)) if url == "https://example.com/docs"
+    ));
+
+    // 5. OSC 8 hyperlink single tap opens the URL menu for its hidden URI.
+    let mut osc_pane = UrlGridPane473::new(
+        60,
+        "see \x1b]8;;https://example.com/osc8\x07Open Docs\x1b]8;;\x07 ok",
+        false,
+    );
+    let on_osc = osc_pane.at(6, 0.0); // over "Open Docs"
+    osc_pane.frame(vec![egui::Event::PointerMoved(on_osc)]);
+    osc_pane.frame(vec![osc_pane.button(
+        on_osc,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let osc_up = osc_pane.frame(vec![osc_pane.button(
+        on_osc,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert!(
+        matches!(
+            osc_up.open_path_menu,
+            Some((TerminalTargetKind::Url(ref url), _)) if url == "https://example.com/osc8"
+        ),
+        "single plain click on OSC 8 hyperlink must open URL menu: {:?}",
+        osc_up.open_path_menu
+    );
+
+    // 6. Soft-wrapped URL across two rows: clicking the wrapped second row opens the full URL menu.
+    let wrapped_url = "https://example.com/very/long/wrapped/path";
+    let mut wrap_pane = UrlGridPane473::new(24, wrapped_url, false);
+    let on_row1 = wrap_pane.at(5, 1.0);
+    wrap_pane.frame(vec![egui::Event::PointerMoved(on_row1)]);
+    wrap_pane.frame(vec![wrap_pane.button(
+        on_row1,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let wrap_up = wrap_pane.frame(vec![wrap_pane.button(
+        on_row1,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert!(
+        matches!(
+            wrap_up.open_path_menu,
+            Some((TerminalTargetKind::Url(ref url), _)) if url == wrapped_url
+        ),
+        "single plain click on wrapped URL continuation must open full URL menu: {:?}",
+        wrap_up.open_path_menu
+    );
+
+    // 7. Mouse-tracking CLI (Claude Code / Codex): plain click on URL uses `Press::Undecided`
+    //    (does not leak mouse press/release to the CLI) and opens the menu, while a drag
+    //    starting on the URL promotes to `Press::Program`.
+    let mut mouse_pane = UrlGridPane473::new(
+        60,
+        "visit https://example.com/cli now\r\nrow 1\r\nrow 2",
+        true,
+    );
+    let link_pos = mouse_pane.at(12, 0.0);
+    mouse_pane.frame(vec![egui::Event::PointerMoved(link_pos)]);
+    let p_down = mouse_pane.frame(vec![mouse_pane.button(
+        link_pos,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let p_up = mouse_pane.frame(vec![mouse_pane.button(
+        link_pos,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert_eq!(
+        p_down.reports, "",
+        "press on URL must wait as Press::Undecided"
+    );
+    assert_eq!(
+        p_up.reports, "",
+        "plain click on URL must not leak mouse reports to CLI"
+    );
+    assert!(
+        matches!(
+            p_up.open_path_menu,
+            Some((TerminalTargetKind::Url(ref url), _)) if url == "https://example.com/cli"
+        ),
+        "plain click on URL over mouse-tracking CLI must open menu: {:?}",
+        p_up.open_path_menu
+    );
+
+    mouse_pane.settle();
+    let drag_end = mouse_pane.at(20, 2.0);
+    mouse_pane.frame(vec![egui::Event::PointerMoved(link_pos)]);
+    let d_down = mouse_pane.frame(vec![mouse_pane.button(
+        link_pos,
+        egui::PointerButton::Primary,
+        true,
+    )]);
+    let d_move = mouse_pane.frame(vec![egui::Event::PointerMoved(drag_end)]);
+    let d_up = mouse_pane.frame(vec![mouse_pane.button(
+        drag_end,
+        egui::PointerButton::Primary,
+        false,
+    )]);
+    assert_eq!(d_down.reports, "");
+    assert!(
+        d_move.reports.contains("\x1b[<0;") && d_move.reports.contains("\x1b[<32;"),
+        "drag starting on URL must promote Press::Undecided -> Press::Program: {:?}",
+        d_move.reports
+    );
+    assert!(d_up.reports.contains("\x1b[<0;") && d_up.reports.ends_with('m'));
+    assert!(d_up.open_path_menu.is_none());
+
+    // 8. URL boundary extraction in backticks, CJK brackets, box drawing, and Markdown links.
+    for (input, expected) in [
+        ("`https://example.com/code`", "https://example.com/code"),
+        (
+            "`https://example.com/code`を参照",
+            "https://example.com/code",
+        ),
+        (
+            "「https://example.com/ja」を開いて",
+            "https://example.com/ja",
+        ),
+        ("│https://example.com/box│", "https://example.com/box"),
+        (
+            "[docs](https://example.com/md)を見る",
+            "https://example.com/md",
+        ),
+        (
+            "see https://en.wikipedia.org/wiki/Rust_(programming_language) ok",
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        ),
+        ("local http://[::1]:8080/api ready", "http://[::1]:8080/api"),
+    ] {
+        let urls: Vec<String> = terminal_targets(input)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                TerminalTargetKind::Url(u) => Some(u),
+                TerminalTargetKind::Path { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            urls,
+            vec![expected.to_owned()],
+            "unexpected URL extraction for {input:?}"
+        );
+    }
+}
+
+/// Change 473: terminal URL action menu renders consistently across languages,
+/// executes Operon Browser / default browser / copy actions, rejects dangerous
+/// schemes, cleans up on close/session removal, hides native overlays while open,
+/// works in the fallback `ui_terminal_pane`, and offers URL actions in
+/// `ui_terminal_context_menu` when a URL is selected.
+#[test]
+fn terminal_url_473_menu_renders_actions_fallback_pane_and_context_menu() {
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, _project_path, mut app, project, session_id) =
+            terminal_293_fixture("t473-url-menu");
+        app.suppress_system_actions_for_test = true;
+        let url = "https://example.com/docs/guide?tab=1";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+
+        let run_menu = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_terminal_path_menu(ui, session_id);
+                    });
+                },
+            )
+        };
+        let click_label = |app: &mut OperonApp, label: &str| {
+            let _ = run_menu(app, Vec::new());
+            let out = run_menu(app, Vec::new());
+            let rects = drawn_text_rects(&out, |t| t.contains(label));
+            assert!(
+                !rects.is_empty(),
+                "expected menu label {label:?} to be rendered"
+            );
+            let pos = rects[0].center();
+            let _ = run_menu(app, vec![egui::Event::PointerMoved(pos)]);
+            let _ = run_menu(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ = run_menu(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+
+        // 1. Opening URL menu renders badge, host title, full URL, and all 3 actions.
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Url(url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        // Existing path-menu invariant: `terminal_path_menu` stays None for URLs.
+        assert_eq!(app.terminal_path_menu, None);
+
+        let _ = run_menu(&mut app, Vec::new());
+        let output = run_menu(&mut app, Vec::new());
+        for expected in [
+            "URL",
+            "example.com",
+            url,
+            "Operon ブラウザで開く",
+            "既定のブラウザで開く",
+            "URL をコピー",
+        ] {
+            assert!(
+                !drawn_text_rects(&output, |t| t.contains(expected)).is_empty(),
+                "missing URL menu text {expected:?}"
+            );
+        }
+
+        // 2. While URL menu is open, native WebView overlays are suppressed.
+        let dummy_tab = Uuid::new_v4();
+        app.frame_webview_requests
+            .push(crate::app::browser::FrameWebViewRequest {
+                tab_id: dummy_tab,
+                rect: egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(400.0, 300.0)),
+                target: crate::app::browser::WebViewTarget::Url(url.into()),
+                zoom: 1.0,
+                local_preview: false,
+                find_open: false,
+            });
+        app.sync_native_overlays(&ctx);
+        assert!(
+            !app.visible_webviews.contains(&dummy_tab),
+            "native webview overlay must hide while URL menu is open"
+        );
+
+        // 3. Clicking "Operon ブラウザで開く" opens a WorkspaceTab::Browser in the session's project.
+        app.select_session(session_id);
+        click_label(&mut app, "Operon ブラウザで開く");
+        let browser_tab = app
+            .browser
+            .tabs
+            .iter()
+            .find(|t| t.current_url == url)
+            .expect("URL must open in Operon Browser tab");
+        assert_eq!(browser_tab.project, project.id);
+        assert_eq!(
+            app.workspace.active(),
+            Some(&WorkspaceTab::Browser(browser_tab.id))
+        );
+        let after_operon = run_menu(&mut app, Vec::new());
+        assert!(
+            drawn_text_rects(&after_operon, |t| t.contains("Operon ブラウザで開く")).is_empty(),
+            "URL menu must close after choosing an action"
+        );
+
+        // 4. Clicking "既定のブラウザで開く" dispatches external browser action.
+        app.recorded_system_actions.clear();
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Url(url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        click_label(&mut app, "既定のブラウザで開く");
+        assert_eq!(
+            app.recorded_system_actions,
+            vec![("ブラウザで開く".to_owned(), None)]
+        );
+
+        // 5. Clicking "URL をコピー" copies URL and shows notice.
+        app.notice = None;
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Url(url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        click_label(&mut app, "URL をコピー");
+        assert_eq!(app.notice.as_deref(), Some("URL をコピーしました。"));
+
+        // 6. Dangerous schemes are rejected and never open the URL menu.
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "-flag"] {
+            app.clear_terminal_path_menu();
+            app.open_terminal_path_menu(
+                session_id,
+                &TerminalTargetKind::Url(bad.into()),
+                Some(egui::pos2(140.0, 160.0)),
+            );
+            let out = run_menu(&mut app, Vec::new());
+            assert!(
+                drawn_text_rects(&out, |t| t.contains("Operon ブラウザで開く")).is_empty(),
+                "disallowed URL {bad:?} must not open URL menu"
+            );
+        }
+
+        // 7. Escape closes the URL menu; switching between path and URL menus is mutually exclusive.
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Path {
+                path: "src/lib.rs".into(),
+                line: None,
+            },
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        assert!(app.terminal_path_menu.is_some());
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Url(url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        assert_eq!(
+            app.terminal_path_menu, None,
+            "opening URL menu must clear any open path menu"
+        );
+        let _ = run_menu(&mut app, Vec::new());
+        let _ = run_menu(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let after_esc = run_menu(&mut app, Vec::new());
+        assert!(
+            drawn_text_rects(&after_esc, |t| t.contains("Operon ブラウザで開く")).is_empty(),
+            "Escape must close URL menu"
+        );
+
+        // 8. Removing the session closes its open URL menu.
+        app.open_terminal_path_menu(
+            session_id,
+            &TerminalTargetKind::Url(url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        app.store
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .unwrap()
+            .status = SessionStatus::Exited;
+        app.remove_session_record(session_id);
+        let after_remove = run_menu(&mut app, Vec::new());
+        assert!(
+            drawn_text_rects(&after_remove, |t| t.contains("Operon ブラウザで開く")).is_empty(),
+            "remove_session_record must clear an open URL menu"
+        );
+
+        // 9. Projectless session: "Operon ブラウザで開く" falls back to Browser Hub instead of failing.
+        let hub_sid = Uuid::new_v4();
+        let mut orphan_session = test_session(hub_sid, SessionStatus::Active);
+        orphan_session.project_id = Uuid::nil();
+        app.store.projects.clear();
+        app.store.sessions.push(orphan_session);
+        app.selected_project = None;
+        app.selected_session = Some(hub_sid);
+        let hub_url = "https://example.com/hub";
+        app.open_terminal_path_menu(
+            hub_sid,
+            &TerminalTargetKind::Url(hub_url.into()),
+            Some(egui::pos2(140.0, 160.0)),
+        );
+        let run_hub_menu = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_terminal_path_menu(ui, hub_sid);
+                    });
+                },
+            )
+        };
+        let _ = run_hub_menu(&mut app, Vec::new());
+        let hub_out = run_hub_menu(&mut app, Vec::new());
+        let btn_pos =
+            drawn_text_rects(&hub_out, |t| t.contains("Operon ブラウザで開く"))[0].center();
+        let _ = run_hub_menu(&mut app, vec![egui::Event::PointerMoved(btn_pos)]);
+        let _ = run_hub_menu(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: btn_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run_hub_menu(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: btn_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.page, Page::Browser);
+        assert_eq!(
+            app.browser_hub.active().map(|t| t.current_url.as_str()),
+            Some(hub_url)
+        );
+
+        fs::remove_dir_all(&root).ok();
+    });
+
+    // 10. Fallback `ui_terminal_pane` (non-live) single-click on URL opens URL menu,
+    //     and `ui_terminal_context_menu` shows URL actions when a URL is selected.
+    crate::i18n::with_test_language(Language::Ja, || {
+        let (root, _project_path, mut app, _project, session_id) =
+            terminal_293_fixture("t473-fallback-and-ctx");
+        let session = app
+            .store
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .unwrap();
+        let fallback_url = "https://example.com/fallback";
+        let palette = app.store.theme.palette();
+        app.terminal_layouts.insert(
+            session_id,
+            terminal_line_layouts(&format!("visit {fallback_url}"), palette),
+        );
+
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let run_pane = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_terminal_pane(ui, &session, false);
+                    });
+                },
+            )
+        };
+        let init_out = run_pane(&mut app, Vec::new());
+        let url_rects = drawn_text_rects(&init_out, |t| t.contains(fallback_url));
+        assert!(
+            !url_rects.is_empty(),
+            "fallback terminal pane must render the URL line"
+        );
+        // Aim at the right half of the text rect, squarely over `https://example.com/fallback`.
+        let r = url_rects[0];
+        let click_pos = egui::pos2(r.left() + r.width() * 0.65, r.center().y);
+        let _ = run_pane(&mut app, vec![egui::Event::PointerMoved(click_pos)]);
+        let _ = run_pane(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run_pane(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let after_click = run_pane(&mut app, Vec::new());
+        assert!(
+            !drawn_text_rects(&after_click, |t| t.contains("Operon ブラウザで開く")).is_empty(),
+            "single plain click on URL in fallback ui_terminal_pane must open URL menu"
+        );
+
+        // Selected URL in `ui_terminal_context_menu` offers all 3 URL actions.
+        app.clear_terminal_path_menu();
+        let sel_url = "https://example.com/selected";
+        use alacritty_terminal::{index::Side, selection::SelectionType};
+        app.pty_terminals
+            .ensure_static(session_id, 1, &format!("{sel_url}\n"), (60, 4));
+        app.pty_terminals.with_engine(session_id, |engine| {
+            let start = engine.viewport_to_point(0, 0);
+            let end = engine.viewport_to_point(0, sel_url.len() - 1);
+            engine.start_selection(start, Side::Left, SelectionType::Simple);
+            engine.update_selection(end, Side::Right);
+        });
+        assert_eq!(
+            app.pty_terminals.selected_text(session_id).as_deref(),
+            Some(sel_url)
+        );
+        app.terminal_context_menu = Some((session_id, egui::pos2(200.0, 200.0)));
+        let run_ctx_menu = |app: &mut OperonApp, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.ui_terminal_context_menu(ui, session_id, true);
+                    });
+                },
+            )
+        };
+        let _ = run_ctx_menu(&mut app, Vec::new());
+        let ctx_out = run_ctx_menu(&mut app, Vec::new());
+        for expected in [
+            "Operon ブラウザで開く",
+            "既定のブラウザで開く",
+            "URL をコピー",
+            "コピー",
+        ] {
+            assert!(
+                !drawn_text_rects(&ctx_out, |t| t == expected).is_empty(),
+                "context menu for selected URL must show {expected:?}"
+            );
+        }
+
+        fs::remove_dir_all(&root).ok();
+    });
+
+    // 11. English and Korean translations render in the URL menu.
+    for (lang, expected_labels) in [
+        (
+            Language::En,
+            [
+                "Open in Operon Browser",
+                "Open in default browser",
+                "Copy URL",
+            ],
+        ),
+        (
+            Language::Ko,
+            ["Operon 브라우저로 열기", "기본 브라우저로 열기", "URL 복사"],
+        ),
+    ] {
+        crate::i18n::with_test_language(lang, || {
+            let (root, _project_path, mut app, _project, session_id) =
+                terminal_293_fixture("t473-i18n");
+            app.open_terminal_path_menu(
+                session_id,
+                &TerminalTargetKind::Url("https://example.com/i18n".into()),
+                Some(egui::pos2(120.0, 120.0)),
+            );
+            let ctx = egui::Context::default();
+            configure_macos_fonts(&ctx, TerminalFont::default());
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let mut draw = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            app.ui_terminal_path_menu(ui, session_id);
+                        });
+                    },
+                )
+            };
+            let _ = draw();
+            let out = draw();
+            for label in expected_labels {
+                assert!(
+                    !drawn_text_rects(&out, |t| t.contains(label)).is_empty(),
+                    "missing {lang:?} URL menu label {label:?}"
+                );
+            }
+            fs::remove_dir_all(&root).ok();
+        });
+    }
+}

@@ -92,21 +92,18 @@ impl TerminalPathAction {
 
 /// Actions offered for terminal URL links (`http://`, `https://`, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum TerminalUrlAction {
     OpenInOperonBrowser,
     OpenInDefaultBrowser,
     CopyUrl,
 }
 
-#[allow(dead_code)]
 pub(crate) const TERMINAL_URL_ACTIONS: [TerminalUrlAction; 3] = [
     TerminalUrlAction::OpenInOperonBrowser,
     TerminalUrlAction::OpenInDefaultBrowser,
     TerminalUrlAction::CopyUrl,
 ];
 
-#[allow(dead_code)]
 impl TerminalUrlAction {
     pub(crate) fn icon(self) -> &'static str {
         match self {
@@ -123,6 +120,20 @@ impl TerminalUrlAction {
             Self::CopyUrl => tr("URL をコピー"),
         }
     }
+}
+
+/// Short host/authority heading for a terminal URL menu card.
+fn terminal_url_title(url: &str) -> String {
+    let stripped = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    stripped
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| url.to_owned())
 }
 
 /// Ordered action menu items for `path`. When `!in_project`, Operon-internal
@@ -550,29 +561,48 @@ impl OperonApp {
         }
     }
 
+    pub(crate) fn terminal_link_menu_open(&self) -> bool {
+        self.terminal_path_menu.is_some() || self.terminal_url_menu.is_some()
+    }
+
     pub(crate) fn clear_terminal_path_menu(&mut self) {
         self.terminal_path_menu = None;
+        self.terminal_url_menu = None;
         self.terminal_path_menu_at = None;
         self.terminal_path_menu_line = None;
         self.terminal_path_menu_just_opened = false;
     }
 
-    /// A secondary or plain click on a target: a path that resolves gets the menu,
-    /// placed at `pointer`. A URL gets nothing new.
+    /// A secondary or plain single click on a link target: a path that resolves
+    /// opens the file action menu and an allowed `http://`/`https://` URL opens
+    /// the URL action menu, both placed at `pointer`.
     pub(crate) fn open_terminal_path_menu(
         &mut self,
         session_id: Uuid,
         kind: &TerminalTargetKind,
         pointer: Option<egui::Pos2>,
     ) {
-        let TerminalTargetKind::Path { path, line } = kind else {
-            return;
-        };
-        if let Some(resolved) = self.resolve_session_terminal_file_for(session_id, path) {
-            self.terminal_path_menu = Some((session_id, resolved));
-            self.terminal_path_menu_at = pointer;
-            self.terminal_path_menu_line = *line;
-            self.terminal_path_menu_just_opened = true;
+        match kind {
+            TerminalTargetKind::Path { path, line } => {
+                if let Some(resolved) = self.resolve_session_terminal_file_for(session_id, path) {
+                    self.terminal_url_menu = None;
+                    self.terminal_path_menu = Some((session_id, resolved));
+                    self.terminal_path_menu_at = pointer;
+                    self.terminal_path_menu_line = *line;
+                    self.terminal_path_menu_just_opened = true;
+                }
+            }
+            TerminalTargetKind::Url(url) => {
+                let trimmed = url.trim();
+                if !sys::is_allowed_external_url(trimmed) {
+                    return;
+                }
+                self.terminal_path_menu = None;
+                self.terminal_path_menu_line = None;
+                self.terminal_url_menu = Some((session_id, trimmed.to_owned()));
+                self.terminal_path_menu_at = pointer;
+                self.terminal_path_menu_just_opened = true;
+            }
         }
     }
 
@@ -605,20 +635,29 @@ impl OperonApp {
     }
 
     /// Execute an action from a terminal URL menu.
-    #[allow(dead_code)]
     pub(crate) fn apply_terminal_url_action(
         &mut self,
         ctx: &egui::Context,
+        session_id: Uuid,
         url: &str,
         action: TerminalUrlAction,
     ) {
         match action {
             TerminalUrlAction::OpenInOperonBrowser => {
-                self.open_url_in_operon_browser(None, url);
+                let project = self
+                    .workspace_tab_project(&WorkspaceTab::Session(session_id))
+                    .filter(|id| !id.is_nil() && self.store.projects.iter().any(|p| p.id == *id));
+                if project.or_else(|| self.browser_project()).is_some() {
+                    self.open_url_in_operon_browser(project, url);
+                } else {
+                    self.open_url_in_browser_hub(url, None, None, Some(session_id), false, false);
+                }
             }
             TerminalUrlAction::OpenInDefaultBrowser => {
                 let owned = url.to_owned();
-                self.request_system_action(tr("ブラウザで開く"), move || open_url(&owned));
+                self.request_system_action_for_path(tr("ブラウザで開く"), None, move || {
+                    open_url(&owned)
+                });
             }
             TerminalUrlAction::CopyUrl => {
                 ctx.copy_text(url.to_owned());
@@ -753,9 +792,10 @@ impl OperonApp {
         }
     }
 
-    /// The menu a tap or right-click on a path opens, at the pointer.
+    /// The menu a tap or right-click on a path or URL opens, at the pointer.
     pub(crate) fn ui_terminal_path_menu(&mut self, ui: &mut egui::Ui, session_id: Uuid) {
         let Some((owner, path)) = self.terminal_path_menu.clone() else {
+            self.ui_terminal_url_menu(ui, session_id);
             return;
         };
         if owner != session_id {
@@ -895,6 +935,138 @@ impl OperonApp {
         });
         if let Some(action) = chosen {
             self.apply_terminal_path_action(ui.ctx(), session_id, &path, action);
+        }
+        if terminal_path_menu_closes(chosen.is_some(), escape_pressed, pressed_outside) {
+            self.clear_terminal_path_menu();
+        }
+    }
+
+    fn ui_terminal_url_menu(&mut self, ui: &mut egui::Ui, session_id: Uuid) {
+        let Some((owner, url)) = self.terminal_url_menu.clone() else {
+            return;
+        };
+        if owner != session_id {
+            return;
+        }
+        let just_opened = std::mem::take(&mut self.terminal_path_menu_just_opened);
+        let palette = self.store.theme.palette();
+        let title = terminal_url_title(&url);
+
+        let screen = ui.ctx().content_rect();
+        let menu_width = 276.0_f32.min((screen.width() - 2.0 * SPACE_SM).max(160.0));
+        let est_height = (68.0 + TERMINAL_URL_ACTIONS.len() as f32 * (CONTROL_HEIGHT + 2.0) + 18.0)
+            .min((screen.height() - 2.0 * SPACE_SM).max(80.0));
+        let clamped_pos = self.terminal_path_menu_at.map(|at| {
+            let max_x = (screen.right() - menu_width - SPACE_SM).max(screen.left() + SPACE_SM);
+            let max_y = (screen.bottom() - est_height - SPACE_SM).max(screen.top() + SPACE_SM);
+            egui::pos2(
+                at.x.clamp(screen.left() + SPACE_SM, max_x),
+                at.y.clamp(screen.top() + SPACE_SM, max_y),
+            )
+        });
+
+        let mut chosen = None;
+        let frame = egui::Frame::window(ui.style())
+            .fill(palette.raised)
+            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+            .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
+            .inner_margin(egui::Margin::same(SPACE_SM as i8));
+        let mut window = egui::Window::new(tr("URL の操作"))
+            .id(egui::Id::unique(("terminal-url-menu", session_id)))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .constrain_to(screen)
+            .frame(frame);
+        if let Some(at) = clamped_pos {
+            window = window.fixed_pos(at);
+        }
+        let shown = window.show(ui.ctx(), |ui| {
+            let inner_width = (menu_width - 2.0 * SPACE_SM).max(140.0);
+            ui.set_min_width(inner_width);
+            ui.set_max_width(inner_width);
+            ui.spacing_mut().item_spacing.y = SPACE_XS;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                ui.label(
+                    RichText::new(ICON_WEB)
+                        .size(14.0)
+                        .color(palette.accent_text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(palette.card)
+                        .stroke(egui::Stroke::new(1.0_f32, palette.border_subtle))
+                        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("URL")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(palette.text_muted),
+                            );
+                        });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&title)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(palette.text_strong),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+            ui.add(
+                egui::Label::new(RichText::new(&url).size(11.5).color(palette.text_muted))
+                    .truncate(),
+            );
+            ui.separator();
+
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (idx, action) in TERMINAL_URL_ACTIONS.iter().copied().enumerate() {
+                    if idx > 0 && action == TerminalUrlAction::CopyUrl {
+                        ui.separator();
+                    }
+                    let is_primary = idx == 0;
+                    let ink = if is_primary {
+                        palette.accent_text
+                    } else {
+                        palette.link
+                    };
+                    let mut button =
+                        egui::Button::new(menu_item_text(action.icon(), action.label(), ink))
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                            .min_size(egui::vec2(ui.available_width(), CONTROL_HEIGHT));
+                    if is_primary {
+                        button = button.fill(palette.selection.gamma_multiply(0.55));
+                    }
+                    let response = ui.add(button);
+                    paint_button_focus(ui, &response, palette);
+                    if response.clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+        });
+        let menu_rect = shown.map(|shown| shown.response.rect);
+        let (escape_pressed, pressed_outside) = ui.input(|input| {
+            let pressed_outside = !just_opened
+                && input.pointer.primary_pressed()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|at| menu_rect.is_some_and(|rect| !rect.contains(at)));
+            (input.key_pressed(egui::Key::Escape), pressed_outside)
+        });
+        if let Some(action) = chosen {
+            self.apply_terminal_url_action(ui.ctx(), session_id, &url, action);
         }
         if terminal_path_menu_closes(chosen.is_some(), escape_pressed, pressed_outside) {
             self.clear_terminal_path_menu();

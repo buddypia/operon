@@ -6435,9 +6435,7 @@ impl OperonApp {
                     // says "open this", which is the gesture the screen was agreed on.
                     if let Some(kind) = hovered_target.clone() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        if self.terminal_path_menu.is_none()
-                            && matches!(kind, TerminalTargetKind::Path { .. })
-                        {
+                        if !self.terminal_link_menu_open() {
                             terminal_response
                                 .clone()
                                 .on_hover_text(tr("クリックでメニュー / ⌘クリックで開く"));
@@ -6453,7 +6451,6 @@ impl OperonApp {
                                 && !modifiers.ctrl
                                 && !terminal_response.double_clicked()
                                 && !terminal_response.triple_clicked()
-                                && matches!(kind, TerminalTargetKind::Path { .. })
                             {
                                 let pointer = ui.input(|input| input.pointer.interact_pos());
                                 self.open_terminal_path_menu(session_id, &kind, pointer);
