@@ -3572,16 +3572,37 @@ pub(crate) fn hook_conversation(payload: &serde_json::Value) -> Option<String> {
     )
 }
 
+/// The root conversation a child agent's event belongs to (Antigravity CLI).
+/// `agy` scrubs `parentConversationId` as internal-only before running hooks
+/// while keeping `rootConversationId` on every subagent and swarm worker event
+/// (change 472).
+pub(crate) fn hook_root_conversation(payload: &serde_json::Value) -> Option<String> {
+    payload_string(payload, &["rootConversationId", "root_conversation_id"])
+}
+
 /// What the person asked, as the event that opens a turn tells it.
 pub(crate) fn hook_prompt(payload: &serde_json::Value) -> Option<&str> {
     let said = |key: &&str| payload.get(key).and_then(serde_json::Value::as_str);
     ["prompt", "user_prompt", "query"].iter().find_map(said)
 }
 
-/// Whether a subagent or a teammate sent this. Their events carry the child's
-/// id; the lead's never do.
+/// Whether a subagent, teammate, or swarm worker sent this.
+///
+/// Claude Code sets `agent_id` on child events. Antigravity CLI gives every
+/// subagent and swarm worker a `conversationId` of its own while keeping the
+/// top-level conversation in `rootConversationId` (and may also set
+/// `parentConversationId`).
 pub(crate) fn is_child_event(payload: &serde_json::Value) -> bool {
-    payload.get("agent_id").is_some_and(|id| !id.is_null())
+    if payload.get("agent_id").is_some_and(|id| !id.is_null()) {
+        return true;
+    }
+    if payload_string(payload, &["parentConversationId", "parent_conversation_id"]).is_some() {
+        return true;
+    }
+    match (hook_root_conversation(payload), hook_conversation(payload)) {
+        (Some(root), Some(conversation)) => root != conversation,
+        _ => false,
+    }
 }
 
 fn says(payload: &serde_json::Value, key: &str) -> bool {
@@ -3653,13 +3674,15 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
     // A child must not own the row its parent is drawn on. Its tool events are
     // read for the one thing that stops both: a question put to the person.
     let child = is_child_event(payload);
-    if child
-        && !(event.source == CliProvider::Claude
-            && matches!(
-                event.event.as_str(),
-                "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
-            ))
-    {
+    let child_allowed = match event.source {
+        CliProvider::Claude => matches!(
+            event.event.as_str(),
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
+        ),
+        CliProvider::Gemini => matches!(event.event.as_str(), "PreToolUse" | "PostToolUse"),
+        _ => false,
+    };
+    if child && !child_allowed {
         return None;
     }
     let tool = payload_string(payload, &["tool_name", "name"]).or_else(|| {
@@ -3692,10 +3715,25 @@ pub(crate) fn normalise_hook_event(event: &HookEvent) -> Option<HookReading> {
         CliProvider::Codex if matches!(event.event.as_str(), "PreToolUse" | "PostToolUse") => {
             (payload_string(payload, &["tool_use_id"]), None)
         }
+        CliProvider::Gemini if matches!(event.event.as_str(), "PreToolUse" | "PostToolUse") => {
+            let id = payload
+                .get("toolCall")
+                .and_then(|call| payload_string(call, &["id", "call_id"]));
+            let call = tool.as_deref().zip(id.as_deref()).map(|(name, id)| {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                name.hash(&mut hasher);
+                id.hash(&mut hasher);
+                hasher.finish()
+            });
+            (id, call)
+        }
         _ => (None, None),
     };
-    let tool_finished = matches!(event.source, CliProvider::Claude | CliProvider::Codex)
-        && matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure");
+    let tool_finished = matches!(
+        event.source,
+        CliProvider::Claude | CliProvider::Codex | CliProvider::Gemini
+    ) && matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure");
     let prompted = event.event == "UserPromptSubmit"
         && !payload_string(payload, &["prompt"])
             .is_some_and(|prompt| prompt.starts_with(CLAUDE_TASK_NOTIFICATION_PREFIX));
@@ -4078,6 +4116,7 @@ pub(crate) fn apply_hook_reading(
             background: parent.map_or(reading.background, |status| status.background),
             end: match reading.activity {
                 AgentActivity::Idle => TurnEnd::Told,
+                _ if reading.child => parent.map_or(TurnEnd::Stop, |status| status.end),
                 _ if reading.turn_paused || reading.step_ended && paused => TurnEnd::StopOrScreen,
                 _ => TurnEnd::Stop,
             },

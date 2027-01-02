@@ -753,7 +753,8 @@ fn read_antigravity(rows: &[&str]) -> Option<ScreenState> {
     if listed {
         return Some(ScreenState::Hidden);
     }
-    let (top, _) = composer?;
+    let (top, bottom) = composer?;
+    let below = &rows[bottom + 1..];
     // The key hint says `esc to cancel` only while nothing is typed, and gives
     // way to this once a message is queued behind the turn.
     let hinted = below.iter().any(|row| {
@@ -766,10 +767,98 @@ fn read_antigravity(rows: &[&str]) -> Option<ScreenState> {
         .rev()
         .find(|row| at_edge(row) && !row.starts_with(['▸', '⚠']))
         .is_some_and(|row| row.starts_with(is_braille));
-    Some(if hinted || running {
+    // Subagents (`/teamwork`, `/boost`, `invoke_subagent`) and swarms (`/swarm`)
+    // keep running in the active-items tray and footer below the composer after
+    // the parent pauses on `? for shortcuts` (change 472).
+    let agents = antigravity_active_agents(below);
+    Some(if hinted || running || agents {
         ScreenState::Working
     } else {
         ScreenState::Ready
+    })
+}
+
+/// Whether Antigravity CLI's area under the composer shows running subagents or
+/// an active swarm:
+///
+/// ```text
+///   ● Agent(teamwork_orchestrator: Orchestrator) · Gemini Hydrogen  Waiting for subagents · 12m
+///   ● Swarm(parser rewrite)  @worker: running tests · 4 posts  alt+b board
+///   ? for shortcuts        auto · Gemini Neon · xhigh · 3 subagents · /agents
+/// ```
+///
+/// Finished tray rows (`Done`, `Killed`, `Error:`, `· worked `, `✓ done`,
+/// `dismiss`) and background shell tasks (`task(s) · /tasks`) do not count.
+fn antigravity_active_agents(below: &[&str]) -> bool {
+    below.iter().any(|row| {
+        let trimmed = row.trim_start_matches(['❯', '▸', '▾', ' ', '\u{a0}']);
+        antigravity_agent_row_running(trimmed)
+            || antigravity_swarm_row_running(trimmed)
+            || antigravity_footer_has_subagents(trimmed)
+    })
+}
+
+fn antigravity_agent_row_running(row: &str) -> bool {
+    let Some(rest) = row.strip_prefix("● Agent(") else {
+        return false;
+    };
+    if rest.contains(" · worked ") {
+        return false;
+    }
+    let Some((_, tail)) = rest.split_once(')') else {
+        // Narrow pane truncated before `)`: still an active tray item.
+        return true;
+    };
+    let status = tail
+        .split_once("  ")
+        .map_or(tail, |(_, after)| after)
+        .trim_start()
+        .split("  ")
+        .next()
+        .unwrap_or("")
+        .split(" · ")
+        .next()
+        .unwrap_or("")
+        .trim();
+    !matches!(status, "Done" | "Killed") && !status.starts_with("Error:")
+}
+
+fn antigravity_swarm_row_running(row: &str) -> bool {
+    let Some(rest) = row
+        .strip_prefix("● Swarm(")
+        .or_else(|| row.strip_prefix("● Swarm "))
+    else {
+        return false;
+    };
+    let lower = rest.to_ascii_lowercase();
+    if lower.contains("✓ done") || lower.ends_with(" dismiss") {
+        return false;
+    }
+    if let Some((_, tail)) = rest.split_once(')') {
+        let status = tail.trim_start().split("  ").next().unwrap_or("").trim();
+        if status.eq_ignore_ascii_case("done") {
+            return false;
+        }
+    }
+    true
+}
+
+fn antigravity_footer_has_subagents(row: &str) -> bool {
+    if !row.contains("/agents") {
+        return false;
+    }
+    row.split(" · ").any(|segment| {
+        let mut parts = segment.split_whitespace().rev();
+        let Some(unit) = parts.next() else {
+            return false;
+        };
+        if !matches!(unit, "subagent" | "subagents") {
+            return false;
+        }
+        parts
+            .next()
+            .and_then(|count| count.parse::<u32>().ok())
+            .is_some_and(|count| count > 0)
     })
 }
 
