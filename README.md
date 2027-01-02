@@ -31,14 +31,20 @@ mobile web app, and the iPhone and iPad app speak English, Japanese, and Korean.
   of Claude Code, Codex, Antigravity, OpenCode, and Grok Build, each in its own git
   worktree and branch, then compare the results and merge the one you want.
 - **You review before anything ships.** Stage or discard single hunks, leave notes
-  on lines and send them back in one message, then commit, push, and open the
-  pull request. Operon has no force push.
-- **A conversation can change CLI.** Hand off from Claude Code to Codex, or to
-  any other built-in agent, without running a model to build the summary.
-- **Your iPhone is a remote.** Answer prompts and type into live terminals over
-  an end-to-end encrypted relay that you host yourself. It is off by default.
-- **You see what is left.** The toolbar shows the remaining plan quota of each
-  account, read from local files with no network request.
+  on diff lines or pull in failing PR CI logs and review threads to send back to
+  an agent, then commit, push, and open the pull request. Operon has no force push.
+- **Files, rich previews, and a browser stay in the same window.** Inspect logs up
+  to 64 MiB, binaries up to 512 MiB, Markdown with Mermaid diagrams and LaTeX math,
+  CSV/JSON/PDF/media/archives, and local HTML in a built-in `WKWebView` browser.
+- **A conversation can change CLI.** Hand off from Claude Code, Codex, Antigravity,
+  or OpenCode to any built-in agent without running a model, or switch with one
+  click when a plan hits its usage limit.
+- **Your iPhone and iPad are a remote.** Answer prompts, inspect files, check plan
+  quotas, and type into live terminals over an end-to-end encrypted relay that you
+  host yourself. It is off by default.
+- **You see what is left.** The toolbar shows each account's 5-hour and 7-day
+  remaining plan quotas with exact local reset times, read from local files with no
+  network request.
 
 ## Screenshots
 
@@ -50,7 +56,7 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | ![A Claude Code session waiting on a permission prompt, with the session column and the side panel](docs/images/02-needs-you.png) | ![Two agents of one project side by side in split tab groups](docs/images/07-split.png) |
 | **Needs you** — a waiting permission prompt is detected and the session is counted under Needs you. | **Side by side** — drag a tab to an edge to watch up to four panes at once. |
 | ![Uncommitted diff with word-level highlights and per-hunk stage and discard](docs/images/04-diff.png) | ![The new-session sheet: agent, parallel run, account, model, request, and where to work](docs/images/06-new-session.png) |
-| **Diff review** — every hunk can be staged or discarded on its own. | **New session** (`⌘N`) — agent, account, model, and a request built from templates, GitHub issues, or `@` context. |
+| **Diff review** — every hunk can be staged or discarded on its own. | **New session** (`⌘N`) — agent, account, model, and a request built from templates, workflow playbooks, GitHub issues, or `@` context. |
 | ![A Claude Code session in its own git worktree: the live terminal beside the file tree](docs/images/03-session-claude.png) | ![Search & actions palette with the main actions and their keys](docs/images/05-palette.png) |
 | **Live session** — the real tmux terminal, with files, conversation, and changes beside it. | **Search & actions** (`⌘K`) — actions, sessions, projects, files, and symbols. |
 
@@ -59,11 +65,11 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | Requirement | Notes |
 | --- | --- |
 | macOS 12 or later | Apple Silicon or Intel |
-| Rust toolchain | Only to build from source: install with [rustup](https://rustup.rs/) |
+| Rust toolchain (1.100.0 or later) | Only to build from source: install with [rustup](https://rustup.rs/) |
 | CMake and Xcode Command Line Tools | Only to build from source: `brew install cmake` and `xcode-select --install` |
 | tmux | Required to launch sessions: `brew install tmux` |
 | At least one agent CLI | `claude`, `codex`, `agy`, `opencode`, or `grok` on `PATH`, or any custom command |
-| gh (optional) | For pull requests and issues |
+| gh (optional) | For pull requests, CI/review feedback, and issues |
 
 ## Getting started
 
@@ -81,9 +87,10 @@ cargo run --release
 ```
 
 The first-run screen shows whether tmux and your agent CLIs are ready and links
-to setup help when something is missing. Add a project folder with `⌘O`, then
-start a session with `⌘N`. Quit any installed build before running from source,
-and vice versa: only one copy may use the session index.
+to setup help when something is missing. Add a project folder with `⌘O` (or
+create a folderless project by name that runs in `~` and can be linked to a
+folder later), then start a session with `⌘N`. Quit any installed build before
+running from source, and vice versa: only one copy may use the session index.
 
 To build `dist/Operon.app` instead, run `bash scripts/package-macos.sh`
 ([details](#build-and-release-channels)).
@@ -95,14 +102,16 @@ To build `dist/Operon.app` instead, run `bash scripts/package-macos.sh`
 | Claude Code | `claude` | Hooks | ✓ | ✓ | ✓ | Plan, API |
 | Codex CLI | `codex` | Hooks | ✓ | ✓ | ✓ | Plan, API |
 | Antigravity CLI | `agy` | Hooks | ✓ | ✓ | ✓ | API |
-| Grok Build | `grok` | Hooks | — | ✓ | — | Plan, API |
 | OpenCode | `opencode` | Plugin | ✓ | ✓ | — | Plan, API |
+| Grok Build | `grok` | Hooks | — | ✓ | — | Plan, API |
 | Custom | any command | Screen | — | — | — | — |
 
 Hooks are small entries that Operon adds to a CLI's own settings when you turn
 them on; OpenCode gets a small plugin that does the same. They report working,
 waiting, and finished directly; turning the switch off removes exactly what was
-added. Without them, Operon reads the terminal screen.
+added. Without them, Operon reads the terminal screen. OpenCode conversations
+are read from its local SQLite database; Grok Build does not store assistant
+replies locally, so it is resume and handoff-destination only.
 
 ## Features
 
@@ -110,31 +119,48 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 
 ### Sessions and supervision
 
-- **One column for everything.** Projects, project groups, and their live
-  sessions, arranged by drag and drop. A status tile counts the sessions that
-  need you; in **History** they are pinned above the projects, longest wait
-  first, with a one-line reply field.
+- **One column for everything.** Projects, project groups, folderless projects,
+  and their live sessions, arranged by drag and drop. Mark projects and groups
+  with 144 illustrations, 168 tintable symbols, or your own image plus an accent
+  color (synced to iPhone and iPad). A status tile counts the sessions that need
+  you; in **History** they are pinned above the projects, longest wait first,
+  with a one-line reply field.
+- **Instant jump and focus.** Clicking a macOS notification (which names the
+  group and project) or jumping from `⌘J`, `⌘K`, Home, or a tab immediately
+  focuses the terminal and scrolls the session row to the top of the left column.
 - **Filters.** Three toggles in the session column's header — **要対応**, **実行中**, **アイドル** —
   (**Needs you**, **Running**, and **Idle** in English) show live counts, and a
   segment below them narrows by CLI.
 - **Native terminal.** Mouse selection, `⌘C`, `⌘F` search through the scrollback,
-  links that open with `⌘`-click, and file paths: click one for a menu of what to
-  do with it, or `⌘`-click to open it in the editor at the right line.
+  `⌘`-click links, and file path detection across live working-directory changes,
+  dotfiles and extensionless files (`.gitignore`, `Makefile`), quoted or spaced
+  paths, `#L` anchors, `file://` URLs, and soft-wrapped lines. Click a path for a
+  file-type menu, or `⌘`-click to open it at the line.
 - **Launch exactly what you mean.** Pick the model, permission mode, reasoning
   effort, and switches from each CLI's own list. Options that skip permission
-  checks need your explicit agreement before launch.
-- **Queue and broadcast.** Start a session after another finishes, or send one line
-  to the idle agents you tick.
+  checks need your explicit agreement before launch. The `⌘N` template menu
+  groups project templates (`.operon/prompts/*.md`), 4 common templates, and 5
+  workflow playbooks (design interview, root-cause debugging, minimal change,
+  independent verification, and capturing learnings) with hover previews.
+- **Queue, broadcast, and safe stops.** Start a session after another finishes,
+  or send one line to the idle agents you tick (Operon re-checks each pane's
+  live state before sending). Stopping any active session from the UI opens a
+  confirmation dialog showing its state, open ports, queued dependents, and
+  whether its conversation can be resumed.
 - **Automatic restore.** A session that crashes in an open tab restarts by itself.
   If it keeps crashing, Operon waits 15, 30, 60, 120, and 240 seconds between
   attempts, then stops and tells you.
-- **Runtime meter.** Context use, prompt-cache hits, and estimated API cost for
-  Claude Code and Codex sessions, plus a 7-day comparison on the home page.
+- **Runtime meter and plan quotas.** Context use, prompt-cache hits, and
+  estimated API cost for Claude Code and Codex sessions (plus a 7-day comparison
+  on Home). The toolbar shows 5-hour and 7-day plan remaining windows with local
+  reset times and an account detail popover, read locally with no network calls.
 - **Several accounts per CLI.** Keep work and personal logins apart, and bind an
   account to a project or a group. API keys stay in the macOS Keychain or an
-  environment variable.
+  environment variable and are passed to `tmux` via stdin rather than process
+  arguments.
 - **Your keys.** Shortcuts live in `keybindings.json`, and `⌘K` lists the main
-  actions with their current keys.
+  actions with their current keys (`⌘1`–`⌘3` switch Home, Project, and Sessions;
+  `⌘4` opens an empty web page tab beside your sessions).
 
 ### Git, review, and worktrees
 
@@ -143,66 +169,116 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
 - **Notes to the agent.** Write on a diff line; one action sends every note in the
   project to the running agent with file and line. Nothing is sent while that
   agent is in the middle of a turn.
-- **Commit what you ticked.** Choose files, write the message or have a local CLI
-  draft it, then push. Push refuses when the remote has moved on.
+- **Commit what you ticked.** Stage or discard individual hunks, choose files,
+  write the message or have a local CLI draft it, then push. Push refuses when
+  the remote has moved on.
 - **Worktrees end to end.** Create one from the mainline, prepare it with
   `.operon/setup.sh`, run it with `.operon/run.sh`, and land it with
   `git merge --no-ff`. A conflict rolls the merge back.
 - **Checkpoints.** With status hooks on, every request in a worktree session
   snapshots the files first, and you can roll back to one of the latest five.
-- **GitHub through `gh`.** Create a pull request, see review and CI status, and
-  start a session from an issue.
+- **GitHub through `gh`.** Create a pull request, see review and CI status, start
+  a session from an issue, and pick failing CI checks (with tail log excerpts)
+  and unresolved review threads from the **PR** tab to send to a running agent.
+  Resolved, outdated, and bot comments are hidden by default, and external text
+  is wrapped in untrusted-data boundaries.
 - **Dev servers by folder.** Each session shows the ports its own folder listens on,
   which session started each server, and a stop button.
-- **Built-in editor.** Syntax highlighting, rendered Markdown, and a refusal to
-  overwrite a file that an agent changed after you opened it.
+
+### Files, rich viewers, and built-in browser
+
+- **Safe built-in editor.** Line numbers, syntax highlighting, side-by-side diff
+  and commit annotations, 2-second external-change detection, and a refusal to
+  overwrite any file an agent modified after you opened it (editable up to
+  128 KiB).
+- **Extended Markdown.** GFM tables, task checkboxes, footnotes, relative inline
+  images, live side-by-side edit and preview (`Split`), and offline pure-Rust
+  **Mermaid** diagrams and **LaTeX** math rendering.
+- **Large files and standard formats.** Streaming paged read-only text up to
+  64 MiB and a 16-byte **Hex/ASCII** inspector up to 512 MiB; structured trees
+  and validation for JSON, JSONL, YAML, TOML, and XML; virtualized CSV/TSV
+  tables; standalone `.diff` and `.patch` views; raster images (PNG, JPEG, WebP,
+  GIF, BMP, ICO up to 10 MiB) and SVG vectors; native macOS PDF viewing and
+  search (PDFKit); native audio/video playback (AVFoundation/AVKit); and safe
+  ZIP/TAR/GZ archive inspection with path-traversal and 100× inflation guards.
+- **Unified file menu and detached windows.** Right-clicking a file in the file
+  tree, search results, terminal-touched files, or the Changes tab opens one
+  consistent menu: open in Operon, open in a **new detached window**, open in a
+  right split, preview, view diff, show in Finder, open in an external editor,
+  or copy path or name.
+- **Built-in browser tabs (`⌘4`).** Local HTML files and URLs opened in Operon
+  appear as `WKWebView` tabs right beside your sessions and files, supporting
+  drag, split (including side-by-side pages), `⌘W`, and `⇧⌘T` (`⌘4` opens an
+  empty tab to type an address in). Local HTML previews are isolated with
+  non-persistent storage and JavaScript disabled, with URL scheme allowlisting,
+  history, zoom, and find-in-page.
 
 ### Handoff between CLIs
 
-- Hand a Claude Code, Codex, or Antigravity conversation to any built-in agent, or
-  fork it within the same CLI. The original conversation is not changed.
+- Hand a Claude Code, Codex, Antigravity, or OpenCode conversation to any built-in
+  agent, or fork it within the same CLI. The original conversation is not changed.
 - The bundle holds the first request, recent turns, and the last 3 tool results,
   each shortened to at most 1,000 characters with errors kept. It is built by
   rule, so no model runs and no tokens are spent.
-- Resume past conversations in their original CLI, and search local Claude and
-  Codex history in full text.
+- **One-click switch at a plan limit.** When an account reaches its quota window,
+  an inline banner in the session header offers a zero-token handoff to another
+  installed CLI or account with remaining quota while preserving locked
+  project/group account bindings and worktree paths.
+- Resume past conversations in their original CLI, and search local Claude Code
+  and Codex history in full text.
 
 ### Project knowledge (opt-in)
 
-- Turns a project's conversations into short notes on decisions, causes and fixes,
-  procedures, cautions, and facts, each linked to its source and marked verified
-  or unconfirmed.
+- Turns conversations from Claude Code, Codex, Antigravity, and OpenCode into
+  short notes on decisions, causes and fixes, procedures, cautions, and facts,
+  each linked to its source and marked verified or unconfirmed, shown as a list
+  or a 2D map.
 - Search by meaning runs on your Mac's GPU with
   [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (one 310 MB
   download). At most 30 summary calls a day go to a CLI you already use.
 - With status hooks on, new Claude Code and Codex sessions receive the titles of
   up to 10 relevant notes. Agents can search the rest with
   `"$OPERON_EXECUTABLE" knowledge search "query" --json`.
+- **Promote notes to project rules.** Recurring, verified, or pinned notes are
+  surfaced as rule proposals. Nothing is written to the repository until you
+  review and apply them in the confirmation modal, targeting `AGENTS.md`
+  (optionally linked from `CLAUDE.md` via `@AGENTS.md`) or
+  `.operon/prompts/<slug>.md`.
 
 ### iPhone and mobile remote (opt-in)
 
-- **Two clients.** A native [iPhone app](ios/README.md) (iOS 17 or later, built with
-  Xcode) and a mobile web app served by your relay.
+- **Two clients.** A native [iPhone and iPad app](ios/README.md) (iOS 17 or later,
+  built with Xcode) and a mobile web app served by your relay. Both speak
+  English, Japanese, and Korean.
 - **What you can do.** In both clients, see sessions in the Mac's tab order, answer
   prompts and send instructions, watch the terminal live, and preview files of the
-  session folder. With full control you can also type into the terminal. The
-  iPhone app also shows groups and projects, sends slash commands with one tap,
-  draws the terminal in color, and with full control starts, stops and archives
-  sessions and restarts failed or lost ones.
-- **On iPhone and iPad**, recognize projects and groups by the icons and colors
-  you chose on your Mac. Filter by status and CLI, then tap a tab to switch
-  sessions. On a wide iPad, keep the list next to your conversation.
+  session folder (end-to-end encrypted, even with read-only permission). With full
+  control you can also type into the terminal.
+- **Native iPhone and iPad experience.** Recognize projects and groups by the icons
+  and colors set on your Mac, filter by status and CLI, inspect and refresh Mac
+  AI plan quotas and token usage, run CLI slash commands from a searchable sheet
+  or radial `+` menu, pick models from a searchable picker, scroll full-screen
+  CLIs with two fingers and auto-load older scrollback, select and copy text or
+  paste multiple lines safely, and redraw only changed terminal rows. With full
+  control, start, rename, archive, stop, and restart sessions right from tabs or
+  rows. On a wide iPad, keep the list next to your conversation.
 - **How it is protected.** Your Mac only makes an outbound connection on port 443.
-  Traffic is end-to-end encrypted with P-256 and AES-256-GCM, and pairing uses a
-  single-use QR code that expires after 300 seconds. By default, API keys and
-  tokens that match known patterns are masked before they leave the Mac
+  Traffic is end-to-end encrypted with P-256 and AES-256-GCM; once paired on the
+  latest version, reconnects mix a pairing-derived secret into session keys so
+  recorded traffic stays closed even if P-256 key exchange is broken later (re-pair
+  with a new QR code to activate). Pairing uses a single-use QR code expiring
+  after 300 seconds, keys are zeroized in memory, secrets are masked before
+  leaving the Mac, and remote file reads enforce `O_NOFOLLOW` containment while
+  blocking `.env`, private keys, and system or credential folders
   ([protocol](docs/REMOTE_PROTOCOL.md)).
 - **How you stay in control.** Three permission levels (read-only, chat and approve,
   full control), **Revoke** for each device, and **Disconnect all now**, which
   closes every connection and turns remote access off.
 - **Your own relay.** Deploy it to Cloudflare Workers with
   `cd relay && npm ci --ignore-scripts && npx cf login && npm run deploy`
-  ([relay guide](relay/README.md)).
+  ([relay guide](relay/README.md)). Fresh deploys fail closed until owner login
+  is configured, `previewUrls: false` is permanently enforced, and custom domains
+  automatically disable `workers.dev`.
 
 ### Agents that direct agents
 
@@ -222,19 +298,25 @@ yet. These limits are guardrails, not a security boundary: an agent allowed to r
 
 ### Safety and limits
 
-- One Operon process owns the session index at a time. Updates are atomic, and an
-  index written by a newer version is left untouched.
-- Closing a tab leaves its agent running. Removing a session or a project never
-  deletes your files.
-- By default, Operon stops sessions that have been unused for 24 hours and
-  removes the records of sessions that ended more than 7 days ago. Sessions that
-  are pinned, working, unread, running a server, in need of you, or waited for by
-  a queued session are not stopped, nor are open agent sessions that cannot be
-  resumed; conversation history, worktrees, and files are not touched (**Settings → Data and recovery →
-  Automatic session cleanup**).
+- One Operon process owns the session index at a time. Updates are atomic, an
+  index written by a newer version is left untouched, local data and managed
+  account directories use private `0700`/`0600` permissions, and API key
+  resolution fails closed.
+- Closing a tab leaves an agent running (closing a plain shell waiting at its
+  prompt stops it). Removing a session or a project never deletes your files, and
+  stopping a running session from the UI asks for confirmation first.
+- By default, Operon stops and removes unused sessions after 6 hours of
+  inactivity and removes ended session records older than 1 day. **Sessions shown
+  in the left session list are excluded by default** (opt in under **Settings →
+  Data and recovery → Automatic session cleanup**). Pinned, working,
+  command-running, server-owning, queued-target, and open non-resumable custom
+  sessions are kept; native CLI conversation history, worktrees, and files are
+  never deleted.
 - Large inputs are capped, and the app says so: the folder picker reads at most
-  5,000 directory entries of one folder, files over 128 KiB open read-only up to
-  8 MiB, and long diffs are marked as truncated.
+  5,000 directory entries of one folder, files up to 128 KiB are editable,
+  larger text opens read-only in a streaming viewer up to 64 MiB, binaries
+  inspect in Hex/ASCII up to 512 MiB, images preview up to 10 MiB, and long
+  diffs are marked as truncated.
 - Three themes, including high contrast. Automated tests hold text contrast to WCAG
   2.1 AA ([`DESIGN.md`](DESIGN.md)).
 
@@ -291,7 +373,8 @@ hook settings alone; its own sessions still report to it.
 ## Privacy
 
 - **Operon itself** sends no telemetry and needs no account. Its data stays in
-  `~/Library/Application Support/com.local.operon/`.
+  `~/Library/Application Support/com.local.operon/` with owner-only (`0700`/`0600`)
+  permissions.
 - **Agents are separate tools** and may send project content to their provider.
   Review each agent's permission and sandbox mode before launch.
 - **Handoff archives** hold original transcripts, which can include sensitive
@@ -302,15 +385,16 @@ hook settings alone; its own sessions still report to it.
   to `AGENTS.md` (optionally linked from `CLAUDE.md` via `@AGENTS.md`) or
   `.operon/prompts/<slug>.md`. The model is downloaded once from huggingface.co.
   Exchanges chosen for a summary go to the provider of the CLI that writes it.
-- **Remote access** connects only to the relay URL you set. The relay sees
-  ciphertext and routing hashes, not your content.
+- **Remote access** connects only to the relay URL you set. The relay fails closed
+  until owner login is configured, and sees ciphertext and routing hashes, not
+  your content.
 
 ## Documentation
 
 | Document | What it covers |
 | --- | --- |
 | [User manual](docs/MANUAL.md) | Daily use, shortcuts, settings, data locations, troubleshooting |
-| [iPhone app](ios/README.md) | Features and installation with Xcode (Japanese) |
+| [iPhone & iPad app](ios/README.md) | Features and installation with Xcode (Japanese) |
 | [Relay](relay/README.md) | Deploying and operating your own relay |
 | [Remote protocol](docs/REMOTE_PROTOCOL.md) | The encryption and message format |
 | [Changelog](CHANGELOG.md) | What changed |
