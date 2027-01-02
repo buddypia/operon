@@ -110,7 +110,7 @@ impl OperonApp {
     /// shortcut typed into the label any more. That was a place the application
     /// told a person which key to press and was under no obligation to be
     /// right; the chord is now read from the map the frame loop listens with.
-    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 14] {
+    pub(crate) fn palette_actions() -> [(&'static str, &'static str, &'static str); 15] {
         [
             (
                 "New session",
@@ -134,6 +134,7 @@ impl OperonApp {
                 tr(action_label("page.browser")),
                 "page.browser",
             ),
+            ("Open Visual Inspector", tr("UI インスペクタを開く"), ""),
             (
                 "Open Settings",
                 tr(action_label("page.settings")),
@@ -495,6 +496,7 @@ impl OperonApp {
             PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
             PaletteKind::Action("Open Browser") => self.open_browser_hub(),
+            PaletteKind::Action("Open Visual Inspector") => self.open_visual_inspector_tab(None),
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
             PaletteKind::Action("Add a project") => self.choose_project_folder(),
             PaletteKind::Action("Scan a workspace") => self.choose_workspace_folder(),
@@ -6708,10 +6710,12 @@ impl OperonApp {
         let sessions = &self.store.sessions;
         let documents = &self.open_documents;
         let pages = &self.browser.tabs;
+        let visual_tabs = &self.visual_inspector.tabs;
         self.workspace.retain(|tab| match tab {
             WorkspaceTab::Session(id) => sessions.iter().any(|s| s.id == *id),
             WorkspaceTab::Document(id) => documents.iter().any(|d| d.id() == *id),
             WorkspaceTab::Browser(id) => pages.iter().any(|page| page.id == *id),
+            WorkspaceTab::VisualInspector(id) => visual_tabs.iter().any(|t| t.id == *id),
         });
         self.workspace_editor_caches
             .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
@@ -7059,6 +7063,21 @@ impl OperonApp {
                                                 .selectable(false),
                                             );
                                         }
+                                        if let WorkspaceTab::VisualInspector(id) = tab {
+                                            let capturing = self.visual_inspector.tabs.iter().any(|t| t.id == *id && t.capturing);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(if capturing { ICON_PENDING } else { ICON_PREVIEW })
+                                                        .size(12.0)
+                                                        .color(if active {
+                                                            palette.selected_secondary_ink()
+                                                        } else {
+                                                            palette.text_muted
+                                                        }),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        }
                                         let editing = matches!(tab, WorkspaceTab::Session(id)
                                             if self.renaming_session == Some(*id) && self.rename_in_workspace_tab);
                                         if editing {
@@ -7295,6 +7314,9 @@ impl OperonApp {
                     }
                 }
                 Some(WorkspaceTab::Browser(id)) => self.ui_browser_tab(&mut pane, id, palette),
+                Some(WorkspaceTab::VisualInspector(id)) => {
+                    self.ui_visual_inspector_tab(&mut pane, id, palette)
+                }
                 None => {}
             }
             // egui's clip does not reach a native view: in a short pane its least
@@ -8240,6 +8262,17 @@ impl OperonApp {
                     page.title.clone()
                 };
                 (title, Some(address), false)
+            }
+            WorkspaceTab::VisualInspector(id) => {
+                let Some(tab) = self.visual_inspector.tab(*id) else {
+                    return Default::default();
+                };
+                let title = tab
+                    .selected_target
+                    .as_ref()
+                    .map(VisualTargetKind::display_label)
+                    .unwrap_or_else(|| tr("UI インスペクタ").to_owned());
+                (title.clone(), Some(title), false)
             }
         }
     }

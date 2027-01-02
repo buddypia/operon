@@ -194,6 +194,10 @@ fn hash_workspace_tabs(tabs: &WorkspaceTabs, h: &mut impl Hasher) {
                     2u8.hash(h);
                     id.hash(h);
                 }
+                WorkspaceTab::VisualInspector(id) => {
+                    3u8.hash(h);
+                    id.hash(h);
+                }
             }
         }
     }
@@ -740,7 +744,9 @@ impl OperonApp {
         for (tabs, _) in self.project_workspaces.values_mut() {
             tabs.retain(|tab| match tab {
                 WorkspaceTab::Session(id) => session_ids.contains(id),
-                WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => true,
+                WorkspaceTab::Document(_)
+                | WorkspaceTab::Browser(_)
+                | WorkspaceTab::VisualInspector(_) => true,
             });
         }
         self.session_arrangement
@@ -1007,7 +1013,9 @@ impl OperonApp {
                     .iter()
                     .filter_map(|tab| match tab {
                         WorkspaceTab::Session(id) => Some(*id),
-                        WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
+                        WorkspaceTab::Document(_)
+                        | WorkspaceTab::Browser(_)
+                        | WorkspaceTab::VisualInspector(_) => None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -1769,6 +1777,12 @@ impl OperonApp {
                 .iter()
                 .find(|page| page.id == *id)
                 .map(|page| page.project),
+            WorkspaceTab::VisualInspector(id) => self
+                .visual_inspector
+                .tabs
+                .iter()
+                .find(|tab| tab.id == *id)
+                .map(|tab| tab.project),
         }
     }
 
@@ -1920,7 +1934,9 @@ impl OperonApp {
                 .into_iter()
                 .filter_map(|tab| match tab {
                     WorkspaceTab::Session(id) => Some(id),
-                    WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
+                    WorkspaceTab::Document(_)
+                    | WorkspaceTab::Browser(_)
+                    | WorkspaceTab::VisualInspector(_) => None,
                 })
                 .collect()
         } else {
@@ -1956,7 +1972,7 @@ impl OperonApp {
                 self.touch_document_lru(id);
                 self.evict_inactive_document_caches();
             }
-            WorkspaceTab::Browser(_) => {
+            WorkspaceTab::Browser(_) | WorkspaceTab::VisualInspector(_) => {
                 if let Some(project) = self.workspace_tab_project(tab) {
                     self.switch_workspace_project(project);
                     self.workspace.open(tab.clone());
@@ -1989,6 +2005,9 @@ impl OperonApp {
         }
         if let WorkspaceTab::Browser(id) = tab {
             self.close_browser_tab(*id);
+        }
+        if let WorkspaceTab::VisualInspector(id) = tab {
+            self.close_visual_inspector_tab(*id);
         }
         let group_id = self
             .workspace
@@ -2148,6 +2167,25 @@ impl OperonApp {
                         }
                     }
                     self.show_browser_tab(*id);
+                }
+                WorkspaceTab::VisualInspector(id) => {
+                    if !self.visual_inspector.reopen_tab(*id) {
+                        continue;
+                    }
+                    if let Some(project) = self.workspace_tab_project(&tab) {
+                        self.switch_workspace_project(project);
+                        if let Some(group_id) = remembered_group {
+                            if self
+                                .workspace
+                                .groups
+                                .iter()
+                                .any(|group| group.id == group_id)
+                            {
+                                self.workspace.focused = Some(group_id);
+                            }
+                        }
+                    }
+                    self.show_visual_inspector_tab(*id);
                 }
             }
             return;

@@ -76,6 +76,7 @@
 - `src/ui/session_tree.rs::workspace_session_rank` and `sort_workspace_sessions` are the one order; `sort_column_projects`, `place`, `follow`, `drop_slot` support projects and drags.
 - `src/app/session_order.rs::session_matches_filters`, `toggle_status_filter`, `toggle_agent_filter`, `clear_session_filters`, `status_group_counts_for_chosen_agents` hold the filter state and indexed group counts.
 - `src/config.rs::SESSION_ARRANGEMENT_FILE_MAX_BYTES` and `SESSION_ARRANGEMENT_FILE_NAME` are the file's ceiling and name.
+- `src/ui/widgets.rs::ViewerTextureKey` (`VisualFrame`) and `src/ui/widgets.rs::ViewerTextureCache` (`src/ui/widgets.rs::remove_visual_tab`) extend the shared bounded GPU texture cache for Phase 2 Visual Inspector frame caching and tab-removal cleanup (change 469).
 - Tests: `session_285_column_lists_exactly_the_tabs` pins rows equal tabs.
 - `session_285_pin_from_row_or_tab_moves_it_first_in_both` and `session_285_pins_survive_a_relaunch` pin pinning.
 - `session_285_a_pinned_tab_does_not_close` and `session_286_a_pinned_session_offers_no_close` pin the close refusal.
@@ -90,6 +91,7 @@
 - `session_253_rename_from_sidebar_and_tab` pins rename.
 - `backlog_346_column_scan_opens_picker_and_imports_workspace` pins the column scan opening the folder picker and importing the workspace.
 - `project_appearance_art_catalog_has_144_decodable_128px_webps`, `project_appearance_glyph_catalog_has_168_bundled_unshadowed_icons`, `project_appearance_random_assignment_prefers_unused_and_falls_back`, `project_appearance_custom_icon_upload_normalizes_validates_and_cleans_up`, `project_appearance_sidecar_roundtrip_and_lenient_unknown_values`, and `project_appearance_sidebar_and_picker_ui_flow` pin project and group icons, colours, random assignment, uploads, persistence, and picker flows (change 406).
+- `visual_469_visual_inspector_tab_canvas_hit_test_region_crop_and_dispatch` pins Phase 2 `ViewerTextureKey::VisualFrame` frame caching and `ViewerTextureCache::remove_visual_tab` cleanup on tab close and project removal (change 469).
 
 ## Decisions inherited
 - Change 181: the column's order is the person's; unlisted projects come first and unlisted sessions follow the arranged ones, so nothing is lost; the file is ids only, bounded, and fails towards the default.
@@ -110,3 +112,4 @@
 - Change 356: `agent_filter` has six slots — Codex, Claude, Antigravity, OpenCode (3), Grok Build (4), Other (5) — and Freehand's slot, icon and `agent-freehand` tokens are gone; `agent-opencode` and `agent-grok` take their place.
 - Change 366: session badges in the left column and workspace tabs render an account accent marker and badge icon for sessions running under a named account (`session_badge_with_account`, `account_chip`).
 - Change 448: adds the shared bounded `ViewerTextureCache` helper in `src/ui/widgets.rs` (24 textures / 64 MiB) alongside existing session-column widgets; session-column behaviour itself is unchanged.
+- Change 469: extends the shared `ViewerTextureCache` in `src/ui/widgets.rs` with `ViewerTextureKey::VisualFrame` and `ViewerTextureCache::remove_visual_tab` for Phase 2 Visual Inspector frame caching, pinned by `visual_469_visual_inspector_tab_canvas_hit_test_region_crop_and_dispatch`; session-column behaviour itself is unchanged.

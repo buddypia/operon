@@ -1218,6 +1218,8 @@ pub(crate) enum WorkspaceTab {
     /// An HTML file or web page (change 465). It was a page of its own, away
     /// from the session that wrote it.
     Browser(BrowserTabId),
+    /// Visual UI inspector tab for Flutter / iOS Simulator / Android (change 469).
+    VisualInspector(Uuid),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1379,7 +1381,9 @@ impl WorkspaceTabs {
             .flat_map(|group| group.tabs.iter())
             .filter_map(|tab| match tab {
                 WorkspaceTab::Session(id) => Some(*id),
-                WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
+                WorkspaceTab::Document(_)
+                | WorkspaceTab::Browser(_)
+                | WorkspaceTab::VisualInspector(_) => None,
             })
     }
 
@@ -1390,7 +1394,9 @@ impl WorkspaceTabs {
     pub(crate) fn arrange<K: Ord>(&mut self, key: impl Fn(Uuid) -> K) {
         let session = |tab: &WorkspaceTab| match tab {
             WorkspaceTab::Session(id) => Some(*id),
-            WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
+            WorkspaceTab::Document(_)
+            | WorkspaceTab::Browser(_)
+            | WorkspaceTab::VisualInspector(_) => None,
         };
         for group in &mut self.groups {
             let front = group.tabs.get(group.active).cloned();
@@ -1619,7 +1625,9 @@ impl WorkspaceTabs {
                     .iter()
                     .filter_map(|tab| match tab {
                         WorkspaceTab::Session(id) => Some(*id),
-                        WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
+                        WorkspaceTab::Document(_)
+                        | WorkspaceTab::Browser(_)
+                        | WorkspaceTab::VisualInspector(_) => None,
                     })
                     .collect::<Vec<_>>();
                 let active = match group.tabs.get(group.active) {

@@ -1,11 +1,18 @@
 //! Built-in browser state machine, URL normalization, scheme allowlist,
 //! and bounded local HTML fallback extraction.
 
+use crate::viewer::browser_inspector::{
+    clear_snapshot_writes, concise_visual_item_label, VisualAnnotationItem, VisualSelectionMode,
+    VisualTargetPayload, MAX_VISUAL_QUEUE_ITEMS,
+};
 use crate::*;
 use std::fmt::Write as _;
 
 #[allow(dead_code)]
 pub(crate) type BrowserTabId = Uuid;
+
+#[allow(dead_code)]
+pub(crate) const VISUAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_HTML_SCAN_BYTES: usize = 512 * 1024;
 const MAX_HTML_SUMMARY_BYTES: usize = 16 * 1024;
@@ -14,6 +21,91 @@ const MAX_LOCAL_HTML_HISTORY: usize = 16;
 const MIN_BROWSER_ZOOM: f32 = 0.5;
 const MAX_BROWSER_ZOOM: f32 = 3.0;
 const ZOOM_STEP: f32 = 0.1;
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct BrowserVisualState {
+    pub(crate) mode: VisualSelectionMode,
+    pub(crate) motion_frozen: bool,
+    pub(crate) hovered: Option<VisualTargetPayload>,
+    pub(crate) next_item_id: u64,
+    pub(crate) queue: Vec<VisualAnnotationItem>,
+    pub(crate) instruction: String,
+    pub(crate) attach_screenshot: bool,
+    pub(crate) target_session: Option<Uuid>,
+    pub(crate) pending_snapshots: HashMap<u64, Instant>,
+    pub(crate) pending_send_after_snapshot: bool,
+    pub(crate) last_injected_url: Option<String>,
+    pub(crate) was_loading: bool,
+}
+
+impl Default for BrowserVisualState {
+    fn default() -> Self {
+        Self {
+            mode: VisualSelectionMode::Off,
+            motion_frozen: false,
+            hovered: None,
+            next_item_id: 1,
+            queue: Vec::new(),
+            instruction: String::new(),
+            attach_screenshot: true,
+            target_session: None,
+            pending_snapshots: HashMap::new(),
+            pending_send_after_snapshot: false,
+            last_injected_url: None,
+            was_loading: false,
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl BrowserVisualState {
+    pub(crate) fn push_payload(&mut self, payload: VisualTargetPayload) -> Option<u64> {
+        if self.queue.len() >= MAX_VISUAL_QUEUE_ITEMS {
+            return None;
+        }
+        let item_id = self.next_item_id;
+        self.next_item_id = self.next_item_id.saturating_add(1);
+        let label = concise_visual_item_label(&payload);
+        self.queue.push(VisualAnnotationItem {
+            item_id,
+            label,
+            payload,
+            note: None,
+            snapshot_path: None,
+        });
+        Some(item_id)
+    }
+
+    pub(crate) fn attach_snapshot_path(&mut self, item_id: u64, path: Option<PathBuf>) {
+        self.pending_snapshots.remove(&item_id);
+        if let Some(path) = path {
+            if let Some(item) = self.queue.iter_mut().find(|item| item.item_id == item_id) {
+                item.snapshot_path = Some(path);
+            }
+        }
+    }
+
+    pub(crate) fn prune_timed_out_snapshots(&mut self, now: Instant) -> bool {
+        let before = self.pending_snapshots.len();
+        self.pending_snapshots
+            .retain(|_, started| now.saturating_duration_since(*started) < VISUAL_SNAPSHOT_TIMEOUT);
+        self.pending_snapshots.len() < before
+    }
+
+    pub(crate) fn clear_pending_on_navigation(&mut self) {
+        self.hovered = None;
+        self.pending_snapshots.clear();
+        self.pending_send_after_snapshot = false;
+        self.last_injected_url = None;
+    }
+
+    pub(crate) fn clear_queue(&mut self) {
+        self.queue.clear();
+        self.pending_snapshots.clear();
+        self.pending_send_after_snapshot = false;
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalHtmlSnapshot {
@@ -57,6 +149,7 @@ pub(crate) struct BrowserTab {
     pub(crate) native_attached: bool,
     pub(crate) native_can_go_back: bool,
     pub(crate) native_can_go_forward: bool,
+    pub(crate) visual: BrowserVisualState,
 }
 
 #[allow(dead_code)]
@@ -97,6 +190,7 @@ impl BrowserTab {
             native_attached: false,
             native_can_go_back: false,
             native_can_go_forward: false,
+            visual: BrowserVisualState::default(),
         }
     }
 
@@ -219,6 +313,7 @@ impl BrowserTab {
         }
         if changed {
             self.apply_local_html_for_url(&normalized);
+            self.visual.clear_pending_on_navigation();
             self.title = if normalized == "about:blank"
                 || normalized.starts_with("file://")
                 || self.local_html_path.is_some()
@@ -788,6 +883,9 @@ impl BrowserState {
         tab.native_attached = false;
         tab.native_can_go_back = false;
         tab.native_can_go_forward = false;
+        tab.visual.mode = VisualSelectionMode::Off;
+        tab.visual.clear_pending_on_navigation();
+        clear_snapshot_writes(id);
         self.closed.push(tab);
         let excess = self.closed.len().saturating_sub(CLOSED_TAB_LIMIT);
         self.closed.drain(..excess);
@@ -804,12 +902,15 @@ impl BrowserState {
 
     /// Forgets a removed project's pages, and returns the ones that were open.
     pub(crate) fn remove_project(&mut self, project: Uuid) -> Vec<BrowserTabId> {
-        let open = self
+        let open: Vec<BrowserTabId> = self
             .tabs
             .iter()
             .filter(|tab| tab.project == project)
             .map(|tab| tab.id)
             .collect();
+        for &id in &open {
+            clear_snapshot_writes(id);
+        }
         self.tabs.retain(|tab| tab.project != project);
         self.closed.retain(|tab| tab.project != project);
         self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
@@ -907,6 +1008,7 @@ impl BrowserState {
         tab.apply_local_html_for_url(&prev);
         tab.error = None;
         tab.find_status = None;
+        tab.visual.clear_pending_on_navigation();
         Some(prev)
     }
 
@@ -920,6 +1022,7 @@ impl BrowserState {
         tab.apply_local_html_for_url(&next);
         tab.error = None;
         tab.find_status = None;
+        tab.visual.clear_pending_on_navigation();
         Some(next)
     }
 
@@ -929,6 +1032,7 @@ impl BrowserState {
         tab.is_loading = tab.current_url != "about:blank";
         tab.progress = 0.0;
         tab.error = None;
+        tab.visual.clear_pending_on_navigation();
         Some(tab.id)
     }
 
@@ -1017,6 +1121,7 @@ impl BrowserState {
                 tab.current_url = snap.current_url.clone();
                 tab.url_input = snap.current_url.clone();
                 tab.apply_local_html_for_url(&snap.current_url);
+                tab.visual.clear_pending_on_navigation();
             }
             if !snap.title.is_empty() {
                 tab.title = snap.title.clone();

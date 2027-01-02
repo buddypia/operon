@@ -8,6 +8,7 @@ pub(crate) mod auto_cleanup;
 pub(crate) mod broadcast;
 pub(crate) mod browser;
 pub(crate) mod column_add;
+pub(crate) mod visual_inspector;
 pub(crate) use column_add::*;
 pub(crate) mod compare;
 pub(crate) mod dialogs;
@@ -223,6 +224,9 @@ pub(crate) enum BackgroundKey {
     PromptTurnsHydrate(Uuid),
     BrowserSessionOutputs,
     BrowserHubMarkdown(Uuid, PathBuf),
+    VisualTargetsScan,
+    VisualTargetCapture(Uuid),
+    VisualCropSave(Uuid, u64),
 }
 
 impl BackgroundKey {
@@ -612,6 +616,7 @@ pub(crate) enum BackgroundResult {
         key: BackgroundKey,
         message: String,
     },
+    VisualInspector(visual_inspector::VisualBackgroundResult),
 }
 
 #[derive(Debug)]
@@ -1332,6 +1337,7 @@ pub(crate) struct OperonApp {
     pub(crate) browser: BrowserState,
     pub(crate) browser_hub: BrowserHubState,
     pub(crate) browser_hub_rt: browser::BrowserHubRuntime,
+    pub(crate) visual_inspector: VisualInspectorState,
     pub(crate) browser_url_needs_focus: bool,
     pub(crate) browser_find_needs_focus: bool,
     pub(crate) frame_webview_requests: Vec<browser::FrameWebViewRequest>,
@@ -1947,6 +1953,7 @@ impl OperonApp {
             browser: BrowserState::default(),
             browser_hub,
             browser_hub_rt,
+            visual_inspector: VisualInspectorState::default(),
             browser_url_needs_focus: false,
             browser_find_needs_focus: false,
             frame_webview_requests: Vec::new(),
@@ -3924,6 +3931,7 @@ impl OperonApp {
                         error = message
                     ));
                 }
+                BackgroundResult::VisualInspector(res) => self.handle_visual_result(res),
             }
         }
     }
@@ -5064,6 +5072,7 @@ impl OperonApp {
         for id in self.browser.remove_project(project_id) {
             self.forget_webview(id);
         }
+        self.remove_project_visual_inspector(project_id);
         // The detail of a project that is gone has nothing to show; the
         // terminals do, while any project is left (change 329).
         if self.page == Page::Project && registered_projects(&self.store.projects).next().is_some()
