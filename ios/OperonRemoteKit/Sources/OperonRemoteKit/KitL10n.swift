@@ -61,10 +61,19 @@ enum KitL10n {
         return result
     }
 
+    /// A row of a list asks for several strings each time it is drawn, and
+    /// finding a bundle reads the disk.
+    private static let bundles: [String: Bundle] = {
+        var bundles: [String: Bundle] = [:]
+        for code in supportedLanguages {
+            guard let path = Bundle.module.path(forResource: code, ofType: "lproj") else { continue }
+            bundles[code] = Bundle(path: path)
+        }
+        return bundles
+    }()
+
     private static func localizedTemplate(forKey key: String, languageCode: String) -> String {
-        if let lprojPath = Bundle.module.path(forResource: languageCode, ofType: "lproj"),
-           let lprojBundle = Bundle(path: lprojPath)
-        {
+        if let lprojBundle = bundles[languageCode] {
             let value = lprojBundle.localizedString(forKey: key, value: "\u{0000}", table: "Localizable")
             if value != "\u{0000}" {
                 return value

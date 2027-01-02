@@ -2,7 +2,7 @@ import LocalAuthentication
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @State private var confirmForget = false
     @State private var lockErrorMessage: String?
 

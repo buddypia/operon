@@ -36,8 +36,8 @@ enum SessionViewMode: String, CaseIterable, Identifiable {
 /// approval/choice action cards, quick actions) by default, with 1-tap switching
 /// to the live ANSI raw terminal and a cross-project session switcher.
 struct SessionView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    @EnvironmentObject private var router: AppRouter
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -48,9 +48,7 @@ struct SessionView: View {
     @AppStorage("operon.terminal_font_size") private var fontSize: Double = 11
     @AppStorage("operon.terminal_wrap") private var wrapLines: Bool = false
     @State private var follow = true
-    @State private var agentFollow = true
     @State private var altScrolledUp = false
-    @State private var agentScrollTracker = TerminalScrollTracker()
     @State private var keyboardActive = false
     @State private var radialMenuOpen = false
     @State private var activeToolCard: FloatingToolCard?
@@ -73,40 +71,38 @@ struct SessionView: View {
     @State private var showingSlashCommands = false
     @State private var terminalSelecting = false
     @State private var clearTerminalSelection = 0
-    @State private var agentSelectingIds: Set<String> = []
     @State private var showingFilesSheet = false
     @State private var selectedFileTarget: FileActionTarget?
     @State private var previewFileRequest: RemoteFilePreviewRequest?
     @State private var selectedWebURL: URL?
 
-    private var session: RemoteSessionEntry? { manager.session(sessionId) }
-    private var breadcrumb: SessionBreadcrumb? { session.map { manager.breadcrumb(for: $0) } }
+    private var agent: String? { manager.slot(sessionId).agent }
     private var anyKeyboardActive: Bool { composerFocused || keyboardActive }
     private var compactKeyboard: Bool { heightClass == .compact && anyKeyboardActive }
     private var typingOnPhone: Bool { anyKeyboardActive && (widthClass == .compact || heightClass == .compact) }
     private var radialActions: [RadialMenuAction] {
         var items: [RadialMenuAction] = [.dpad, .keys]
-        if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+        if !SlashCommandCatalog.commands(for: agent ?? "").isEmpty {
             items.append(.slash)
         } else {
             items.append(.detail)
         }
         if activeViewMode == .terminal && manager.permissionMode.allowsFullControl {
             items.append(.directKeyboard)
-        } else if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+        } else if !SlashCommandCatalog.commands(for: agent ?? "").isEmpty {
             items.append(.detail)
         }
         items.append(.display)
         return items
     }
-    private var lines: [[TerminalSpan]] {
-        manager.terminalSessionId == sessionId ? manager.terminalLines : []
+    private var hasOutput: Bool {
+        manager.terminalSessionId == sessionId && manager.terminalHasOutput
     }
-    private var digest: AgentDigest? {
-        manager.terminalSessionId == sessionId ? manager.terminalDigest : nil
+    private var pendingPrompt: PendingPrompt? {
+        manager.terminalSessionId == sessionId ? manager.terminalPrompt : nil
     }
     private var isPlainTerminal: Bool {
-        session?.agent == "terminal" || session?.agent == "existing terminal"
+        agent == "terminal" || agent == "existing terminal"
     }
     private var activeViewMode: SessionViewMode {
         isPlainTerminal ? .terminal : viewMode.wrappedValue
@@ -127,7 +123,7 @@ struct SessionView: View {
         )
     }
 
-    private let quickPresets: [(title: String, prompt: String)] = [
+    private static let quickPresets: [(title: String, prompt: String)] = [
         (String(localized: "続けて"), String(localized: "続けてください。")),
         (String(localized: "テスト実行"), String(localized: "テストを実行して結果を教えてください。")),
         (String(localized: "変更を要約"), String(localized: "ここまでの変更内容を簡潔に要約してください。")),
@@ -144,17 +140,15 @@ struct SessionView: View {
     private var mainSessionContent: some View {
         VStack(spacing: 0) {
             statusBanner
-            if heightClass != .compact && (widthClass == .regular || !anyKeyboardActive), let session {
-                let tabs = manager.sessions(inProject: session.project_id)
-                if tabs.count > 1 && !manager.isArchived(sessionId) {
-                    SessionTabs(
-                        sessions: tabs,
-                        current: sessionId,
-                        prompt: $sessionPrompt,
-                        select: switchTo,
-                        onArchived: leaveArchivedSession
-                    )
-                }
+            if heightClass != .compact && (widthClass == .regular || !anyKeyboardActive),
+               let projectId = manager.slot(sessionId).projectId {
+                ProjectTabs(
+                    projectId: projectId,
+                    current: sessionId,
+                    prompt: $sessionPrompt,
+                    select: switchTo,
+                    onArchived: leaveArchivedSession
+                )
             }
             if !compactKeyboard && !typingOnPhone { modeBar }
             if activeViewMode == .agent {
@@ -162,7 +156,7 @@ struct SessionView: View {
                 floatingCardArea
                 agentControls
             } else {
-                if let prompt = digest?.pendingPrompt {
+                if let prompt = pendingPrompt {
                     compactPromptBanner(prompt)
                 }
                 terminal
@@ -171,7 +165,7 @@ struct SessionView: View {
             }
         }
         .background(OperonPalette.bgWindow)
-        .navigationTitle(session?.name ?? String(localized: "セッション"))
+        .navigationTitle(manager.slot(sessionId).name ?? String(localized: "セッション"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .overlay(alignment: .bottomTrailing) {
@@ -218,7 +212,7 @@ struct SessionView: View {
                 }
             }
             .sheet(isPresented: $showingSlashCommands) {
-                SlashCommandSheet(agent: session?.agent ?? "") { command, insertOnly in
+                SlashCommandSheet(agent: agent ?? "") { command, insertOnly in
                     handleSlashSelection(command, insertOnly: insertOnly)
                 }
             }
@@ -299,17 +293,19 @@ struct SessionView: View {
                 }
                 subscribeIfKnown()
             }
-            .onChange(of: manager.sessions) { _, newSessions in
-                if newSessions.contains(where: { $0.id.caseInsensitiveCompare(sessionId) == .orderedSame }) {
-                    hasSeenSession = true
-                    if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
-                } else if SessionNavigation.sessionEnded(
-                    sessionId: sessionId,
-                    wasObservedInSnapshot: hasSeenSession,
-                    isOnline: manager.phase.isOnline,
-                    sessions: newSessions
-                ) {
-                    leaveEndedSession()
+            .background {
+                SessionListWatch { newSessions in
+                    if newSessions.contains(where: { $0.id.caseInsensitiveCompare(sessionId) == .orderedSame }) {
+                        hasSeenSession = true
+                        if manager.subscribedSessionId != sessionId { subscribeIfKnown() }
+                    } else if SessionNavigation.sessionEnded(
+                        sessionId: sessionId,
+                        wasObservedInSnapshot: hasSeenSession,
+                        isOnline: manager.phase.isOnline,
+                        sessions: newSessions
+                    ) {
+                        leaveEndedSession()
+                    }
                 }
             }
             .onChange(of: manager.phase.isOnline) { _, online in
@@ -541,12 +537,9 @@ struct SessionView: View {
         copiedToast = label
     }
 
-    private func setAgentSelecting(_ id: String, _ selecting: Bool) {
-        if selecting {
-            agentSelectingIds.insert(id)
-        } else {
-            agentSelectingIds.remove(id)
-        }
+    private func copyOutput() {
+        guard manager.terminalSessionId == sessionId else { return }
+        copyExpiring(manager.terminalFrame.plainText)
     }
 
     // MARK: Mode selector
@@ -580,7 +573,7 @@ struct SessionView: View {
                 .accessibilityLabel("セッションファイル一覧")
             }
 
-            if !isPlainTerminal && digest?.pendingPrompt != nil && activeViewMode == .terminal {
+            if !isPlainTerminal && pendingPrompt != nil && activeViewMode == .terminal {
                 Button {
                     viewMode.wrappedValue = .agent
                 } label: {
@@ -634,319 +627,24 @@ struct SessionView: View {
     // MARK: Structured Agent View
 
     private var agentView: some View {
-        GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if let prompt = digest?.pendingPrompt {
-                            pendingPromptCard(prompt)
-                        }
-
-                        if let activity = digest?.activityLine, !activity.isEmpty {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text(activity)
-                                    .font(.caption)
-                                    .foregroundStyle(OperonPalette.info)
-                                    .lineLimit(2)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(OperonPalette.info.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
-                        }
-
-                        let messages = digest?.messages ?? []
-                        if messages.isEmpty && digest?.pendingPrompt == nil {
-                            emptyAgentPlaceholder
-                        } else {
-                            ForEach(Array(messages.enumerated()), id: \.offset) { offset, msg in
-                                messageBubble(msg, id: "msg-\(offset)")
-                            }
-                        }
-
-                        Color.clear.frame(height: 1).id("agent-bottom")
-                    }
-                    .background(
-                        GeometryReader { geo in
-                            let frame = geo.frame(in: .named("agentScroll"))
-                            Color.clear.preference(
-                                key: TerminalScrollEdgesKey.self,
-                                value: TerminalScrollEdges.quantized(top: frame.minY, bottom: frame.maxY)
-                            )
-                        }
-                    )
-                    .padding(12)
-                }
-                .coordinateSpace(name: "agentScroll")
-                .background(OperonPalette.bgWindow)
-                .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12).onChanged { value in
-                        guard agentSelectingIds.isEmpty else { return }
-                        if value.translation.height > abs(value.translation.width) {
-                            agentFollow = false
-                        }
-                    }
+        AgentConversation(
+            sessionId: sessionId,
+            agent: agent,
+            onAnswer: { option in
+                keyTaps += 1
+                manager.sendPromptOption(option, sessionId: sessionId)
+            },
+            onCopy: { copyExpiring($0) },
+            onTapLink: { handleTappedLink($0) },
+            onOpenFile: { mention in
+                selectedFileTarget = FileActionTarget(
+                    path: mention.path,
+                    line: mention.line,
+                    fileKind: mention.fileKind
                 )
-                .onPreferenceChange(TerminalScrollEdgesKey.self) { edges in
-                    guard agentSelectingIds.isEmpty, let edges else { return }
-                    switch agentScrollTracker.evaluate(
-                        topMinY: Double(edges.top),
-                        bottomMaxY: Double(edges.bottom),
-                        viewportHeight: Double(viewport.size.height),
-                        padding: 12,
-                        alternateScreen: false,
-                        isFollowing: agentFollow,
-                        now: Date()
-                    ) {
-                    case .pauseFollow:
-                        agentFollow = false
-                    case .resumeFollow:
-                        agentFollow = true
-                    case .remoteScroll, .none:
-                        break
-                    }
-                }
-                .onChange(of: digest) { _, _ in
-                    guard agentSelectingIds.isEmpty else { return }
-                    if agentFollow { scrollAgentToBottom(proxy) }
-                }
-                .onChange(of: agentFollow) { _, following in
-                    if following { scrollAgentToBottom(proxy, animated: true) }
-                }
-                .onAppear {
-                    if agentFollow { scrollAgentToBottom(proxy) }
-                }
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !agentFollow && agentSelectingIds.isEmpty {
-                Button {
-                    agentFollow = true
-                } label: {
-                    Label("最新へ", systemImage: "arrow.down.to.line")
-                        .font(.caption.weight(.semibold))
-                        .pillLabel()
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-        }
-    }
-
-    private func scrollAgentToBottom(_ proxy: ScrollViewProxy, animated: Bool = false) {
-        let perform = {
-            guard agentSelectingIds.isEmpty else { return }
-            if animated && !reduceMotion {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    proxy.scrollTo("agent-bottom", anchor: .bottom)
-                }
-            } else {
-                proxy.scrollTo("agent-bottom", anchor: .bottom)
-            }
-        }
-        perform()
-        DispatchQueue.main.async {
-            if agentFollow && agentSelectingIds.isEmpty { perform() }
-        }
-    }
-
-    private var emptyAgentPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if session?.agent == "terminal" {
-                HStack(spacing: 8) {
-                    AgentMark(agent: "terminal", size: 20)
-                    Text("通常のターミナルセッションです")
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(OperonPalette.text)
-                Text("シェル操作は「ターミナル」タブで直接入力できます。")
-                    .font(.footnote)
-                    .foregroundStyle(OperonPalette.textMuted)
-            } else {
-                HStack(spacing: 8) {
-                    AgentMark(agent: session?.agent ?? "terminal", size: 20)
-                    Text(lines.isEmpty ? String(localized: "出力を読み込んでいます…") : String(localized: "構造化できる会話・承認プロンプトはまだありません"))
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(OperonPalette.text)
-                Text("エージェントへ指示を送信するか、「ターミナル」タブで生出力を確認できます。")
-                    .font(.footnote)
-                    .foregroundStyle(OperonPalette.textMuted)
-            }
-            Button {
-                viewMode.wrappedValue = .terminal
-            } label: {
-                Label("ターミナル表示に切り替え", systemImage: "terminal")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.target)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .operonCard()
-    }
-
-    private func messageBubble(_ message: AgentMessage, id: String) -> some View {
-        let isUser = message.role == "user"
-        let fileMentions = TerminalLinks.uniqueFileMentions(in: message.text)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                SpeakerLabel(agent: isUser ? nil : session?.agent ?? "agent")
-                Spacer()
-                Button {
-                    copyExpiring(message.text)
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2)
-                        .foregroundStyle(OperonPalette.textMuted)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("メッセージをコピー")
-            }
-            SelectableInlineText(
-                text: message.text,
-                font: .preferredFont(forTextStyle: .callout),
-                color: UIColor(OperonPalette.text),
-                wraps: true,
-                onCopy: { copyExpiring($0) },
-                onSelectionChange: { setAgentSelecting(id, $0) },
-                onTapLink: { handleTappedLink($0) }
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if !fileMentions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(fileMentions) { mention in
-                            Button {
-                                selectedFileTarget = FileActionTarget(
-                                    path: mention.path,
-                                    line: mention.line,
-                                    fileKind: mention.fileKind
-                                )
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: mention.fileKind.systemImage)
-                                        .font(.caption2)
-                                    Text(mention.displayName)
-                                        .font(.caption2.monospaced().weight(.medium))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(OperonPalette.control, in: Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .stroke(OperonPalette.borderSubtle, lineWidth: 1)
-                                )
-                                .foregroundStyle(OperonPalette.accent)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(12)
-        .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
-        .overlay(
-            RoundedRectangle(cornerRadius: OperonRadius.card)
-                .stroke(
-                    isUser ? OperonPalette.accent.opacity(0.3) : OperonPalette.borderSubtle,
-                    lineWidth: 1
-                )
+            },
+            onShowTerminal: { viewMode.wrappedValue = .terminal }
         )
-        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
-    }
-
-    private func pendingPromptCard(_ prompt: PendingPrompt) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(OperonPalette.warning)
-                Text("承認・選択待ち")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(OperonPalette.warning)
-                Spacer()
-            }
-
-            SelectableInlineText(
-                text: prompt.title,
-                font: .systemFont(
-                    ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
-                    weight: .semibold
-                ),
-                color: UIColor(OperonPalette.text),
-                wraps: true,
-                onCopy: { copyExpiring($0) },
-                onSelectionChange: { setAgentSelecting("prompt-title", $0) },
-                onTapLink: { handleTappedLink($0) }
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let detail = prompt.detail, !detail.isEmpty {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    SelectableInlineText(
-                        text: detail,
-                        font: .monospaced(.caption1),
-                        color: UIColor(OperonPalette.fgTerminal),
-                        wraps: false,
-                        onCopy: { copyExpiring($0) },
-                        onSelectionChange: { setAgentSelecting("prompt-detail", $0) },
-                        onTapLink: { handleTappedLink($0) }
-                    )
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(OperonPalette.bgTerminal)
-                .clipShape(RoundedRectangle(cornerRadius: OperonRadius.control))
-            }
-
-            if manager.permissionMode.allowsChatAndApprove {
-                VStack(spacing: 8) {
-                    ForEach(prompt.options) { option in
-                        Button {
-                            keyTaps += 1
-                            manager.sendPromptOption(option, sessionId: sessionId)
-                        } label: {
-                            HStack {
-                                Text("\(option.index).")
-                                    .font(.caption.monospaced().weight(.bold))
-                                Text(option.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                if option.selected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.answer(option))
-                        .disabled(!manager.phase.isOnline || option.approvalAction == nil)
-                    }
-                }
-            } else {
-                Text("応答するには Mac 側で「対話と承認」以上の権限が必要です。")
-                    .font(.caption)
-                    .foregroundStyle(OperonPalette.textMuted)
-            }
-        }
-        .padding(12)
-        .background(OperonPalette.warning.opacity(0.08))
-        .overlay(
-            RoundedRectangle(cornerRadius: OperonRadius.card)
-                .stroke(OperonPalette.warning.opacity(0.45), lineWidth: 1.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
     }
 
     private func compactPromptBanner(_ prompt: PendingPrompt) -> some View {
@@ -1070,9 +768,9 @@ struct SessionView: View {
                 FloatingDisplayCard(
                     fontSize: $fontSize,
                     wrapLines: $wrapLines,
-                    hasOutput: !lines.isEmpty,
+                    hasOutput: hasOutput,
                     canCopy: true,
-                    onCopyAll: { copyExpiring(TerminalText.plain(lines)) },
+                    onCopyAll: copyOutput,
                     onOpenDetail: {
                         activeToolCard = nil
                         showingDetail = true
@@ -1105,7 +803,7 @@ struct SessionView: View {
                     // A Label beside text buttons is otherwise cut short in this strip.
                     .fixedSize()
 
-                    ForEach(quickPresets, id: \.title) { preset in
+                    ForEach(Self.quickPresets, id: \.title) { preset in
                         Button(preset.title) {
                             keyTaps += 1
                             manager.sendPrompt(preset.prompt, sessionId: sessionId)
@@ -1145,7 +843,7 @@ struct SessionView: View {
     /// Compact single-row composer dock with inline send button and trailing radial FAB.
     private func dockComposer(placeholder: LocalizedStringKey, sendsRaw: Bool) -> some View {
         HStack(spacing: 8) {
-            if !SlashCommandCatalog.commands(for: session?.agent ?? "").isEmpty {
+            if !SlashCommandCatalog.commands(for: agent ?? "").isEmpty {
                 Button {
                     showingSlashCommands = true
                 } label: {
@@ -1242,19 +940,12 @@ struct SessionView: View {
     // MARK: Raw Terminal Output
 
     private var terminal: some View {
-        SelectableTerminalOutputView(
+        TerminalPane(
             sessionId: sessionId,
-            lines: lines,
-            placeholder: session == nil ? String(localized: "セッションを準備しています…") : String(localized: "（出力待機中…）"),
+            placeholder: agent == nil ? String(localized: "セッションを準備しています…") : String(localized: "（出力待機中…）"),
             fontSize: fontSize,
             wrapLines: wrapLines,
-            allowsFullControl: manager.permissionMode.allowsFullControl,
-            allowsPaste: manager.phase.isOnline && manager.permissionMode.allowsFullControl,
-            isAlternateScreen: isAlternateScreen,
             canRemoteScroll: canRemoteScroll,
-            hasMoreHistory: manager.terminalSessionId == sessionId && manager.terminalHasMoreHistory,
-            isLoadingHistory: manager.isLoadingTerminalHistory,
-            historyPrependSerial: manager.terminalHistoryPrependSerial,
             follow: $follow,
             isSelecting: $terminalSelecting,
             clearSelectionTrigger: clearTerminalSelection,
@@ -1273,9 +964,6 @@ struct SessionView: View {
                 manager.scrollTerminal(lines: notches, sessionId: sessionId)
             },
             onTapLink: { handleTappedLink($0) },
-            onReachTopForHistory: {
-                manager.loadOlderTerminalHistory(sessionId: sessionId)
-            },
             onTwoFingerScrolling: { active, direction in
                 twoFingerScrollActive = active
                 twoFingerScrollDirection = direction
@@ -1313,28 +1001,8 @@ struct SessionView: View {
                 .buttonStyle(.plain)
                 .padding(.top, 4)
                 .transition(.opacity)
-            } else if !isAlternateScreen
-                        && !follow
-                        && manager.terminalSessionId == sessionId
-                        && manager.terminalHasMoreHistory {
-                Button {
-                    manager.loadOlderTerminalHistory(sessionId: sessionId)
-                } label: {
-                    HStack(spacing: 6) {
-                        if manager.isLoadingTerminalHistory {
-                            ProgressView().controlSize(.mini)
-                            Text("以前の履歴を読み込み中…")
-                        } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                            Text("以前の履歴を読み込む（残り \(manager.terminalOmittedLines) 行）")
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .pillLabel()
-                }
-                .buttonStyle(.plain)
-                .disabled(manager.isLoadingTerminalHistory || !manager.phase.isOnline)
-                .padding(.top, 4)
+            } else if !isAlternateScreen && !follow {
+                OlderHistoryButton(sessionId: sessionId)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -1448,7 +1116,7 @@ struct SessionView: View {
     /// with a pinned leading button to open the searchable full catalog.
     @ViewBuilder
     private var slashCommandBar: some View {
-        let agent = session?.agent ?? ""
+        let agent = agent ?? ""
         let allCommands = SlashCommandCatalog.commands(for: agent)
         if !allCommands.isEmpty {
             let quickCommands = SlashCommandCatalog.quickCommands(for: agent)
@@ -1492,7 +1160,7 @@ struct SessionView: View {
     }
 
     private func handleSlashSelection(_ command: SlashCommand, insertOnly: Bool) {
-        RecentSlashCommandsStore.record(command.id, for: session?.agent ?? "")
+        RecentSlashCommandsStore.record(command.id, for: agent ?? "")
         if insertOnly || command.takesArgument {
             composer = SlashCommandCatalog.composeText(for: command, existing: composer)
             keyboardActive = false
@@ -1661,45 +1329,7 @@ struct SessionView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            Button {
-                showingSwitcher = true
-            } label: {
-                HStack(spacing: 8) {
-                    if let session {
-                        SessionMark(session: session, size: 22)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        if let breadcrumb {
-                            Text(breadcrumb.locationText)
-                                .font(.caption2)
-                                .foregroundStyle(OperonPalette.textMuted)
-                        }
-                        HStack(spacing: 5) {
-                            Text(session?.name ?? String(localized: "セッション"))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(OperonPalette.textStrong)
-                            if let session {
-                                Circle()
-                                    .fill(OperonPalette.stateColor(session.state))
-                                    .frame(width: 6, height: 6)
-                                Text(session.stateLabel)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(OperonPalette.stateColor(session.state))
-                            }
-                        }
-                    }
-                    .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(OperonPalette.textMuted)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("セッションを切り替え")
-            .accessibilityValue(
-                [breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name, session?.stateLabel]
-                    .compactMap { $0 }
-                    .joined(separator: String(localized: "、")))
+            SessionTitleButton(sessionId: sessionId) { showingSwitcher = true }
         }
         if composerFocused || (keyboardActive && compactKeyboard) {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1729,16 +1359,16 @@ struct SessionView: View {
                         Label("会話と差分", systemImage: "doc.text.magnifyingglass")
                     }
                     Button {
-                        copyExpiring(TerminalText.plain(lines))
+                        copyOutput()
                     } label: {
                         Label("出力をコピー（60 秒消去）", systemImage: "doc.on.doc")
                     }
-                    .disabled(lines.isEmpty)
+                    .disabled(!hasOutput)
                     Toggle(isOn: $wrapLines) {
                         Label("行を折り返す", systemImage: "text.word.spacing")
                     }
                 }
-                if let session {
+                SessionReader(sessionId: sessionId) { session in
                     Section {
                         SessionActionItems(session: session, prompt: $sessionPrompt) {
                             leaveArchivedSession(session.id)
@@ -1762,10 +1392,554 @@ struct SessionView: View {
     }
 }
 
+/// Draws what it holds from the session, so that a change to the session draws
+/// only that again.
+private struct SessionReader<Content: View>: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let sessionId: String
+    @ViewBuilder let content: (RemoteSessionEntry) -> Content
+
+    var body: some View {
+        if let session = manager.session(sessionId) { content(session) }
+    }
+}
+
+/// Tells of every change to the list of sessions, and draws nothing.
+private struct SessionListWatch: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let onSessions: ([RemoteSessionEntry]) -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: manager.sessions) { _, sessions in onSessions(sessions) }
+    }
+}
+
+/// Where the session is, its name and its state. It opens the switcher.
+private struct SessionTitleButton: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let sessionId: String
+    let open: () -> Void
+
+    var body: some View {
+        let session = manager.session(sessionId)
+        let breadcrumb = session.map { manager.breadcrumb(for: $0) }
+        Button(action: open) {
+            HStack(spacing: 8) {
+                if let session {
+                    SessionMark(session: session, size: 22)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    if let breadcrumb {
+                        Text(breadcrumb.locationText)
+                            .font(.caption2)
+                            .foregroundStyle(OperonPalette.textMuted)
+                    }
+                    HStack(spacing: 5) {
+                        Text(session?.name ?? String(localized: "セッション"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OperonPalette.textStrong)
+                        if let session {
+                            Circle()
+                                .fill(OperonPalette.stateColor(session.state))
+                                .frame(width: 6, height: 6)
+                            Text(session.stateLabel)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(OperonPalette.stateColor(session.state))
+                        }
+                    }
+                }
+                .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("セッションを切り替え")
+        .accessibilityValue(
+            [breadcrumb.map { "\($0.locationText) \($0.sessionName)" } ?? session?.name, session?.stateLabel]
+                .compactMap { $0 }
+                .joined(separator: String(localized: "、")))
+    }
+}
+
+/// The session's output. It is the one view that reads the screen, which
+/// changes several times a second, so nothing around it is drawn again.
+private struct TerminalPane: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let sessionId: String
+    let placeholder: String
+    let fontSize: Double
+    let wrapLines: Bool
+    let canRemoteScroll: Bool
+    @Binding var follow: Bool
+    @Binding var isSelecting: Bool
+    let clearSelectionTrigger: Int
+    let onFontSizeChange: (Double) -> Void
+    let onTapToType: () -> Void
+    let onCopy: (String) -> Void
+    let onPaste: (String) -> Void
+    let onRemoteScroll: (Int16) -> Void
+    let onTapLink: (URL) -> Void
+    let onTwoFingerScrolling: (Bool, Int16) -> Void
+
+    var body: some View {
+        let isShown = manager.terminalSessionId == sessionId
+        SelectableTerminalOutputView(
+            sessionId: sessionId,
+            frame: isShown ? manager.terminalFrame : .empty,
+            placeholder: placeholder,
+            fontSize: fontSize,
+            wrapLines: wrapLines,
+            allowsFullControl: manager.permissionMode.allowsFullControl,
+            allowsPaste: manager.phase.isOnline && manager.permissionMode.allowsFullControl,
+            isAlternateScreen: isShown && manager.terminalAlternateScreen,
+            canRemoteScroll: canRemoteScroll,
+            hasMoreHistory: isShown && manager.terminalHasMoreHistory,
+            isLoadingHistory: manager.isLoadingTerminalHistory,
+            historyPrependSerial: manager.terminalHistoryPrependSerial,
+            follow: $follow,
+            isSelecting: $isSelecting,
+            clearSelectionTrigger: clearSelectionTrigger,
+            onFontSizeChange: onFontSizeChange,
+            onTapToType: onTapToType,
+            onCopy: onCopy,
+            onPaste: onPaste,
+            onRemoteScroll: onRemoteScroll,
+            onTapLink: onTapLink,
+            onReachTopForHistory: {
+                manager.loadOlderTerminalHistory(sessionId: sessionId)
+            },
+            onTwoFingerScrolling: onTwoFingerScrolling
+        )
+    }
+}
+
+/// Asks for the page above what is held, while the host has one.
+private struct OlderHistoryButton: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let sessionId: String
+
+    var body: some View {
+        if manager.terminalSessionId == sessionId && manager.terminalHasMoreHistory {
+            Button {
+                manager.loadOlderTerminalHistory(sessionId: sessionId)
+            } label: {
+                HStack(spacing: 6) {
+                    if manager.isLoadingTerminalHistory {
+                        ProgressView().controlSize(.mini)
+                        Text("以前の履歴を読み込み中…")
+                    } else {
+                        Image(systemName: "arrow.up.circle.fill")
+                        Text("以前の履歴を読み込む（残り \(manager.terminalOmittedLines) 行）")
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .pillLabel()
+            }
+            .buttonStyle(.plain)
+            .disabled(manager.isLoadingTerminalHistory || !manager.phase.isOnline)
+            .padding(.top, 4)
+        }
+    }
+}
+
+/// The conversation with the agent: what it asks, what it does and what was
+/// said, as the host reads them from the output.
+private struct AgentConversation: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sessionId: String
+    let agent: String?
+    let onAnswer: (PromptOption) -> Void
+    let onCopy: (String) -> Void
+    let onTapLink: (URL) -> Void
+    let onOpenFile: (DetectedFileMention) -> Void
+    let onShowTerminal: () -> Void
+
+    @State private var agentFollow = true
+    @State private var agentScrollTracker = TerminalScrollTracker()
+    @State private var agentSelectingIds: Set<String> = []
+
+    private var isShown: Bool { manager.terminalSessionId == sessionId }
+    private var messages: [AgentMessage] { isShown ? manager.terminalMessages : [] }
+    private var prompt: PendingPrompt? { isShown ? manager.terminalPrompt : nil }
+    private var activity: String? { isShown ? manager.terminalActivityLine : nil }
+    private var hasOutput: Bool { isShown && manager.terminalHasOutput }
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if let prompt {
+                            pendingPromptCard(prompt)
+                        }
+
+                        if let activity, !activity.isEmpty {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(activity)
+                                    .font(.caption)
+                                    .foregroundStyle(OperonPalette.info)
+                                    .lineLimit(2)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(OperonPalette.info.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
+                        }
+
+                        if messages.isEmpty && prompt == nil {
+                            emptyAgentPlaceholder
+                        } else {
+                            ForEach(Array(messages.enumerated()), id: \.offset) { offset, msg in
+                                MessageBubble(
+                                    message: msg,
+                                    agent: agent ?? "agent",
+                                    onCopy: onCopy,
+                                    onSelectionChange: { setSelecting("msg-\(offset)", $0) },
+                                    onTapLink: onTapLink,
+                                    onOpenFile: onOpenFile
+                                )
+                                .equatable()
+                            }
+                        }
+
+                        Color.clear.frame(height: 1).id("agent-bottom")
+                    }
+                    .background(
+                        GeometryReader { geo in
+                            let frame = geo.frame(in: .named("agentScroll"))
+                            Color.clear.preference(
+                                key: TerminalScrollEdgesKey.self,
+                                value: TerminalScrollEdges.quantized(top: frame.minY, bottom: frame.maxY)
+                            )
+                        }
+                    )
+                    .padding(12)
+                }
+                .coordinateSpace(name: "agentScroll")
+                .background(OperonPalette.bgWindow)
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12).onChanged { value in
+                        guard agentSelectingIds.isEmpty else { return }
+                        if value.translation.height > abs(value.translation.width) {
+                            agentFollow = false
+                        }
+                    }
+                )
+                .onPreferenceChange(TerminalScrollEdgesKey.self) { edges in
+                    guard agentSelectingIds.isEmpty, let edges else { return }
+                    switch agentScrollTracker.evaluate(
+                        topMinY: Double(edges.top),
+                        bottomMaxY: Double(edges.bottom),
+                        viewportHeight: Double(viewport.size.height),
+                        padding: 12,
+                        alternateScreen: false,
+                        isFollowing: agentFollow,
+                        now: Date()
+                    ) {
+                    case .pauseFollow:
+                        agentFollow = false
+                    case .resumeFollow:
+                        agentFollow = true
+                    case .remoteScroll, .none:
+                        break
+                    }
+                }
+                .onChange(of: messages) { _, _ in keepAtBottom(proxy) }
+                .onChange(of: prompt) { _, _ in keepAtBottom(proxy) }
+                .onChange(of: activity) { _, _ in keepAtBottom(proxy) }
+                .onChange(of: agentFollow) { _, following in
+                    if following { scrollAgentToBottom(proxy, animated: true) }
+                }
+                .onAppear {
+                    if agentFollow { scrollAgentToBottom(proxy) }
+                }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !agentFollow && agentSelectingIds.isEmpty {
+                Button {
+                    agentFollow = true
+                } label: {
+                    Label("最新へ", systemImage: "arrow.down.to.line")
+                        .font(.caption.weight(.semibold))
+                        .pillLabel()
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func keepAtBottom(_ proxy: ScrollViewProxy) {
+        guard agentSelectingIds.isEmpty, agentFollow else { return }
+        scrollAgentToBottom(proxy)
+    }
+
+    private func setSelecting(_ id: String, _ selecting: Bool) {
+        if selecting {
+            agentSelectingIds.insert(id)
+        } else {
+            agentSelectingIds.remove(id)
+        }
+    }
+
+    private func scrollAgentToBottom(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        let perform = {
+            guard agentSelectingIds.isEmpty else { return }
+            if animated && !reduceMotion {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo("agent-bottom", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("agent-bottom", anchor: .bottom)
+            }
+        }
+        perform()
+        DispatchQueue.main.async {
+            if agentFollow && agentSelectingIds.isEmpty { perform() }
+        }
+    }
+
+    private var emptyAgentPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if agent == "terminal" {
+                HStack(spacing: 8) {
+                    AgentMark(agent: "terminal", size: 20)
+                    Text("通常のターミナルセッションです")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
+                Text("シェル操作は「ターミナル」タブで直接入力できます。")
+                    .font(.footnote)
+                    .foregroundStyle(OperonPalette.textMuted)
+            } else {
+                HStack(spacing: 8) {
+                    AgentMark(agent: agent ?? "terminal", size: 20)
+                    Text(!hasOutput ? String(localized: "出力を読み込んでいます…") : String(localized: "構造化できる会話・承認プロンプトはまだありません"))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OperonPalette.text)
+                Text("エージェントへ指示を送信するか、「ターミナル」タブで生出力を確認できます。")
+                    .font(.footnote)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+            Button {
+                onShowTerminal()
+            } label: {
+                Label("ターミナル表示に切り替え", systemImage: "terminal")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.target)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .operonCard()
+    }
+
+    private func pendingPromptCard(_ prompt: PendingPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(OperonPalette.warning)
+                Text("承認・選択待ち")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(OperonPalette.warning)
+                Spacer()
+            }
+
+            SelectableInlineText(
+                text: prompt.title,
+                font: .systemFont(
+                    ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
+                    weight: .semibold
+                ),
+                color: UIColor(OperonPalette.text),
+                wraps: true,
+                onCopy: onCopy,
+                onSelectionChange: { setSelecting("prompt-title", $0) },
+                onTapLink: onTapLink
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let detail = prompt.detail, !detail.isEmpty {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    SelectableInlineText(
+                        text: detail,
+                        font: .monospaced(.caption1),
+                        color: UIColor(OperonPalette.fgTerminal),
+                        wraps: false,
+                        onCopy: onCopy,
+                        onSelectionChange: { setSelecting("prompt-detail", $0) },
+                        onTapLink: onTapLink
+                    )
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(OperonPalette.bgTerminal)
+                .clipShape(RoundedRectangle(cornerRadius: OperonRadius.control))
+            }
+
+            if manager.permissionMode.allowsChatAndApprove {
+                VStack(spacing: 8) {
+                    ForEach(prompt.options) { option in
+                        Button {
+                            onAnswer(option)
+                        } label: {
+                            HStack {
+                                Text("\(option.index).")
+                                    .font(.caption.monospaced().weight(.bold))
+                                Text(option.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                if option.selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.answer(option))
+                        .disabled(!manager.phase.isOnline || option.approvalAction == nil)
+                    }
+                }
+            } else {
+                Text("応答するには Mac 側で「対話と承認」以上の権限が必要です。")
+                    .font(.caption)
+                    .foregroundStyle(OperonPalette.textMuted)
+            }
+        }
+        .padding(12)
+        .background(OperonPalette.warning.opacity(0.08))
+        .overlay(
+            RoundedRectangle(cornerRadius: OperonRadius.card)
+                .stroke(OperonPalette.warning.opacity(0.45), lineWidth: 1.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
+    }
+}
+
+/// One message. Its links and files are looked for again only when it changes.
+private struct MessageBubble: View, Equatable {
+    let message: AgentMessage
+    let agent: String
+    let onCopy: (String) -> Void
+    let onSelectionChange: (Bool) -> Void
+    let onTapLink: (URL) -> Void
+    let onOpenFile: (DetectedFileMention) -> Void
+
+    nonisolated static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
+        lhs.message == rhs.message && lhs.agent == rhs.agent
+    }
+
+    var body: some View {
+        let isUser = message.role == "user"
+        let fileMentions = TerminalLinks.uniqueFileMentions(in: message.text)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SpeakerLabel(agent: isUser ? nil : agent)
+                Spacer()
+                Button {
+                    onCopy(message.text)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption2)
+                        .foregroundStyle(OperonPalette.textMuted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("メッセージをコピー")
+            }
+            SelectableInlineText(
+                text: message.text,
+                font: .preferredFont(forTextStyle: .callout),
+                color: UIColor(OperonPalette.text),
+                wraps: true,
+                onCopy: onCopy,
+                onSelectionChange: onSelectionChange,
+                onTapLink: onTapLink
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !fileMentions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(fileMentions) { mention in
+                            Button {
+                                onOpenFile(mention)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mention.fileKind.systemImage)
+                                        .font(.caption2)
+                                    Text(mention.displayName)
+                                        .font(.caption2.monospaced().weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(OperonPalette.control, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(OperonPalette.borderSubtle, lineWidth: 1)
+                                )
+                                .foregroundStyle(OperonPalette.accent)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(isUser ? OperonPalette.accent.opacity(0.12) : OperonPalette.bgCard)
+        .overlay(
+            RoundedRectangle(cornerRadius: OperonRadius.card)
+                .stroke(
+                    isUser ? OperonPalette.accent.opacity(0.3) : OperonPalette.borderSubtle,
+                    lineWidth: 1
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: OperonRadius.card))
+    }
+}
+
+/// The tabs over a session, where its project has more than one open.
+private struct ProjectTabs: View {
+    @Environment(RemoteConnectionManager.self) private var manager
+    let projectId: String
+    let current: String
+    @Binding var prompt: SessionPrompt?
+    let select: (String) -> Void
+    let onArchived: (String) -> Void
+
+    var body: some View {
+        let tabs = manager.sessions(inProject: projectId)
+        if tabs.count > 1 && !manager.isArchived(current) {
+            SessionTabs(sessions: tabs, current: current, prompt: $prompt, select: select, onArchived: onArchived)
+                .equatable()
+        }
+    }
+}
+
+extension SessionTabs: Equatable {
+    nonisolated static func == (lhs: SessionTabs, rhs: SessionTabs) -> Bool {
+        lhs.sessions == rhs.sessions && lhs.current == rhs.current
+    }
+}
+
 /// The project's open sessions. As on a Mac tab, a long press opens a session's
 /// menu; so does a tap on the tab already shown, which selects nothing.
 private struct SessionTabs: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @ScaledMetric(relativeTo: .subheadline) private var tabWidth: CGFloat = 205
     let sessions: [RemoteSessionEntry]
     let current: String
@@ -1854,7 +2028,7 @@ private struct SpeakerLabel: View {
 /// What the host reads from the session besides its screen: the last
 /// exchange and the working tree's diff.
 struct SessionDetailSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     @State private var copiedToast: String?
     let sessionId: String
@@ -1952,7 +2126,7 @@ struct SessionDetailSheet: View {
 }
 
 private struct SessionFilesSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
 
     let sessionId: String

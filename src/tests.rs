@@ -149052,7 +149052,7 @@ fn remote_425_ios_terminal_preserves_horizontal_scroll_offset() {
         "twoFingerPan",
         "final class TerminalScrollView: UIScrollView",
         "suppressesAutomaticScrollToVisible",
-        "textView.textStorage.setAttributedString(built)",
+        "renderer.show(snapshot, in: textView.textStorage)",
         "TerminalScrollOffset.resolved",
         "TerminalScrollOffset.isHorizontalDrag",
         "func scrollViewWillBeginDragging(",
@@ -174669,4 +174669,86 @@ pub(crate) fn session_stop_confirm_renders_cleanly_in_all_themes_and_languages()
             });
         }
     }
+}
+
+/// What keeps the phone fast is where the work happens, and no Swift test sees
+/// that: the OperonRemoteKit tests cover the differences themselves, and CI
+/// does not build the app.
+#[test]
+fn remote_464_ios_new_output_costs_the_phone_only_the_rows_that_changed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/OperonRemoteApp");
+    let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+    let text_views = read("Views/SelectableTextViews.swift");
+    let manager = read("RemoteConnectionManager.swift");
+    for (source, expected, why) in [
+        (
+            &text_views,
+            "for patch in frame.patches(from: shown) {",
+            "the terminal sets its whole text again",
+        ),
+        (
+            &text_views,
+            "final class TerminalTextContainer: NSTextContainer {\n    override var size: CGSize {\n        get { super.size }\n        set {}\n    }",
+            "a new frame throws away the layout of every line",
+        ),
+        (
+            &manager,
+            "receiveLoopTask = Task.detached(priority: .userInitiated)",
+            "frames are decrypted and read on the main thread",
+        ),
+        (
+            &manager,
+            "private nonisolated func runReceiveLoop(",
+            "frames are decrypted and read on the main thread",
+        ),
+        (
+            &manager,
+            "set(\\.listed, sessions.map(\\.withoutMeters))",
+            "the lists are drawn again whenever a context meter moves",
+        ),
+        (
+            &manager,
+            "let slot = SessionSlot(Self.find(id, in: _sessions))",
+            "the session screen depends on every session",
+        ),
+    ] {
+        assert!(source.contains(expected), "{why}: missing `{expected}`");
+    }
+
+    let views = fs::read_dir(root.join("Views"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "swift"))
+        .collect::<Vec<_>>();
+    assert!(views.len() > 5, "{views:?}");
+    for path in views {
+        let source = fs::read_to_string(&path).unwrap();
+        // SwiftUI draws the screen anew for every frame of such an animation.
+        assert!(
+            !source.contains("repeatForever"),
+            "{} animates without end in SwiftUI",
+            path.display()
+        );
+    }
+}
+
+/// `welcome` saves the host's record right after the handshake did. A record
+/// without the secret would lock the phone out at its next connection (459).
+#[test]
+fn remote_464_ios_keeps_the_resume_secret_past_the_welcome() {
+    let manager = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("ios/OperonRemoteApp/RemoteConnectionManager.swift"),
+    )
+    .unwrap();
+    let from = manager.find("private func finishHandshake(").unwrap();
+    let body = &manager[from..from + manager[from..].find("\n    }\n").unwrap()];
+    let at = |expected: &str| {
+        body.find(expected)
+            .unwrap_or_else(|| panic!("missing `{expected}` in finishHandshake"))
+    };
+    let kept = at("host.resumeSecretB64 = resumeSecret?.base64UrlEncodedString()");
+    assert!(kept < at("try keychain.savePairedHost(host)"));
+    assert!(kept < at("return (session, host)"));
+    assert!(manager.contains("(session, workingHost) = opened"));
 }

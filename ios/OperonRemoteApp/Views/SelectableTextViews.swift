@@ -19,87 +19,130 @@ enum OperonClipboard {
     }
 }
 
-enum TerminalAttributedText {
-    static func build(lines: [[TerminalSpan]], fontSize: CGFloat, linkify: Bool = true) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let defaultFg = UIColor(OperonPalette.fgTerminal)
-        let defaultBg = UIColor(OperonPalette.bgTerminal)
-        let regularFont = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let boldFont = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
-        let italicFont = italicized(regularFont)
-        let boldItalicFont = italicized(boldFont)
-        let newlineAttrs: [NSAttributedString.Key: Any] = [
-            .font: regularFont,
-            .foregroundColor: defaultFg,
-        ]
+/// Turns terminal rows into text at one font size. What a style looks like is
+/// worked out once and kept as the dictionary Core Foundation takes, so a run
+/// costs no conversion.
+final class TerminalTextBuilder {
+    let fontSize: Double
+    private let regularFont: UIFont
+    private let boldFont: UIFont
+    private let italicFont: UIFont
+    private let boldItalicFont: UIFont
+    private var attributes: [TerminalStyle: CFDictionary] = [:]
 
-        for (index, line) in lines.enumerated() {
-            let lineStart = result.length
-            for span in line {
-                let style = span.style
-                var fg = style.foreground.map { UIColor(terminalColor($0)) } ?? defaultFg
-                var bg = style.background.map { UIColor(terminalColor($0)) }
-                if style.inverse {
-                    let swapped = bg ?? defaultBg
-                    bg = fg
-                    fg = swapped
+    private static let defaultFg = UIColor(OperonPalette.fgTerminal)
+    private static let defaultBg = UIColor(OperonPalette.bgTerminal)
+    private static let fileColor = UIColor(OperonPalette.accent)
+    private static let webColor = UIColor(OperonPalette.info)
+
+    init(fontSize: Double) {
+        self.fontSize = fontSize
+        regularFont = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        boldFont = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .bold)
+        italicFont = Self.italicized(regularFont)
+        boldItalicFont = Self.italicized(boldFont)
+    }
+
+    /// The text of `rows`, a newline between each two.
+    func text(
+        of rows: ArraySlice<TerminalRow>,
+        newlineBefore: Bool = false,
+        newlineAfter: Bool = false
+    ) -> NSAttributedString {
+        var string = newlineBefore ? "\n" : ""
+        for (index, row) in zip(rows.indices, rows) {
+            for span in row.spans { string += span.text }
+            if newlineAfter || index + 1 < rows.endIndex { string += "\n" }
+        }
+        let text = NSMutableAttributedString(string: string)
+        text.beginEditing()
+        // Newlines, and everything below that sets nothing else.
+        set(attributes(for: TerminalStyle()), in: NSRange(location: 0, length: text.length), of: text)
+        var at = newlineBefore ? 1 : 0
+        for row in rows {
+            var spanStart = at
+            for span in row.spans {
+                let length = span.text.utf16.count
+                if span.style != TerminalStyle() {
+                    set(attributes(for: span.style), in: NSRange(location: spanStart, length: length), of: text)
                 }
-                if style.dim {
-                    fg = fg.withAlphaComponent(0.6)
-                }
-                let font: UIFont
-                switch (style.bold, style.italic) {
-                case (true, true): font = boldItalicFont
-                case (true, false): font = boldFont
-                case (false, true): font = italicFont
-                case (false, false): font = regularFont
-                }
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: fg,
-                ]
-                if let bg {
-                    attrs[.backgroundColor] = bg
-                }
-                if style.underline {
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                }
-                result.append(NSAttributedString(string: span.text, attributes: attrs))
+                spanStart += length
             }
-            if linkify {
-                let lineText = line.map(\.text).joined()
-                if !lineText.isEmpty {
-                    for target in TerminalLinks.detect(in: lineText) {
-                        guard let url = target.linkURL else { continue }
-                        let localRange = NSRange(target.range, in: lineText)
-                        guard localRange.location != NSNotFound, localRange.length > 0 else { continue }
-                        let globalRange = NSRange(
-                            location: lineStart + localRange.location,
-                            length: localRange.length
-                        )
-                        result.addAttribute(.link, value: url, range: globalRange)
-                        result.addAttribute(
-                            .underlineStyle,
-                            value: NSUnderlineStyle.single.rawValue,
-                            range: globalRange
-                        )
-                        let linkColor: UIColor = switch target.kind {
-                        case .path: UIColor(OperonPalette.accent)
-                        case .url: UIColor(OperonPalette.info)
-                        }
-                        result.enumerateAttribute(.backgroundColor, in: globalRange) { bgValue, subRange, _ in
-                            if bgValue == nil {
-                                result.addAttribute(.foregroundColor, value: linkColor, range: subRange)
-                            }
-                        }
-                    }
-                }
+            for link in row.links {
+                style(link, in: NSRange(location: at + link.range.location, length: link.range.length), of: text)
             }
-            if index + 1 < lines.count {
-                result.append(NSAttributedString(string: "\n", attributes: newlineAttrs))
+            at += row.length + 1
+        }
+        text.endEditing()
+        return text
+    }
+
+    func placeholder(_ string: String) -> NSAttributedString {
+        NSAttributedString(
+            string: string,
+            attributes: [.font: regularFont, .foregroundColor: UIColor(OperonPalette.textMuted)]
+        )
+    }
+
+    private func set(_ attributes: CFDictionary, in range: NSRange, of text: NSMutableAttributedString) {
+        CFAttributedStringSetAttributes(
+            text,
+            CFRange(location: range.location, length: range.length),
+            attributes,
+            true
+        )
+    }
+
+    private func style(_ link: TerminalRowLink, in range: NSRange, of text: NSMutableAttributedString) {
+        text.addAttributes(
+            [.link: link.url, .underlineStyle: NSUnderlineStyle.single.rawValue],
+            range: range
+        )
+        text.enumerateAttribute(.backgroundColor, in: range) { background, part, _ in
+            if background == nil {
+                text.addAttribute(
+                    .foregroundColor,
+                    value: link.isFile ? Self.fileColor : Self.webColor,
+                    range: part
+                )
             }
         }
-        return result
+    }
+
+    private func attributes(for style: TerminalStyle) -> CFDictionary {
+        if let known = attributes[style] { return known }
+        var fg = style.foreground.map { UIColor(terminalColor($0)) } ?? Self.defaultFg
+        var bg = style.background.map { UIColor(terminalColor($0)) }
+        if style.inverse {
+            let swapped = bg ?? Self.defaultBg
+            bg = fg
+            fg = swapped
+        }
+        if style.dim {
+            fg = fg.withAlphaComponent(0.6)
+        }
+        let font: UIFont
+        switch (style.bold, style.italic) {
+        case (true, true): font = boldItalicFont
+        case (true, false): font = boldFont
+        case (false, true): font = italicFont
+        case (false, false): font = regularFont
+        }
+        var made: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fg,
+        ]
+        if let bg {
+            made[.backgroundColor] = bg
+        }
+        if style.underline {
+            made[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        let dictionary = made as CFDictionary
+        // A program that paints a 24-bit gradient has a style per cell.
+        if attributes.count >= 1024 { attributes.removeAll(keepingCapacity: true) }
+        attributes[style] = dictionary
+        return dictionary
     }
 
     private static func italicized(_ font: UIFont) -> UIFont {
@@ -111,29 +154,105 @@ enum TerminalAttributedText {
     }
 }
 
+/// Keeps a text storage equal to the frame shown in it by touching only the
+/// rows that differ, which is also all that is laid out and drawn again.
+final class TerminalTextRenderer {
+    private var builder: TerminalTextBuilder?
+    /// Nil while the storage holds no rows.
+    private var shown: TerminalFrame?
+
+    /// Returns the height of the lines taken off the top, which those below
+    /// moved up by.
+    @discardableResult
+    func show(_ snapshot: TerminalRenderSnapshot, in storage: NSTextStorage) -> CGFloat {
+        var removedHeight: CGFloat = 0
+        let builder: TerminalTextBuilder
+        if let current = self.builder, current.fontSize == snapshot.fontSize {
+            builder = current
+        } else {
+            builder = TerminalTextBuilder(fontSize: snapshot.fontSize)
+            self.builder = builder
+            shown = nil
+        }
+        let frame = snapshot.frame
+        if frame.rows.isEmpty {
+            shown = nil
+            storage.setAttributedString(builder.placeholder(snapshot.placeholder))
+        } else if let shown {
+            // One edit each: together they would count as one from the first
+            // changed row to the last.
+            for patch in frame.patches(from: shown) {
+                if patch.range.location == 0, patch.rows.isEmpty, patch.range.length < storage.length,
+                   let layout = storage.layoutManagers.first
+                {
+                    let firstKept = layout.glyphIndexForCharacter(at: patch.range.length)
+                    removedHeight = layout.lineFragmentRect(forGlyphAt: firstKept, effectiveRange: nil).minY
+                }
+                storage.replaceCharacters(
+                    in: patch.range,
+                    with: builder.text(
+                        of: frame.rows[patch.rows],
+                        newlineBefore: patch.newlineBefore,
+                        newlineAfter: patch.newlineAfter
+                    )
+                )
+            }
+            self.shown = frame
+        } else {
+            storage.setAttributedString(builder.text(of: frame.rows[...]))
+            shown = frame
+        }
+        return removedHeight
+    }
+}
+
 struct TerminalRenderSnapshot: Equatable {
     let sessionId: String
-    let lines: [[TerminalSpan]]
+    let frame: TerminalFrame
     let placeholder: String
     let fontSize: Double
     let wrapLines: Bool
+}
+
+/// A text container whose lines are as wide as `setRoom` says. `UITextView`
+/// gives its container a new size whenever its own frame changes, and any new
+/// size throws away the layout of every line, so each new line of output laid
+/// out the whole history again, three times.
+final class TerminalTextContainer: NSTextContainer {
+    override var size: CGSize {
+        get { super.size }
+        set {}
+    }
+
+    /// Whether the lines are laid out anew.
+    func setRoom(_ room: CGSize) -> Bool {
+        guard super.size != room else { return false }
+        super.size = room
+        return true
+    }
 }
 
 /// TextKit 1 `UITextView` subclass for terminal output with native
 /// range-selection handles. It never scrolls: `TerminalScrollView` gives it the
 /// size of the whole text and scrolls it.
 final class TerminalSelectableTextView: UITextView {
+    let terminalContainer: TerminalTextContainer
+    let canvas: TerminalRowCanvas
     var allowsPaste = false
     var onCopy: ((String) -> Void)?
     var onPaste: ((String) -> Void)?
 
     init() {
         let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let layoutManager = TerminalLayoutManager()
+        let container = TerminalTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
+        terminalContainer = container
+        let inset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        let textOrigin = CGPoint(x: inset.left, y: inset.top)
+        canvas = TerminalRowCanvas(layout: layoutManager, container: container, textOrigin: textOrigin)
         super.init(frame: .zero, textContainer: container)
         isEditable = false
         isSelectable = true
@@ -141,9 +260,11 @@ final class TerminalSelectableTextView: UITextView {
         backgroundColor = UIColor(OperonPalette.bgTerminal)
         tintColor = UIColor(OperonPalette.accent)
         linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
-        textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        textContainerInset = inset
         textContainer.lineFragmentPadding = 0
         dataDetectorTypes = []
+        layoutManager.leftOutOrigin = textOrigin
+        addSubview(canvas)
         autocorrectionType = .no
         spellCheckingType = .no
     }
@@ -218,7 +339,6 @@ final class TerminalScrollView: UIScrollView {
 
     func setWrapLines(_ wrap: Bool) {
         wrapLines = wrap
-        textView.textContainer.widthTracksTextView = wrap
         textView.textContainer.lineBreakMode = wrap ? .byCharWrapping : .byClipping
         showsHorizontalScrollIndicator = !wrap
         alwaysBounceHorizontal = !wrap
@@ -229,19 +349,25 @@ final class TerminalScrollView: UIScrollView {
         laidOutViewport = bounds.size
         guard bounds.width > 0 else { return }
         let inset = textView.textContainerInset
-        let container = textView.textContainer
-        container.size = CGSize(
+        let container = textView.terminalContainer
+        let room = CGSize(
             width: wrapLines ? max(1, bounds.width - inset.left - inset.right) : 100_000,
             height: CGFloat.greatestFiniteMagnitude
         )
+        if container.setRoom(room) { textView.canvas.forgetRows() }
         textView.layoutManager.ensureLayout(for: container)
         let used = textView.layoutManager.usedRect(for: container)
         let size = CGSize(
             width: wrapLines ? bounds.width : max(bounds.width, ceil(used.maxX) + inset.left + inset.right),
             height: max(bounds.height, ceil(used.maxY) + inset.top + inset.bottom)
         )
-        textView.frame = CGRect(origin: .zero, size: size)
-        contentSize = size
+        if textView.frame.size != size {
+            textView.frame = CGRect(origin: .zero, size: size)
+        }
+        if contentSize != size {
+            contentSize = size
+        }
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
@@ -249,6 +375,7 @@ final class TerminalScrollView: UIScrollView {
         if bounds.size != laidOutViewport {
             layoutText()
         }
+        textView.canvas.draw(visible: bounds)
     }
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -288,7 +415,7 @@ final class TerminalScrollView: UIScrollView {
 
 struct SelectableTerminalOutputView: UIViewRepresentable {
     let sessionId: String
-    let lines: [[TerminalSpan]]
+    let frame: TerminalFrame
     let placeholder: String
     let fontSize: Double
     let wrapLines: Bool
@@ -311,17 +438,18 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
     let onReachTopForHistory: () -> Void
     let onTwoFingerScrolling: (Bool, Int16) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            parent: self,
-            initial: TerminalRenderSnapshot(
-                sessionId: sessionId,
-                lines: lines,
-                placeholder: placeholder,
-                fontSize: fontSize,
-                wrapLines: wrapLines
-            )
+    private var snapshot: TerminalRenderSnapshot {
+        TerminalRenderSnapshot(
+            sessionId: sessionId,
+            frame: frame,
+            placeholder: placeholder,
+            fontSize: fontSize,
+            wrapLines: wrapLines
         )
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self, initial: snapshot)
     }
 
     func makeUIView(context: Context) -> TerminalScrollView {
@@ -370,14 +498,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         }
         textView.addGestureRecognizer(tap)
 
-        let initial = TerminalRenderSnapshot(
-            sessionId: sessionId,
-            lines: lines,
-            placeholder: placeholder,
-            fontSize: fontSize,
-            wrapLines: wrapLines
-        )
-        context.coordinator.apply(initial, to: scrollView, scrollToBottom: follow, resetHorizontal: true)
+        context.coordinator.apply(snapshot, to: scrollView, scrollToBottom: follow, resetHorizontal: true)
         return scrollView
     }
 
@@ -389,13 +510,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         textView.onCopy = onCopy
         textView.onPaste = onPaste
 
-        let snapshot = TerminalRenderSnapshot(
-            sessionId: sessionId,
-            lines: lines,
-            placeholder: placeholder,
-            fontSize: fontSize,
-            wrapLines: wrapLines
-        )
+        let snapshot = snapshot
 
         if sessionId != coordinator.lastSessionId {
             coordinator.lastSessionId = sessionId
@@ -486,6 +601,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         private var hadSelectionBeforeTap = false
         private var pinchBaseFontSize: Double?
         private var isUpdatingProgrammatically = false
+        private let renderer = TerminalTextRenderer()
 
         init(parent: SelectableTerminalOutputView, initial: TerminalRenderSnapshot) {
             self.parent = parent
@@ -533,31 +649,14 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
             let textView = scrollView.textView
             let savedOffset = scrollView.contentOffset
 
-            let built: NSAttributedString
-            if snapshot.lines.isEmpty {
-                built = NSAttributedString(
-                    string: snapshot.placeholder,
-                    attributes: [
-                        .font: UIFont.monospacedSystemFont(ofSize: CGFloat(snapshot.fontSize), weight: .regular),
-                        .foregroundColor: UIColor(OperonPalette.textMuted),
-                    ]
-                )
-            } else {
-                built = TerminalAttributedText.build(
-                    lines: snapshot.lines,
-                    fontSize: CGFloat(snapshot.fontSize)
-                )
-            }
-
             if textView.selectedRange != NSRange(location: 0, length: 0) {
                 textView.selectedRange = NSRange(location: 0, length: 0)
             }
             if scrollView.wrapLines != snapshot.wrapLines {
                 scrollView.setWrapLines(snapshot.wrapLines)
             }
-            textView.textStorage.beginEditing()
-            textView.textStorage.setAttributedString(built)
-            textView.textStorage.endEditing()
+            let removedHeight = renderer.show(snapshot, in: textView.textStorage)
+            textView.canvas.show(snapshot.frame, fontSize: snapshot.fontSize)
             scrollView.layoutText()
 
             let target: CGPoint
@@ -569,7 +668,7 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                 )
             } else {
                 target = scrollView.resolvedOffset(
-                    saved: savedOffset,
+                    saved: CGPoint(x: savedOffset.x, y: savedOffset.y - removedHeight),
                     followBottom: scrollToBottom,
                     resetHorizontal: resetHorizontal
                 )
@@ -780,9 +879,8 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
         }
 
         private func linkURL(at point: CGPoint, in textView: UITextView) -> URL? {
-            guard let attributed = textView.attributedText, attributed.length > 0 else {
-                return nil
-            }
+            let attributed = textView.textStorage
+            guard attributed.length > 0 else { return nil }
             var location = point
             location.x -= textView.textContainerInset.left
             location.y -= textView.textContainerInset.top
@@ -876,8 +974,9 @@ struct SelectableTerminalOutputView: UIViewRepresentable {
                     }
                 }
                 let base = pinchBaseFontSize ?? parent.fontSize
-                let next = min(20, max(6, base * Double(recognizer.scale)))
-                parent.onFontSizeChange(next)
+                // Another size lays out every line again: half points are enough.
+                let next = (min(20, max(6, base * Double(recognizer.scale))) * 2).rounded() / 2
+                if next != parent.fontSize { parent.onFontSizeChange(next) }
             case .ended, .cancelled, .failed:
                 isPinching = false
                 pinchBaseFontSize = nil
@@ -894,13 +993,37 @@ struct InlineRenderSnapshot: Equatable {
     let color: UIColor
     let wraps: Bool
     let linkify: Bool
+
+    /// Where the text stops being what `shown` drew, back to the start of that
+    /// line: an agent adds to the end of what it said, and a link is found
+    /// within its line.
+    func firstChange(since shown: InlineRenderSnapshot?) -> String.Index {
+        guard let shown, font == shown.font, color == shown.color, linkify == shown.linkify else {
+            return text.startIndex
+        }
+        var line = text.utf8.startIndex
+        var at = line
+        for byte in shown.text.utf8 {
+            guard at < text.utf8.endIndex, text.utf8[at] == byte else { break }
+            at = text.utf8.index(after: at)
+            if byte == UInt8(ascii: "\n") { line = at }
+        }
+        return line
+    }
 }
 
 final class SelectableInlineTextView: UITextView {
     var onCopy: ((String) -> Void)?
+    /// SwiftUI asks for the size several times for one change.
+    private var sizes: [CGFloat: CGSize] = [:]
+    private let content = NSTextContentStorage()
+    private let layout = NSTextLayoutManager()
+    private let room = TerminalTextContainer(size: .zero)
 
     init() {
-        super.init(frame: .zero, textContainer: nil)
+        layout.textContainer = room
+        content.addTextLayoutManager(layout)
+        super.init(frame: .zero, textContainer: room)
         isEditable = false
         isSelectable = true
         isScrollEnabled = false
@@ -917,6 +1040,33 @@ final class SelectableInlineTextView: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Setting it, even to what it is, throws the layout away.
+    func setLineBreakMode(_ mode: NSLineBreakMode) {
+        guard textContainer.lineBreakMode != mode else { return }
+        textContainer.lineBreakMode = mode
+        sizes = [:]
+    }
+
+    /// Everything from `location` on becomes `text`. What is before it keeps
+    /// its layout.
+    func replaceText(from location: Int, with text: NSAttributedString) {
+        let length = textStorage.length
+        textStorage.replaceCharacters(in: NSRange(location: location, length: length - location), with: text)
+        sizes = [:]
+        invalidateIntrinsicContentSize()
+    }
+
+    /// Measured in the room it is drawn in. `sizeThatFits` changes the room and
+    /// puts it back, and each change lays the whole text out again.
+    func size(fitting width: CGFloat) -> CGSize {
+        if let size = sizes[width] { return size }
+        _ = room.setRoom(CGSize(width: width, height: .greatestFiniteMagnitude))
+        layout.ensureLayout(for: layout.documentRange)
+        let size = layout.usageBoundsForTextContainer.size
+        sizes[width] = size
+        return size
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -1000,12 +1150,12 @@ struct SelectableInlineText: UIViewRepresentable {
     ) -> CGSize? {
         if wraps, let width = proposal.width, width.isFinite {
             let clamped = max(1, width)
-            uiView.textContainer.lineBreakMode = .byWordWrapping
-            let fit = uiView.sizeThatFits(CGSize(width: clamped, height: CGFloat.greatestFiniteMagnitude))
+            uiView.setLineBreakMode(.byWordWrapping)
+            let fit = uiView.size(fitting: clamped)
             return CGSize(width: clamped, height: ceil(fit.height))
         }
-        uiView.textContainer.lineBreakMode = .byClipping
-        let fit = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+        uiView.setLineBreakMode(.byClipping)
+        let fit = uiView.size(fitting: .greatestFiniteMagnitude)
         return CGSize(width: ceil(fit.width), height: ceil(fit.height))
     }
 
@@ -1013,6 +1163,7 @@ struct SelectableInlineText: UIViewRepresentable {
         var parent: SelectableInlineText
         var gate: SelectionUpdateGate<InlineRenderSnapshot>
         private var isUpdatingProgrammatically = false
+        private var shown: InlineRenderSnapshot?
 
         init(parent: SelectableInlineText, initial: InlineRenderSnapshot) {
             self.parent = parent
@@ -1022,18 +1173,21 @@ struct SelectableInlineText: UIViewRepresentable {
         func apply(_ snapshot: InlineRenderSnapshot, to view: SelectableInlineTextView) {
             isUpdatingProgrammatically = true
             defer { isUpdatingProgrammatically = false }
-            view.textContainer.lineBreakMode = snapshot.wraps ? .byWordWrapping : .byClipping
+            view.setLineBreakMode(snapshot.wraps ? .byWordWrapping : .byClipping)
+            let start = snapshot.firstChange(since: shown)
+            shown = snapshot
+            let changed = String(snapshot.text[start...])
             let attributed = NSMutableAttributedString(
-                string: snapshot.text,
+                string: changed,
                 attributes: [
                     .font: snapshot.font,
                     .foregroundColor: snapshot.color,
                 ]
             )
             if snapshot.linkify {
-                for target in TerminalLinks.detect(in: snapshot.text) {
+                for target in TerminalLinks.detect(in: changed) {
                     guard let url = target.linkURL else { continue }
-                    let range = NSRange(target.range, in: snapshot.text)
+                    let range = NSRange(target.range, in: changed)
                     guard range.location != NSNotFound, range.length > 0 else { continue }
                     let linkColor: UIColor = switch target.kind {
                     case .path: UIColor(OperonPalette.accent)
@@ -1049,8 +1203,7 @@ struct SelectableInlineText: UIViewRepresentable {
                     )
                 }
             }
-            view.attributedText = attributed
-            view.invalidateIntrinsicContentSize()
+            view.replaceText(from: NSRange(..<start, in: snapshot.text).length, with: attributed)
         }
 
         func textView(

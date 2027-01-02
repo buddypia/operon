@@ -215,7 +215,7 @@ struct SessionMark: View {
                     let side = max(13, size * 0.62)
                     Group {
                         if session.state == "working" && !reduceMotion && scenePhase == .active {
-                            TurningArrows()
+                            TurningArrows(pointSize: side * 0.66)
                         } else {
                             Image(systemName: session.bucket.symbol)
                         }
@@ -232,17 +232,46 @@ struct SessionMark: View {
     }
 }
 
-private struct TurningArrows: View {
-    @State private var rotating = false
+/// Turned by Core Animation: a SwiftUI animation that never ends keeps the main
+/// thread busy on every frame, for as long as one session is working.
+private struct TurningArrows: UIViewRepresentable {
+    let pointSize: CGFloat
 
-    var body: some View {
-        Image(systemName: SessionStatusBucket.working.symbol)
-            .rotationEffect(.degrees(rotating ? 360 : 0))
-            .onAppear {
-                withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) {
-                    rotating = true
-                }
-            }
+    func makeUIView(context: Context) -> TurningImageView {
+        let view = TurningImageView()
+        view.tintColor = UIColor(OperonPalette.onAccent)
+        view.contentMode = .center
+        return view
+    }
+
+    func updateUIView(_ view: TurningImageView, context: Context) {
+        guard view.pointSize != pointSize else { return }
+        view.pointSize = pointSize
+        view.image = UIImage(
+            systemName: SessionStatusBucket.working.symbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .bold)
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TurningImageView, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
+}
+
+private final class TurningImageView: UIImageView {
+    var pointSize: CGFloat = 0
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, layer.animation(forKey: "turn") == nil else { return }
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        turn.toValue = 2 * Double.pi
+        turn.duration = 2.4
+        turn.repeatCount = .infinity
+        // Kept when the view leaves the screen and comes back.
+        turn.isRemovedOnCompletion = false
+        layer.add(turn, forKey: "turn")
     }
 }
 

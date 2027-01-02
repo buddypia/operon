@@ -182,7 +182,7 @@ private struct MiniUsageBar: View {
 
 /// Interactive detail sheet mirroring the Mac's AI plan & usage popover.
 struct AccountUsageSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     @State private var selectedId: String?
 

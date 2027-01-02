@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct PairingView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @State private var pairUri: String = ""
     @State private var deviceName: String = UIDevice.current.name
 

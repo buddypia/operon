@@ -20,15 +20,6 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(TerminalText.plain(capture), "ab\n\nc")
     }
 
-    func testWidestLineCountsWideGlyphsAsWider() {
-        // Seven kana draw wider than ten ASCII cells; two spans add up.
-        let lines = TerminalText.lines("0123456789\nあいうえおかき\n\u{1B}[1mab\u{1B}[0mcd\n")
-        XCTAssertEqual(TerminalText.widestLine(lines).map(\.text), ["あいうえおかき"])
-        XCTAssertEqual(TerminalText.widestLine(TerminalText.lines("ab\n\u{1B}[1mabc\u{1B}[0mdef")).map(\.text), ["abc", "def"])
-        XCTAssertEqual(TerminalText.widestLine([]), [])
-        XCTAssertEqual(TerminalText.widestLine([[], []]), [])
-    }
-
     func testKeysWriteWhatATerminalWould() {
         XCTAssertEqual(TerminalKeys.modified("c", ctrl: true, alt: false), "\u{03}")
         XCTAssertEqual(TerminalKeys.modified("D", ctrl: true, alt: false), "\u{04}")
@@ -176,27 +167,6 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertEqual(items[0].projectName, "Operon")
     }
 
-    func testTrimTrailingBlankLinesHandlesNewSessionsAndStyledSpaces() {
-        // Fresh terminal: 1 prompt line + 50 trailing blank lines.
-        let freshTerminal = "user@mac ~ % \n" + String(repeating: "\n", count: 50)
-        let trimmedTerminal = TerminalText.trimTrailingBlankLines(TerminalText.lines(freshTerminal))
-        XCTAssertEqual(TerminalText.plain(trimmedTerminal), "user@mac ~ % ")
-
-        // Fresh agy: 9 lines + 45 blank lines, keeping middle blank lines.
-        let freshAgy = "Antigravity CLI\n\n> \n? for shortcuts\n" + String(repeating: "   \n", count: 45)
-        let trimmedAgy = TerminalText.trimTrailingBlankLines(TerminalText.lines(freshAgy))
-        XCTAssertEqual(TerminalText.plain(trimmedAgy), "Antigravity CLI\n\n> \n? for shortcuts")
-
-        // All blank -> empty.
-        let allBlank = String(repeating: " \n", count: 10)
-        XCTAssertEqual(TerminalText.trimTrailingBlankLines(TerminalText.lines(allBlank)), [])
-
-        // Trailing line with background colour is kept.
-        let styled = TerminalText.lines("prompt\n\u{1B}[44m   \u{1B}[0m\n\n")
-        let trimmedStyled = TerminalText.trimTrailingBlankLines(styled)
-        XCTAssertEqual(trimmedStyled.count, 2)
-    }
-
     func testScrollTerminalCommandAndAlternateScreenFrameRoundTrip() throws {
         let cmd = RemoteCommand.scrollTerminal(requestId: "r20", sessionId: "S1", lines: 5)
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cmd)) as? [String: Any]
@@ -300,30 +270,6 @@ final class TerminalTextTests: XCTestCase {
         // Dragging up emits negative notches (down toward newer output).
         acc.reset()
         XCTAssertEqual(acc.consume(deltaY: -24, now: t0.addingTimeInterval(0.2)), -3)
-    }
-
-    func testTerminalHistoryBufferPrependAndMerge() {
-        var buffer = TerminalHistoryBuffer()
-        let live1 = buffer.mergeLiveTail("L3\nL4\nL5", hasMoreHistory: true, omittedLines: 2, totalLines: 5)
-        XCTAssertEqual(live1, "L3\nL4\nL5")
-        XCTAssertEqual(buffer.heldLineCount, 3)
-
-        let merged = buffer.prependOlder(
-            output: "L1\nL2\nL3",
-            liveTail: "L3\nL4\nL5",
-            hasMore: false,
-            omittedLines: 0,
-            totalLines: 5
-        )
-        XCTAssertEqual(merged, "L1\nL2\nL3\nL4\nL5")
-        XCTAssertFalse(buffer.hasMoreHistory)
-        XCTAssertEqual(buffer.omittedLines, 0)
-        XCTAssertEqual(buffer.heldLineCount, 5)
-
-        // New line appended on live tail merges cleanly with no duplicate overlap.
-        let updated = buffer.mergeLiveTail("L4\nL5\nL6", hasMoreHistory: true, omittedLines: 1, totalLines: 6)
-        XCTAssertEqual(updated, "L1\nL2\nL3\nL4\nL5\nL6")
-        XCTAssertFalse(buffer.hasMoreHistory)
     }
 
     func testTerminalScrollTrackerFollowAndAlternateScreenOverscroll() {

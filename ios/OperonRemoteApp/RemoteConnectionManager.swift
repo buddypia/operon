@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OperonRemoteKit
 import UIKit
 
@@ -72,45 +73,86 @@ struct AuthChallenge: Identifiable, Equatable {
     let pendingDeviceName: String?
 }
 
+/// A view is drawn again only for the properties it reads, so what a session's
+/// output changes several times a second is kept apart from the rest, and a
+/// value that stays the same is not assigned (`set`).
+/// One session, apart from the list it is in. A view that shows one is not
+/// drawn again when another changes, nor for a part of it that it does not read.
 @MainActor
-final class RemoteConnectionManager: ObservableObject {
-    @Published private(set) var identity: DeviceIdentity?
-    @Published private(set) var pairedHost: PairedHostRecord?
-    @Published private(set) var phase: ConnectionPhase = .offline
-    @Published private(set) var permissionMode: RemotePermissionMode = .readOnly
-    @Published private(set) var projects: [RemoteProjectEntry] = []
-    @Published private(set) var sessions: [RemoteSessionEntry] = []
-    @Published var selectedSessionId: String?
-    @Published private(set) var sessionDetail: SessionDetailState?
-    @Published private(set) var groups: [RemoteGroupEntry] = []
-    @Published private(set) var launchChoices: [String] = []
-    @Published private(set) var launchModels: [String: [RemoteModelOption]] = [:]
-    @Published private(set) var isRefreshingModels: Bool = false
-    @Published private(set) var accountUsage: [RemoteAccountUsageEntry] = []
-    @Published private(set) var lastUsageUpdatedAt: Date?
-    @Published private(set) var isRefreshingUsage: Bool = false
+@Observable
+final class SessionSlot {
+    private(set) var entry: RemoteSessionEntry?
+    private(set) var name: String?
+    private(set) var agent: String?
+    private(set) var projectId: String?
+
+    fileprivate init(_ entry: RemoteSessionEntry?) {
+        fill(entry)
+    }
+
+    fileprivate func fill(_ next: RemoteSessionEntry?) {
+        if entry != next { entry = next }
+        if name != next?.name { name = next?.name }
+        if agent != next?.agent { agent = next?.agent }
+        if projectId != next?.project_id { projectId = next?.project_id }
+    }
+}
+
+@MainActor
+@Observable
+final class RemoteConnectionManager {
+    private(set) var identity: DeviceIdentity?
+    private(set) var pairedHost: PairedHostRecord?
+    private(set) var phase: ConnectionPhase = .offline
+    private(set) var permissionMode: RemotePermissionMode = .readOnly
+    private(set) var projects: [RemoteProjectEntry] = []
+    private(set) var sessions: [RemoteSessionEntry] = [] {
+        didSet {
+            set(\.listed, sessions.map(\.withoutMeters))
+            let byId = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for (id, slot) in slots { slot.fill(byId[id] ?? Self.find(id, in: sessions)) }
+        }
+    }
+    /// `sessions` for the lists. A list draws every row again for any change in
+    /// it, so the meters, which move all the while an agent works, are left to
+    /// the row that shows them: `SessionRow` reads its own session.
+    private var listed: [RemoteSessionEntry] = []
+    @ObservationIgnored private var slots: [String: SessionSlot] = [:]
+    var selectedSessionId: String?
+    private(set) var sessionDetail: SessionDetailState?
+    private(set) var groups: [RemoteGroupEntry] = []
+    private(set) var launchChoices: [String] = []
+    private(set) var launchModels: [String: [RemoteModelOption]] = [:]
+    private(set) var isRefreshingModels: Bool = false
+    private(set) var accountUsage: [RemoteAccountUsageEntry] = []
+    private(set) var lastUsageUpdatedAt: Date?
+    private(set) var isRefreshingUsage: Bool = false
     /// The subscribed session's screen, styled (change 358).
-    @Published private(set) var terminalLines: [[TerminalSpan]] = []
-    @Published private(set) var terminalDigest: AgentDigest?
-    @Published private(set) var terminalAlternateScreen: Bool = false
-    @Published private(set) var terminalHasMoreHistory: Bool = false
-    @Published private(set) var terminalOmittedLines: Int = 0
-    @Published private(set) var isLoadingTerminalHistory: Bool = false
-    @Published private(set) var terminalHistoryPrependSerial: Int = 0
-    @Published private(set) var terminalSessionId: String?
-    @Published private(set) var subscribedSessionId: String?
-    @Published private(set) var waitingInbox: [WaitingInboxItem] = []
-    @Published private(set) var lastCommandError: String?
+    private(set) var terminalFrame: TerminalFrame = .empty
+    private(set) var terminalHasOutput: Bool = false
+    /// What the agent's output says, as the host reads it.
+    private(set) var terminalMessages: [AgentMessage] = []
+    private(set) var terminalPrompt: PendingPrompt?
+    private(set) var terminalActivityLine: String?
+    private(set) var terminalAlternateScreen: Bool = false
+    private(set) var terminalHasMoreHistory: Bool = false
+    private(set) var terminalOmittedLines: Int = 0
+    private(set) var isLoadingTerminalHistory: Bool = false
+    private(set) var terminalHistoryPrependSerial: Int = 0
+    private(set) var terminalSessionId: String?
+    private(set) var subscribedSessionId: String?
+    private(set) var waitingInbox: [WaitingInboxItem] = []
+    private(set) var lastCommandError: String?
     /// Sessions whose workspace tab is archived (closed) on the Mac host.
     /// Driven by the host's snapshot, with optimistic overrides while a
     /// `set_session_archived` request is in flight.
-    @Published private(set) var archivedSessionIds: Set<String> = []
-    private var pendingArchiveOverrides: [String: Bool] = [:]
-    @Published private(set) var authRequired: Bool = false
-    @Published private(set) var biometricLockEnabled: Bool = false
-    @Published private(set) var lockGeneration: Int = 0
-    @Published var authChallenge: AuthChallenge?
-    @Published var showingScanner: Bool = false
+    private(set) var archivedSessionIds: Set<String> = []
+    @ObservationIgnored private var pendingArchiveOverrides: [String: Bool] = [:]
+    private(set) var authRequired: Bool = false
+    private(set) var biometricLockEnabled: Bool = false
+    private(set) var lockGeneration: Int = 0
+    var authChallenge: AuthChallenge?
+    var showingScanner: Bool = false
 
     private let keychain = KeychainStore.shared
     private let authClient = RelayAuthClient()
@@ -119,34 +161,35 @@ final class RemoteConnectionManager: ObservableObject {
         timeoutIntervalForResource: 0
     )
     private static let maxWebSocketFrameBytes = 65_536
-    private var wsTask: URLSessionWebSocketTask?
+    @ObservationIgnored private var wsTask: URLSessionWebSocketTask?
     /// The connection's one way out: frames leave in the order they were
     /// numbered, or the host drops the peer as a replay.
-    private var outbox: OrderedFrameSender?
-    private var receiveLoopTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var e2eeSession: E2eeSession?
-    private var reqCounter: Int = 0
-    private var reconnectAttempt: Int = 0
-    private var watch: ConnectionWatch?
-    private var watchTask: Task<Void, Never>?
-    private var intentionalDisconnect = false
+    @ObservationIgnored private var outbox: OrderedFrameSender?
+    @ObservationIgnored private var receiveLoopTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var e2eeSession: E2eeSession?
+    @ObservationIgnored private var reqCounter: Int = 0
+    @ObservationIgnored private var reconnectAttempt: Int = 0
+    @ObservationIgnored private var watch: ConnectionWatch?
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var intentionalDisconnect = false
     /// Workspace actions waiting for the host's answer, by request id.
-    private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
+    @ObservationIgnored private var pendingResults: [String: (Result<String?, RemoteActionError>) -> Void] = [:]
     /// In-flight remote file chunk reads and directory listings, keyed by request id.
-    private var pendingFileReads: [String: CheckedContinuation<RemoteFileChunkPayload, Error>] = [:]
-    private var pendingFileLists: [String: CheckedContinuation<SessionFilesPayload, Error>] = [:]
+    @ObservationIgnored private var pendingFileReads: [String: CheckedContinuation<RemoteFileChunkPayload, Error>] = [:]
+    @ObservationIgnored private var pendingFileLists: [String: CheckedContinuation<SessionFilesPayload, Error>] = [:]
     /// Best-effort requests (like usage refresh on older Macs) whose errors
     /// should not surface in the command error banner.
-    private var silentRequestIds: Set<String> = []
-    private var terminalHistoryBuffer = TerminalHistoryBuffer()
-    private var lastLiveTailOutput: String = ""
-    private var pendingHistoryRequestId: String?
-    private var refreshModelsClearTask: Task<Void, Never>?
+    @ObservationIgnored private var silentRequestIds: Set<String> = []
+    /// Turns the subscribed session's frames into rows, off the main thread.
+    private let terminalReader = TerminalScreenReader()
+    @ObservationIgnored private var heldTerminalLines = 0
+    @ObservationIgnored private var pendingHistoryRequestId: String?
+    @ObservationIgnored private var refreshModelsClearTask: Task<Void, Never>?
     /// Keystrokes gathered for one frame, so fast typing and pastes go as a
     /// few ordered messages rather than one per key (change 358).
-    private var rawInputBuffer: (sessionId: String, data: String)?
-    private var rawInputFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var rawInputBuffer: (sessionId: String, data: String)?
+    @ObservationIgnored private var rawInputFlushTask: Task<Void, Never>?
 
     init() {
         do {
@@ -212,27 +255,40 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func session(_ id: String) -> RemoteSessionEntry? {
-        sessions.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })
+        slot(id).entry
+    }
+
+    func slot(_ id: String) -> SessionSlot {
+        if let slot = slots[id] { return slot }
+        // `_sessions`, or the view that asks would depend on the whole list.
+        let slot = SessionSlot(Self.find(id, in: _sessions))
+        slots[id] = slot
+        return slot
+    }
+
+    private static func find(_ id: String, in sessions: [RemoteSessionEntry]) -> RemoteSessionEntry? {
+        sessions.first(where: { $0.id == id })
+            ?? sessions.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })
     }
 
     /// The project's sessions this phone lists: every one not archived here.
     func sessions(inProject projectId: String) -> [RemoteSessionEntry] {
-        sessions.filter { $0.project_id == projectId && !archivedSessionIds.contains($0.id) }
+        listed.filter { $0.project_id == projectId && !archivedSessionIds.contains($0.id) }
     }
 
     func archivedSessions(inProject projectId: String) -> [RemoteSessionEntry] {
-        sessions.filter { $0.project_id == projectId && archivedSessionIds.contains($0.id) }
+        listed.filter { $0.project_id == projectId && archivedSessionIds.contains($0.id) }
     }
 
     /// Sessions asking for an approval or an answer, archived ones left out.
     var waitingSessions: [RemoteSessionEntry] {
-        sessions.filter { $0.awaitsAnswer && !archivedSessionIds.contains($0.id) }
+        listed.filter { $0.awaitsAnswer && !archivedSessionIds.contains($0.id) }
     }
 
     /// The snapshot is already in Mac tab order, including pinned tabs.
     /// Urgent sessions have a separate inbox and a status filter.
     var openSessions: [RemoteSessionEntry] {
-        sessions.filter { !archivedSessionIds.contains($0.id) }
+        listed.filter { !archivedSessionIds.contains($0.id) }
     }
 
     func waitingInboxItem(for sessionId: String) -> WaitingInboxItem? {
@@ -271,6 +327,13 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
+    private func set<Value: Equatable>(
+        _ property: ReferenceWritableKeyPath<RemoteConnectionManager, Value>,
+        _ value: Value
+    ) {
+        if self[keyPath: property] != value { self[keyPath: property] = value }
+    }
+
     private func recomputeArchivedSessionIds() {
         var next = Set(sessions.filter(\.archived).map(\.id))
         let live = Set(sessions.map(\.id))
@@ -282,7 +345,7 @@ final class RemoteConnectionManager: ObservableObject {
                 next.remove(sessionId)
             }
         }
-        archivedSessionIds = next
+        set(\.archivedSessionIds, next)
     }
 
     func projects(inGroup groupId: String) -> [RemoteProjectEntry] {
@@ -531,19 +594,44 @@ final class RemoteConnectionManager: ObservableObject {
             .getTerminalHistory(
                 requestId: requestId,
                 sessionId: sessionId,
-                beforeLine: terminalHistoryBuffer.heldLineCount
+                beforeLine: heldTerminalLines
             )
         )
     }
 
-    private func resetTerminalHistoryState() {
-        terminalHistoryBuffer.reset()
-        lastLiveTailOutput = ""
+    private func clearTerminal() {
+        terminalReader.reset()
+        heldTerminalLines = 0
+        set(\.terminalFrame, .empty)
+        set(\.terminalHasOutput, false)
+        set(\.terminalAlternateScreen, false)
+        set(\.terminalHasMoreHistory, false)
+        set(\.terminalOmittedLines, 0)
+        showDigest(nil)
+        endTerminalHistory()
+    }
+
+    private func endTerminalHistory() {
         pendingHistoryRequestId = nil
-        terminalHasMoreHistory = false
-        terminalOmittedLines = 0
-        isLoadingTerminalHistory = false
-        terminalHistoryPrependSerial = 0
+        set(\.isLoadingTerminalHistory, false)
+        set(\.terminalHistoryPrependSerial, 0)
+    }
+
+    private func showDigest(_ digest: AgentDigest?) {
+        set(\.terminalMessages, digest?.messages ?? [])
+        set(\.terminalPrompt, digest?.pendingPrompt)
+        set(\.terminalActivityLine, digest?.activityLine)
+    }
+
+    private func showTerminal(_ screen: TerminalScreenUpdate) {
+        heldTerminalLines = screen.heldLineCount
+        set(\.terminalSessionId, subscribedSessionId)
+        set(\.terminalFrame, screen.frame)
+        set(\.terminalHasOutput, !screen.frame.rows.isEmpty)
+        set(\.terminalAlternateScreen, screen.isAlternate)
+        set(\.terminalHasMoreHistory, screen.hasMoreHistory)
+        set(\.terminalOmittedLines, screen.omittedLines)
+        if screen.isAlternate { endTerminalHistory() }
     }
 
     func forgetPairedHost() {
@@ -562,10 +650,8 @@ final class RemoteConnectionManager: ObservableObject {
         refreshModelsClearTask = nil
         selectedSessionId = nil
         sessionDetail = nil
-        terminalLines = []
-        terminalDigest = nil
-        terminalAlternateScreen = false
-        resetTerminalHistoryState()
+        clearTerminal()
+        terminalReader.follow(nil)
         terminalSessionId = nil
         subscribedSessionId = nil
         waitingInbox = []
@@ -602,19 +688,18 @@ final class RemoteConnectionManager: ObservableObject {
             sendCommand(.unsubscribeTerminal(requestId: nextReqId(), sessionId: current))
         }
         if terminalSessionId != sessionId {
-            terminalLines = []
-            terminalDigest = nil
-            terminalAlternateScreen = false
-            resetTerminalHistoryState()
+            clearTerminal()
             terminalSessionId = sessionId
         }
         subscribedSessionId = sessionId
+        terminalReader.follow(sessionId)
         sendCommand(.subscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
     }
 
     func unsubscribeTerminal(sessionId: String) {
         guard subscribedSessionId == sessionId else { return }
         subscribedSessionId = nil
+        terminalReader.follow(nil)
         sendCommand(.unsubscribeTerminal(requestId: nextReqId(), sessionId: sessionId))
     }
 
@@ -929,26 +1014,25 @@ final class RemoteConnectionManager: ObservableObject {
         // A send that fails ends the socket, and the receive loop reports it.
         outbox.enqueue(helloText)
 
-        receiveLoopTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runReceiveLoop(task: task, host: host, mode: mode, handshake: handshake)
+        receiveLoopTask = Task.detached(priority: .userInitiated) { [weak self] in
+            await self?.runReceiveLoop(task: task, host: host, mode: mode, handshake: handshake)
         }
     }
 
-    private func runReceiveLoop(
+    /// Decrypts and reads frames off the main thread, which only takes what
+    /// came of them. The next one waits until the last was taken.
+    private nonisolated func runReceiveLoop(
         task: URLSessionWebSocketTask,
         host: PairedHostRecord,
         mode: HandshakeMode,
         handshake: ClientHandshake
     ) async {
         var workingHost = host
-        while !Task.isCancelled && self.wsTask === task {
+        var session: E2eeSession?
+        while !Task.isCancelled {
             do {
-                let message = try await task.receive()
-                // A newer connection took over while this one was waiting.
-                guard self.wsTask === task else { break }
                 let text: String
-                switch message {
+                switch try await task.receive() {
                 case .string(let s):
                     text = s
                 case .data(let d):
@@ -956,52 +1040,92 @@ final class RemoteConnectionManager: ObservableObject {
                 @unknown default:
                     continue
                 }
-                guard let data = text.data(using: .utf8) else { continue }
-                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let msgType = json["type"] as? String
-                else { continue }
-
-                if msgType == "relay_error" {
-                    let frame = try JSONDecoder().decode(RelayErrorFrame.self, from: data)
-                    phase = .error(Self.relayErrorText(code: frame.code))
-                    continue
-                }
-
-                if msgType == "server_hello", e2eeSession == nil {
-                    let serverHello = try JSONDecoder().decode(ServerHelloMsg.self, from: data)
-                    let (finishEnv, session, resumeSecret) = try handshake.finish(serverHello)
-                    e2eeSession = session
-                    if mode == .pair {
-                        workingHost.resumeSecretB64 = resumeSecret?.base64UrlEncodedString()
-                        try keychain.savePairedHost(workingHost)
-                        self.pairedHost = workingHost
-                    }
-                    let finishData = try JSONEncoder().encode(finishEnv)
-                    if let finishText = String(data: finishData, encoding: .utf8) {
-                        outbox?.enqueue(finishText)
-                    }
-                    continue
-                }
-
-                if msgType == "enc", let session = e2eeSession {
-                    let envelope = try JSONDecoder().decode(EncryptedEnvelope.self, from: data)
-                    let event = try session.decryptJSON(envelope, as: RemoteEvent.self)
-                    watch?.heardFromMac(at: Date())
-                    handleRemoteEvent(event, hostRecord: &workingHost)
+                let frame = try RemoteFrame.read(text, session: session, screen: terminalReader)
+                if case .serverHello(let hello) = frame {
+                    guard let opened = try await finishHandshake(handshake, hello, task: task, host: workingHost, mode: mode)
+                    else { continue }
+                    (session, workingHost) = opened
+                } else {
+                    workingHost = await handleFrame(frame, task: task, host: workingHost)
                 }
             } catch {
-                if !Task.isCancelled && self.wsTask === task {
-                    let status = (task.response as? HTTPURLResponse)?.statusCode
-                    handleSocketEnded(
-                        host: workingHost,
-                        task: task,
-                        reason: status.flatMap { RelayRefusal.message(status: $0) },
-                        error: error
-                    )
-                }
+                await receiveFailed(error, task: task, host: workingHost)
                 break
             }
         }
+    }
+
+    /// Returns the host's record with the secret a pairing left: what later
+    /// frames say about the host is saved on top of it.
+    private func finishHandshake(
+        _ handshake: ClientHandshake,
+        _ serverHello: ServerHelloMsg,
+        task: URLSessionWebSocketTask,
+        host: PairedHostRecord,
+        mode: HandshakeMode
+    ) throws -> (E2eeSession, PairedHostRecord)? {
+        // A newer connection took over while this one was waiting.
+        guard wsTask === task else { return nil }
+        let (finishEnv, session, resumeSecret) = try handshake.finish(serverHello)
+        e2eeSession = session
+        var host = host
+        if mode == .pair {
+            host.resumeSecretB64 = resumeSecret?.base64UrlEncodedString()
+            try keychain.savePairedHost(host)
+            pairedHost = host
+        }
+        let finishData = try JSONEncoder().encode(finishEnv)
+        if let finishText = String(data: finishData, encoding: .utf8) {
+            outbox?.enqueue(finishText)
+        }
+        return (session, host)
+    }
+
+    /// Returns the host's record with what the frame said about it.
+    private func handleFrame(
+        _ frame: RemoteFrame,
+        task: URLSessionWebSocketTask,
+        host: PairedHostRecord
+    ) -> PairedHostRecord {
+        guard wsTask === task else { return host }
+        var host = host
+        switch frame {
+        case .ignored, .serverHello:
+            return host
+        case .relayError(let error):
+            phase = .error(Self.relayErrorText(code: error.code))
+            return host
+        case .event(let event):
+            handleRemoteEvent(event, hostRecord: &host)
+        case .terminal(let digest, let screen):
+            if let screen, terminalReader.isCurrent(screen) {
+                showDigest(digest)
+                showTerminal(screen)
+            }
+        case .terminalHistory(let requestId, let screen):
+            if pendingHistoryRequestId == requestId {
+                pendingHistoryRequestId = nil
+            }
+            silentRequestIds.remove(requestId)
+            set(\.isLoadingTerminalHistory, false)
+            if let screen, terminalReader.isCurrent(screen) {
+                showTerminal(screen)
+                terminalHistoryPrependSerial += 1
+            }
+        }
+        watch?.heardFromMac(at: Date())
+        return host
+    }
+
+    private func receiveFailed(_ error: Error, task: URLSessionWebSocketTask, host: PairedHostRecord) {
+        guard !Task.isCancelled, wsTask === task else { return }
+        let status = (task.response as? HTTPURLResponse)?.statusCode
+        handleSocketEnded(
+            host: host,
+            task: task,
+            reason: status.flatMap { RelayRefusal.message(status: $0) },
+            error: error
+        )
     }
 
     private func handleRemoteEvent(_ event: RemoteEvent, hostRecord: inout PairedHostRecord) {
@@ -1012,8 +1136,8 @@ final class RemoteConnectionManager: ObservableObject {
             hostRecord.hostName = hostName
             try? keychain.savePairedHost(hostRecord)
             self.pairedHost = hostRecord
-            self.permissionMode = mode
-            self.phase = .online
+            set(\.permissionMode, mode)
+            set(\.phase, .online)
             // A new connection starts with no subscriptions on the host: the
             // terminal on screen asks again, or it would freeze (change 358).
             if let sessionId = subscribedSessionId {
@@ -1021,21 +1145,21 @@ final class RemoteConnectionManager: ObservableObject {
             }
 
         case .snapshot(_, let mode, let projects, let sessions, let groups, let launchChoices, let launchModels, let accountUsage):
-            self.permissionMode = mode
-            self.projects = projects
-            self.sessions = sessions
-            self.groups = groups
-            self.launchChoices = launchChoices
+            set(\.permissionMode, mode)
+            set(\.projects, projects)
+            set(\.sessions, sessions)
+            set(\.groups, groups)
+            set(\.launchChoices, launchChoices)
             let modelsChanged = self.launchModels != launchModels
-            self.launchModels = launchModels
+            set(\.launchModels, launchModels)
             if modelsChanged {
                 self.refreshModelsClearTask?.cancel()
                 self.refreshModelsClearTask = nil
                 self.isRefreshingModels = false
             }
-            self.accountUsage = accountUsage
+            set(\.accountUsage, accountUsage)
             self.lastUsageUpdatedAt = Date()
-            self.isRefreshingUsage = false
+            set(\.isRefreshingUsage, false)
             let liveById = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.archived) })
             pendingArchiveOverrides = pendingArchiveOverrides.filter { sessionId, wanted in
                 guard let hostArchived = liveById[sessionId] else { return false }
@@ -1045,9 +1169,7 @@ final class RemoteConnectionManager: ObservableObject {
             if let termId = terminalSessionId,
                !sessions.contains(where: { $0.id.caseInsensitiveCompare(termId) == .orderedSame }) {
                 terminalSessionId = nil
-                terminalLines = []
-                terminalDigest = nil
-                resetTerminalHistoryState()
+                clearTerminal()
             }
 
         case .sessionDetail(_, let sessionId, let preview, let tail, let diffSummary):
@@ -1059,51 +1181,11 @@ final class RemoteConnectionManager: ObservableObject {
                 diffSummary: diffSummary
             )
 
-        case .terminalFrame(let sessionId, _, let output, _, let digest, let alternateScreen, let hasMoreHistory, let omittedLines, let totalLines):
-            if sessionId.lowercased() == subscribedSessionId?.lowercased() {
-                self.terminalSessionId = subscribedSessionId
-                self.terminalDigest = digest
-                self.terminalAlternateScreen = alternateScreen
-                if alternateScreen {
-                    resetTerminalHistoryState()
-                    self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(output))
-                } else {
-                    self.lastLiveTailOutput = output
-                    let combined = terminalHistoryBuffer.mergeLiveTail(
-                        output,
-                        hasMoreHistory: hasMoreHistory,
-                        omittedLines: omittedLines,
-                        totalLines: totalLines
-                    )
-                    self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(combined))
-                    self.terminalHasMoreHistory = terminalHistoryBuffer.hasMoreHistory
-                    self.terminalOmittedLines = terminalHistoryBuffer.omittedLines
-                }
-            }
-
-        case .terminalHistory(let requestId, let sessionId, let output, let hasMore, let omittedLines, let totalLines):
-            if pendingHistoryRequestId == requestId {
-                pendingHistoryRequestId = nil
-            }
-            silentRequestIds.remove(requestId)
-            isLoadingTerminalHistory = false
-            guard sessionId.lowercased() == subscribedSessionId?.lowercased(),
-                  !terminalAlternateScreen
-            else { return }
-            let combined = terminalHistoryBuffer.prependOlder(
-                output: output,
-                liveTail: lastLiveTailOutput,
-                hasMore: hasMore,
-                omittedLines: omittedLines,
-                totalLines: totalLines
-            )
-            self.terminalLines = TerminalText.trimTrailingBlankLines(TerminalText.lines(combined))
-            self.terminalHasMoreHistory = terminalHistoryBuffer.hasMoreHistory
-            self.terminalOmittedLines = terminalHistoryBuffer.omittedLines
-            self.terminalHistoryPrependSerial += 1
+        case .terminalFrame, .terminalHistory:
+            break // read into rows before it gets here: `RemoteFrame`
 
         case .waitingInbox(_, let items):
-            self.waitingInbox = items
+            set(\.waitingInbox, items)
 
         case .remoteFileChunk(let payload):
             if let continuation = pendingFileReads.removeValue(forKey: payload.requestId) {
@@ -1146,7 +1228,7 @@ final class RemoteConnectionManager: ObservableObject {
                 completion(ok ? .success(createdId) : .failure(RemoteActionError(code: code, message: failure)))
             }
             if !silent {
-                self.lastCommandError = ok ? nil : failure
+                set(\.lastCommandError, ok ? nil : failure)
             }
 
         case .pong:
@@ -1172,8 +1254,7 @@ final class RemoteConnectionManager: ObservableObject {
             refreshModelsClearTask?.cancel()
             refreshModelsClearTask = nil
             waitingInbox = []
-            terminalDigest = nil
-            resetTerminalHistoryState()
+            clearTerminal()
             pendingArchiveOverrides = [:]
             archivedSessionIds = []
             phase = .revoked(reason)

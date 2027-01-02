@@ -1,18 +1,20 @@
+import Observation
 import OperonRemoteKit
 import SwiftUI
 
 typealias Route = RemoteRoute
 
 @MainActor
-final class AppRouter: ObservableObject {
-    @Published var path: [Route] = []
+@Observable
+final class AppRouter {
+    var path: [Route] = []
     // Keep the column intact when resizing an iPad replaces the split view
     // with a compact navigation stack.
-    @Published var collapsedGroups: Set<String> = []
-    @Published var expandedProjects: Set<String> = []
-    @Published var inboxExpanded = true
+    var collapsedGroups: Set<String> = []
+    var expandedProjects: Set<String> = []
+    var inboxExpanded = true
     /// Unsent input lives only in memory and belongs to its own tab.
-    var drafts: [String: String] = [:]
+    @ObservationIgnored var drafts: [String: String] = [:]
 
     var currentSessionId: String? {
         if case .session(let id) = path.last { return id }
@@ -40,8 +42,8 @@ final class AppRouter: ObservableObject {
 // MARK: - Home: groups and projects
 
 struct HomeView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    @EnvironmentObject private var router: AppRouter
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var creating: CreateSheet?
     @State private var showingSwitcher = false
@@ -97,14 +99,15 @@ struct HomeView: View {
                         WorkspaceHeading(
                             name: group.name, appearance: group.appearance, fallback: "folder",
                             counts: WorkspaceStatus.counts(of: sessions),
-                            caption: String(localized: "\(members.count) プロジェクト"), expanded: expanded,
+                            caption: .projects(members.count), expanded: expanded,
                             canFold: !members.isEmpty && !filter.isActive,
                             // Folded over the current project, the group stands in for it.
                             selected: router.path.last == .group(group.id)
                                 || !expanded && members.contains { isCurrent($0, column.sessions[$0.id] ?? []) },
-                            toggle: { self.toggle(group.id, in: $router.collapsedGroups) },
+                            toggle: { self.toggle(group.id, in: \.collapsedGroups) },
                             open: { router.path = [.group(group.id)] }
                         )
+                        .equatable()
                         .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
                         if expanded {
                             ForEach(members) { project in
@@ -201,9 +204,9 @@ struct HomeView: View {
         }
     }
 
-    private func toggle(_ id: String, in ids: Binding<Set<String>>) {
+    private func toggle(_ id: String, in ids: ReferenceWritableKeyPath<AppRouter, Set<String>>) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            ids.wrappedValue.formSymmetricDifference([id])
+            router[keyPath: ids].formSymmetricDifference([id])
         }
     }
 
@@ -221,12 +224,13 @@ struct HomeView: View {
         WorkspaceHeading(
             name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
             counts: WorkspaceStatus.counts(of: sessions),
-            caption: String(localized: "\(sessions.count) セッション"), expanded: expanded,
+            caption: .sessions(sessions.count), expanded: expanded,
             canFold: !sessions.isEmpty && !filter.isActive,
             selected: isCurrent(project, sessions),
-            toggle: { toggle(project.id, in: $router.expandedProjects) },
+            toggle: { toggle(project.id, in: \.expandedProjects) },
             open: { router.path = [.project(project.id)] }
         )
+        .equatable()
         .listRowInsets(EdgeInsets(top: 2, leading: indent, bottom: 2, trailing: 12))
         if expanded {
             ForEach(sessions) { session in
@@ -278,7 +282,7 @@ struct HomeView: View {
 /// asking for and lets the user approve/select in one tap without opening the
 /// full terminal first.
 struct WaitingInboxCard: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dynamicTypeSize) private var typeSize
     let session: RemoteSessionEntry
     let inboxItem: WaitingInboxItem?
@@ -380,7 +384,7 @@ struct WaitingInboxCard: View {
 
 /// Fast 1-tap switcher across all open (non-archived) sessions of every project.
 struct QuickSessionSwitcherSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     let currentSessionId: String?
     let onSelect: (String) -> Void
@@ -412,7 +416,7 @@ struct QuickSessionSwitcherSheet: View {
 }
 
 struct SessionPickerList: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     let currentSessionId: String?
     @Binding var filter: WorkspaceFilter
     @Binding var search: String
@@ -483,8 +487,8 @@ struct SessionPickerList: View {
 // MARK: - Group: its projects
 
 struct GroupView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    @EnvironmentObject private var router: AppRouter
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(AppRouter.self) private var router
     let groupId: String
     @State private var creating: CreateSheet?
 
@@ -499,7 +503,7 @@ struct GroupView: View {
                 Button { router.open(.project(project.id)) } label: {
                     let sessions = manager.sessions(inProject: project.id)
                     FolderStatusRow(name: project.name, appearance: project.appearance, fallback: project.fallbackIcon,
-                                    counts: WorkspaceStatus.counts(of: sessions), caption: String(localized: "\(sessions.count) セッション"))
+                                    counts: WorkspaceStatus.counts(of: sessions), caption: .sessions(sessions.count))
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(OperonPalette.bgCard)
@@ -540,8 +544,8 @@ struct GroupView: View {
 // MARK: - Project: its sessions, and starting a new one
 
 struct ProjectView: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
-    @EnvironmentObject private var router: AppRouter
+    @Environment(RemoteConnectionManager.self) private var manager
+    @Environment(AppRouter.self) private var router
     let projectId: String
     @State private var launching: String?
     @State private var launchError: String?
@@ -712,7 +716,7 @@ private func agentAcceptsModel(_ agent: String) -> Bool {
 }
 
 private struct LaunchModelSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     let agent: String
     let onLaunch: (String?) -> Void
@@ -960,7 +964,7 @@ enum CreateSheet: Identifiable, Hashable {
 }
 
 struct CreateItemSheet: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     let kind: CreateSheet
     let onCreated: (Route?) -> Void
@@ -1044,7 +1048,7 @@ struct CreateItemSheet: View {
 // MARK: - Rows
 
 struct ConnectionBadge: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
 
     var body: some View {
         HStack {
@@ -1073,7 +1077,7 @@ struct ConnectionBadge: View {
 }
 
 struct CommandErrorRow: View {
-    @EnvironmentObject private var manager: RemoteConnectionManager
+    @Environment(RemoteConnectionManager.self) private var manager
 
     var body: some View {
         if let error = manager.lastCommandError {

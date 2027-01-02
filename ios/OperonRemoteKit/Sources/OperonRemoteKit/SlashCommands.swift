@@ -105,7 +105,24 @@ public enum SlashCommandCatalog {
         )
     }
 
+    private static let lists = NSCache<NSString, CommandList>()
+
+    private final class CommandList {
+        let commands: [SlashCommand]
+        init(_ commands: [SlashCommand]) { self.commands = commands }
+    }
+
+    /// The session screen asks each time it is drawn, and every label in a list
+    /// is looked up in the string table, so a list is put together once.
     public static func commands(for agent: String, locale: Locale = .current) -> [SlashCommand] {
+        let key = "\(KitL10n.resolvedLanguageCode(locale)) \(agent)" as NSString
+        if let list = lists.object(forKey: key) { return list.commands }
+        let list = CommandList(list(for: agent, locale: locale))
+        lists.setObject(list, forKey: key)
+        return list.commands
+    }
+
+    private static func list(for agent: String, locale: Locale) -> [SlashCommand] {
         switch agent {
         case "gemini", "agy":
             return [

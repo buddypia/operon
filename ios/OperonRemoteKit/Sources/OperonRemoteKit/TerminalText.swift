@@ -36,120 +36,93 @@ public struct TerminalSpan: Equatable, Hashable, Sendable {
 /// phone shows the colours and highlighted menu rows a terminal would.
 public enum TerminalText {
     public static func lines(_ capture: String) -> [[TerminalSpan]] {
-        var lines: [[TerminalSpan]] = []
-        var line: [TerminalSpan] = []
-        var run = ""
-        var style = TerminalStyle()
-        let scalars = Array(capture.unicodeScalars)
-        var i = 0
-
-        func flushRun() {
-            if !run.isEmpty {
-                line.append(TerminalSpan(text: run, style: style))
-                run = ""
-            }
-        }
-
-        while i < scalars.count {
-            let scalar = scalars[i]
-            i += 1
-            switch scalar {
-            case "\n":
-                flushRun()
-                lines.append(line)
-                line = []
-            case "\r":
-                continue
-            case "\u{1B}":
-                guard i < scalars.count else { break }
-                let kind = scalars[i]
-                if kind == "[" {
-                    var j = i + 1
-                    while j < scalars.count, !(0x40...0x7E).contains(scalars[j].value) {
-                        j += 1
-                    }
-                    guard j < scalars.count else {
-                        i = scalars.count
-                        break
-                    }
-                    if scalars[j] == "m" {
-                        flushRun()
-                        let params = String(String.UnicodeScalarView(scalars[(i + 1)..<j]))
-                        applySGR(params, to: &style)
-                    }
-                    i = j + 1
-                } else if kind == "]" {
-                    // OSC: up to BEL or ST.
-                    var j = i + 1
-                    while j < scalars.count {
-                        if scalars[j] == "\u{07}" {
-                            j += 1
-                            break
-                        }
-                        if scalars[j] == "\u{1B}", j + 1 < scalars.count, scalars[j + 1] == "\\" {
-                            j += 2
-                            break
-                        }
-                        j += 1
-                    }
-                    i = j
-                } else {
-                    i += 1
-                }
-            default:
-                if scalar.value < 0x20 && scalar != "\t" {
-                    continue
-                }
-                run.unicodeScalars.append(scalar)
-            }
-        }
-        flushRun()
-        if !line.isEmpty {
-            lines.append(line)
+        var lines = TerminalLines(capture).rows().map(\.spans)
+        if lines.last?.isEmpty == true {
+            lines.removeLast()
         }
         return lines
     }
 
-    /// The line that draws widest in a monospaced font, judged by its
-    /// characters alone: an East Asian or emoji glyph is one em wide, any
-    /// other 0.6 em. The phone lays this one line out to learn how wide the
-    /// whole capture is, instead of laying out every line.
-    public static func widestLine(_ lines: [[TerminalSpan]]) -> [TerminalSpan] {
-        var widest: [TerminalSpan] = []
-        var widestWidth = 0
-        for line in lines {
-            var width = 0
-            for span in line {
-                for scalar in span.text.unicodeScalars {
-                    width += scalar.value >= 0x1100 ? 5 : 3
+    /// Reads one line, without its newline. `style` is the one the line above
+    /// left on, and becomes the one this line leaves on. An escape sequence
+    /// that the line cuts short is dropped with the rest of the line.
+    static func spans(of line: UnsafeBufferPointer<UInt8>, style: inout TerminalStyle) -> [TerminalSpan] {
+        var spans: [TerminalSpan] = []
+        // A run is the bytes from `start`, after the ones in `broken` when
+        // something was cut out of its middle.
+        var broken: [UInt8] = []
+        var start = 0
+        var i = 0
+
+        func cut(at end: Int) {
+            broken.append(contentsOf: line[start..<end])
+        }
+        func flush(at end: Int) {
+            if broken.isEmpty {
+                guard end > start else { return }
+                let text = String(decoding: UnsafeBufferPointer(rebasing: line[start..<end]), as: UTF8.self)
+                spans.append(TerminalSpan(text: text, style: style))
+            } else {
+                cut(at: end)
+                spans.append(TerminalSpan(text: String(decoding: broken, as: UTF8.self), style: style))
+                broken.removeAll(keepingCapacity: true)
+            }
+        }
+
+        while i < line.count {
+            let byte = line[i]
+            if byte >= 0x20 || byte == UInt8(ascii: "\t") {
+                i += 1
+                continue
+            }
+            let control = i
+            i += 1
+            if byte == 0x1B, i < line.count {
+                let kind = line[i]
+                i += 1
+                if kind == UInt8(ascii: "[") {
+                    let params = i
+                    while i < line.count, !(0x40...0x7E).contains(line[i]) { i += 1 }
+                    if i < line.count, line[i] == UInt8(ascii: "m") {
+                        flush(at: control)
+                        applySGR(UnsafeBufferPointer(rebasing: line[params..<i]), to: &style)
+                        i += 1
+                        start = i
+                        continue
+                    }
+                    i = min(i + 1, line.count)
+                } else if kind == UInt8(ascii: "]") {
+                    // OSC: up to BEL or ST.
+                    while i < line.count {
+                        if line[i] == 0x07 {
+                            i += 1
+                            break
+                        }
+                        if line[i] == 0x1B, i + 1 < line.count, line[i + 1] == UInt8(ascii: "\\") {
+                            i += 2
+                            break
+                        }
+                        i += 1
+                    }
+                } else {
+                    // The rest of the character after ESC.
+                    while i < line.count, line[i] & 0xC0 == 0x80 { i += 1 }
                 }
             }
-            if width > widestWidth {
-                widestWidth = width
-                widest = line
-            }
+            cut(at: control)
+            start = i
         }
-        return widest
+        flush(at: line.count)
+        return spans
     }
 
-    /// Drops trailing lines that carry no visible text or background block,
-    /// keeping blank lines in the middle intact.
-    public static func trimTrailingBlankLines(_ lines: [[TerminalSpan]]) -> [[TerminalSpan]] {
-        var end = lines.count
-        while end > 0 {
-            let line = lines[end - 1]
-            let isBlank = line.allSatisfy { span in
-                span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && span.style.background == nil
-                    && !span.style.inverse
-            }
-            if isBlank {
-                end -= 1
-            } else {
-                break
-            }
+    /// Whether a line carries no visible text and no background block.
+    static func isBlank(_ line: [TerminalSpan]) -> Bool {
+        line.allSatisfy { span in
+            span.style.background == nil
+                && !span.style.inverse
+                && span.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return end == lines.count ? lines : Array(lines[..<end])
     }
 
     /// The capture's text with every escape sequence removed.
@@ -164,10 +137,10 @@ public enum TerminalText {
             .joined(separator: "\n")
     }
 
-    static func applySGR(_ params: String, to style: inout TerminalStyle) {
-        let codes = params.isEmpty
-            ? [0]
-            : params.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+    private static func applySGR(_ params: UnsafeBufferPointer<UInt8>, to style: inout TerminalStyle) {
+        let codes = params
+            .split(separator: UInt8(ascii: ";"), omittingEmptySubsequences: false)
+            .map { Int(String(decoding: $0, as: UTF8.self)) ?? 0 }
         var k = 0
         func extendedColor() -> TerminalColor? {
             guard k + 1 < codes.count else { return nil }
@@ -585,116 +558,5 @@ public struct TwoFingerScrollAccumulator: Equatable, Sendable {
         let clamped = max(-limit, min(limit, raw))
         lastEmitAt = now
         return Int16(clamped)
-    }
-}
-
-/// Prepends older normal-screen scrollback chunks above live terminal frames
-/// without duplicating lines across the chunk boundary.
-public struct TerminalHistoryBuffer: Equatable, Sendable {
-    public private(set) var prependedLines: [String] = []
-    private var lastLiveTailLines: [String] = []
-    public private(set) var liveTailLineCount: Int = 0
-    public private(set) var hasMoreHistory: Bool = false
-    public private(set) var omittedLines: Int = 0
-    public private(set) var totalLines: Int = 0
-
-    public var heldLineCount: Int {
-        prependedLines.count + liveTailLineCount
-    }
-
-    public init() {}
-
-    public mutating func reset() {
-        prependedLines.removeAll()
-        lastLiveTailLines.removeAll()
-        liveTailLineCount = 0
-        hasMoreHistory = false
-        omittedLines = 0
-        totalLines = 0
-    }
-
-    public mutating func mergeLiveTail(
-        _ liveTail: String,
-        hasMoreHistory: Bool,
-        omittedLines: Int,
-        totalLines: Int?
-    ) -> String {
-        let liveLines = Self.splitLines(liveTail)
-        defer {
-            lastLiveTailLines = liveLines
-            liveTailLineCount = liveLines.count
-        }
-        if let totalLines {
-            self.totalLines = max(self.totalLines, totalLines)
-        }
-        if prependedLines.isEmpty {
-            self.hasMoreHistory = hasMoreHistory
-            self.omittedLines = max(0, omittedLines)
-            return liveTail
-        }
-        if !lastLiveTailLines.isEmpty && lastLiveTailLines != liveLines {
-            let tailOverlap = Self.suffixPrefixOverlap(lastLiveTailLines, liveLines)
-            if tailOverlap > 0 && tailOverlap < lastLiveTailLines.count {
-                let rolledOff = Array(lastLiveTailLines[0..<(lastLiveTailLines.count - tailOverlap)])
-                let existingOverlap = Self.suffixPrefixOverlap(prependedLines, rolledOff)
-                let uniqueRolled = existingOverlap > 0 ? Array(rolledOff.dropFirst(existingOverlap)) : rolledOff
-                prependedLines.append(contentsOf: uniqueRolled)
-            }
-        }
-        let overlap = Self.suffixPrefixOverlap(prependedLines, liveLines)
-        if overlap > 0 {
-            prependedLines.removeLast(overlap)
-        }
-        let combined = prependedLines + liveLines
-        if let totalLines {
-            self.totalLines = max(totalLines, combined.count)
-        } else {
-            self.totalLines = max(self.totalLines, combined.count)
-        }
-        self.omittedLines = max(0, self.totalLines - combined.count)
-        self.hasMoreHistory = self.hasMoreHistory && self.omittedLines > 0
-        return combined.joined(separator: "\n")
-    }
-
-    public mutating func prependOlder(
-        output: String,
-        liveTail: String,
-        hasMore: Bool,
-        omittedLines: Int,
-        totalLines: Int
-    ) -> String {
-        let olderLines = Self.splitLines(output)
-        let liveLines = Self.splitLines(liveTail)
-        lastLiveTailLines = liveLines
-        liveTailLineCount = liveLines.count
-        let currentHead = prependedLines + liveLines
-        if !olderLines.isEmpty {
-            let overlap = Self.suffixPrefixOverlap(olderLines, currentHead)
-            let uniqueOlder = overlap > 0 ? Array(olderLines.dropLast(overlap)) : olderLines
-            if !uniqueOlder.isEmpty {
-                prependedLines.insert(contentsOf: uniqueOlder, at: 0)
-            }
-        }
-        let combined = prependedLines + liveLines
-        self.totalLines = max(totalLines, combined.count)
-        self.omittedLines = max(0, omittedLines)
-        self.hasMoreHistory = hasMore && self.omittedLines > 0
-        return combined.joined(separator: "\n")
-    }
-
-    private static func splitLines(_ text: String) -> [String] {
-        guard !text.isEmpty else { return [] }
-        return text.components(separatedBy: "\n")
-    }
-
-    private static func suffixPrefixOverlap(_ lhs: [String], _ rhs: [String]) -> Int {
-        let limit = min(lhs.count, rhs.count, 128)
-        guard limit > 0 else { return 0 }
-        for k in stride(from: limit, through: 1, by: -1) {
-            if lhs[(lhs.count - k)..<lhs.count].elementsEqual(rhs[0..<k]) {
-                return k
-            }
-        }
-        return 0
     }
 }

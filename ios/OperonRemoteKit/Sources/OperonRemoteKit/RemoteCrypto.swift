@@ -338,7 +338,10 @@ public enum RemoteCrypto {
     }
 }
 
-public final class E2eeSession {
+/// Sending and receiving share nothing that changes, so one sender and one
+/// receiver may use a session at the same time: `tx…` belongs to whoever
+/// encrypts, `nextRxSeq` to whoever decrypts.
+public final class E2eeSession: @unchecked Sendable {
     public let channelId: String
     private let txKey: SymmetricKey
     private let rxKey: SymmetricKey
@@ -433,23 +436,31 @@ public final class E2eeSession {
     }
 
     public func decryptData(_ envelope: EncryptedEnvelope) throws -> Data {
-        guard envelope.type == "enc", envelope.seq >= nextRxSeq else {
+        guard envelope.type == "enc" else {
             throw RemoteCryptoError.replayOrOutOfOrderFrame
         }
-        guard envelope.seq < UInt64.max else {
+        return try decryptData(seq: envelope.seq) { try Data(base64UrlEncoded: envelope.ct) }
+    }
+
+    /// `sealed` is read only once the sequence number is known to be new.
+    func decryptData(seq: UInt64, sealed: () throws -> Data) throws -> Data {
+        guard seq >= nextRxSeq else {
+            throw RemoteCryptoError.replayOrOutOfOrderFrame
+        }
+        guard seq < UInt64.max else {
             throw RemoteCryptoError.sequenceOverflow
         }
-        let raw = try Data(base64UrlEncoded: envelope.ct)
+        let raw = try sealed()
         guard raw.count >= 16 else {
             throw RemoteCryptoError.invalidCiphertext
         }
         let ciphertext = raw.prefix(raw.count - 16)
         let tag = raw.suffix(16)
-        let nonce = try buildNonce(dirTag: rxDirTag, seq: envelope.seq)
-        let aad = buildAad(dirLabel: rxDirLabel, seq: envelope.seq)
+        let nonce = try buildNonce(dirTag: rxDirTag, seq: seq)
+        let aad = buildAad(dirLabel: rxDirLabel, seq: seq)
         let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
         let plaintext = try AES.GCM.open(sealedBox, using: rxKey, authenticating: aad)
-        nextRxSeq = envelope.seq + 1
+        nextRxSeq = seq + 1
         return plaintext
     }
 
