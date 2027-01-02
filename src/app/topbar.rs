@@ -203,14 +203,6 @@ impl OperonApp {
                             self.page = page;
                         }
                     }
-                    let browser_res = icon_button(ui, palette, ICON_BROWSER, tr("ブラウザ"));
-                    if self.page == Page::Browser {
-                        paint_tab_mark(ui, browser_res.rect, palette);
-                    }
-                    register_control(browser_res.rect);
-                    if browser_res.clicked() {
-                        self.page = Page::Browser;
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let usage = self.usage_entries(palette);
                         let bar = self.toolbar_labels(ui, palette, !usage.is_empty());

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **iPhone and iPad**: with full control, rename, archive, stop or restart a session from its tab: tap the tab you are on, or touch and hold another tab or a row in the list. Renaming needs this version on the Mac as well (change 434).
 
 ### Changed
+- **Mac**: an HTML file or a URL opened in Operon is now a tab beside your sessions, with the same close button, ⌘W, ⇧⌘T, drag and split as any other tab. The separate Browser page and its button in the top bar are gone; ⌘4 opens an empty tab to type an address in (change 465).
 - **Mac**: every sheet and confirmation has the same shape, with Cancel on the left of the action and Esc or the cross to close it. A click outside does not close one, except the appearance picker and the ⌘K palette, and the terminal behind gets no keys. Delete buttons show a trash can, and what deletes or stops something at work is red wherever it stands. The terminal's right-click menu shows an icon for each entry, and deleting an account or clearing every diff note asks first (change 430).
 - **Mac**: notices, warnings and failures have one shape, with a cross that closes them. A failure is red, says why it failed and stays until you close it; what went well and needs nothing more fades after four seconds (change 430).
 - **Mac**: the same action has the same icon on every page, and selected rows, tabs and chips look alike (change 430).

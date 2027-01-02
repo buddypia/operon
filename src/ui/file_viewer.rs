@@ -272,9 +272,6 @@ pub(crate) enum RichViewerUiState {
 }
 
 pub(crate) enum BrowserViewAction {
-    SelectTab(usize),
-    NewTab,
-    CloseTab(BrowserTabId),
     Navigate(String),
     GoBack,
     GoForward,
@@ -293,7 +290,6 @@ pub(crate) enum BrowserViewAction {
 pub(crate) struct BrowserRenderOutput {
     pub(crate) actions: Vec<BrowserViewAction>,
     pub(crate) viewport_rect: Option<egui::Rect>,
-    pub(crate) active_tab_id: Option<BrowserTabId>,
 }
 
 fn format_byte_size(bytes: u64) -> String {
@@ -2244,6 +2240,8 @@ pub(crate) fn ui_media_viewer(
     action
 }
 
+/// The page `state` is focused on: its navigation bar, find bar and viewport.
+/// Its tab, with the × that closes it, is in the workspace's row.
 pub(crate) fn ui_browser_view(
     ui: &mut egui::Ui,
     state: &mut BrowserState,
@@ -2254,48 +2252,10 @@ pub(crate) fn ui_browser_view(
 ) -> BrowserRenderOutput {
     let mut actions = Vec::new();
     let mut viewport_rect = None;
-    let active_tab_id = state.active().map(|t| t.id);
-
-    // Tab strip
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = SPACE_XS;
-        for (idx, tab) in state.tabs.iter().enumerate() {
-            let active = idx == state.active_tab;
-            tab_frame(ui, palette, active, |ui| {
-                let icon = if tab.is_loading {
-                    ICON_PENDING
-                } else {
-                    ICON_WEB
-                };
-                let label = truncate_chars(&tab.title, 24);
-                let res = ui.add(
-                    egui::Label::new(RichText::new(format!("{icon}  {label}")).size(12.0).color(
-                        if active {
-                            palette.text_strong
-                        } else {
-                            palette.text
-                        },
-                    ))
-                    .sense(egui::Sense::click()),
-                );
-                if res.clicked() {
-                    actions.push(BrowserViewAction::SelectTab(idx));
-                }
-                if state.tabs.len() > 1
-                    && small_icon_button(ui, palette, ICON_CLOSE, tr("タブを閉じる")).clicked()
-                {
-                    actions.push(BrowserViewAction::CloseTab(tab.id));
-                }
-            });
-        }
-        if icon_button(ui, palette, ICON_ADD, tr("新しいタブ")).clicked() {
-            actions.push(BrowserViewAction::NewTab);
-        }
-    });
 
     if let Some(tab) = state.active_mut() {
-        // Navigation bar
-        ui.horizontal(|ui| {
+        // Navigation bar; a narrow pane of a split wraps its controls.
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(tab.can_go_back(), |ui| {
                 if icon_button(ui, palette, ICON_BACK, tr("戻る")).clicked() {
                     actions.push(BrowserViewAction::GoBack);
@@ -2314,7 +2274,9 @@ pub(crate) fn ui_browser_view(
                 actions.push(BrowserViewAction::Reload);
             }
 
-            let url_w = (ui.available_width() - 260.0).max(160.0);
+            // What is left of this line: in a wrapping row `available_width` is
+            // the whole row, and the last controls fell to a second line.
+            let url_w = (ui.available_size_before_wrap().x - 228.0).max(120.0);
             let url_res = ui.add(
                 egui::TextEdit::singleline(&mut tab.url_input)
                     .hint_text("https://example.com")
@@ -2370,7 +2332,7 @@ pub(crate) fn ui_browser_view(
         }
 
         if tab.find_open {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(tr("ページ内検索:"))
                         .size(12.0)
@@ -2380,7 +2342,7 @@ pub(crate) fn ui_browser_view(
                 let find_res = ui.add(
                     egui::TextEdit::singleline(&mut query_draft)
                         .hint_text(tr("検索語を入力"))
-                        .desired_width(220.0),
+                        .desired_width(ui.available_width().min(220.0)),
                 );
                 if *find_needs_focus {
                     find_res.request_focus();
@@ -2488,6 +2450,5 @@ pub(crate) fn ui_browser_view(
     BrowserRenderOutput {
         actions,
         viewport_rect,
-        active_tab_id,
     }
 }
