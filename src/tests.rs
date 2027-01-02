@@ -40575,6 +40575,623 @@ pub(crate) fn status_443_antigravity_pre_tool_use_passes_through_without_forcing
     fs::remove_dir_all(&root).ok();
 }
 
+/// Antigravity CLI keeps subagents (`/teamwork`, `/boost`, `invoke_subagent`)
+/// and swarms (`/swarm`) in the active-items tray under the composer and shows
+/// active subagent counts in the footer while the parent pauses on
+/// `? for shortcuts` (change 472).
+#[test]
+fn status_472_antigravity_active_subagents_and_swarms_read_as_working() {
+    let agy_tray = |above: &str, draft: &str, tray: &str, footer: &str| {
+        if tray.is_empty() {
+            format!(
+                "  The plan is underway.\n\n{above}\n{RULE_433}\n> {draft}\n\
+                 ────── ctx 67% ──\n{footer}\n"
+            )
+        } else {
+            format!(
+                "  The plan is underway.\n\n{above}\n{RULE_433}\n> {draft}\n\
+                 ────── ctx 67% ──\n{tray}\n{RULE_433}\n{footer}\n"
+            )
+        }
+    };
+    let teamwork_tray = "  ● Agent(teamwork_challenger: Gate 2 Challenger) · Gemini Hydrogen  \
+        Reverse applied patches... · 38m30s\n\
+        ● Agent(teamwork_orchestrator: Project Orchestrator) · Gemini Hydrogen  \
+        Waiting for subagents · 3h27m31s\n\
+        ● Agent(teamwork: Teamwork Lead) · Gemini Hydrogen  \
+        Waiting for subagents · 3h58m23s";
+    let boost_tray = "  ● Agent(DeepCoderWorkerL0: Layer 0 Coding Worker) · Gemini Neon  \
+        Running command · 42m3s\n\
+        ● Agent(DeepCoder: Harness Implementer) · Gemini Neon  \
+        Waiting for subagents · 42m35s";
+    let teamwork_footer =
+        "? for shortcuts       auto · Gemini Neon · xhigh · 3 subagents · /agents";
+    let boost_footer = "? for shortcuts       auto · Gemini Neon · xhigh · 2 subagents · /agents";
+    let plain_footer = "? for shortcuts       auto · Gemini Neon · xhigh";
+
+    for draft in ["", "次のステップも確認して"] {
+        reads_433(
+            "gemini",
+            &[
+                (
+                    "/teamwork with active subagents in tray and footer",
+                    agy_tray("", draft, teamwork_tray, teamwork_footer),
+                    ScreenState::Working,
+                ),
+                (
+                    "/boost with active workers in tray and footer",
+                    agy_tray("", draft, boost_tray, boost_footer),
+                    ScreenState::Working,
+                ),
+                (
+                    "active subagent row alone when narrow pane omits footer count",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Agent(teamwork_orchestrator: Project Orchestrator) · Gemini Hydrogen  \
+                         Waiting for subagents · 12m5s",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "focused active subagent row truncated before closing paren",
+                    agy_tray(
+                        "",
+                        draft,
+                        "❯ ● Agent(teamwork_orchestrator: Project Orchest…",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "subagent role containing Done is still working while status runs",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Agent(research: Done check) · Gemini Neon  Processing... · 12s",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "singular footer subagent count when tray is scrolled away",
+                    agy_tray(
+                        "",
+                        draft,
+                        "",
+                        "? for shortcuts   auto · Gemini Neon · 1 subagent · /agents",
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "/swarm active with posts",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Swarm(parser rewrite)  @worker: running tests · 4 posts  alt+b board",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "/swarm active waiting for posts",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Swarm(parser rewrite)  Waiting for posts...  /swarm board",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "/swarm active untitled",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Swarm()  ↓ 2 new · #4 @worker: ready",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "/swarm active whose worker post mentions Done",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Swarm(parser rewrite)  @worker: Done with step 1 · 3 posts  alt+b board",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+                (
+                    "/swarm active whose worker post mentions dismiss",
+                    agy_tray(
+                        "",
+                        draft,
+                        "  ● Swarm(ui polish)  @worker: fix dismiss button · 2 posts  alt+b board",
+                        plain_footer,
+                    ),
+                    ScreenState::Working,
+                ),
+            ],
+        );
+    }
+
+    // Completed tray rows, shell tasks alone, zero counts, and quoted markers
+    // above the composer must read Ready so real completions are never masked.
+    reads_433(
+        "gemini",
+        &[
+            (
+                "finished compact swarm waiting to be dismissed",
+                agy_tray("", "", "  ● Swarm  ✓ done", plain_footer),
+                ScreenState::Ready,
+            ),
+            (
+                "finished compact swarm with dismiss hint",
+                agy_tray("", "", "  ● Swarm  ✓ done  alt+x dismiss", plain_footer),
+                ScreenState::Ready,
+            ),
+            (
+                "finished titled swarm with dismiss hint",
+                agy_tray(
+                    "",
+                    "",
+                    "  ● Swarm(parser rewrite)  Done  alt+x dismiss",
+                    plain_footer,
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "finished titled swarm whose dismiss hint was truncated",
+                agy_tray("", "", "  ● Swarm(parser rewrite)  Done", plain_footer),
+                ScreenState::Ready,
+            ),
+            (
+                "finished subagent row",
+                agy_tray(
+                    "",
+                    "",
+                    "  ● Agent(research: Explorer) · Gemini Neon  Done · worked 1m20s",
+                    plain_footer,
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "killed subagent row",
+                agy_tray(
+                    "",
+                    "",
+                    "  ● Agent(research: Explorer) · Gemini Neon  Killed · worked 5s",
+                    plain_footer,
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "errored subagent row",
+                agy_tray(
+                    "",
+                    "",
+                    "  ● Agent(research: Explorer) · Gemini Neon  Error: timed out · worked 30s",
+                    plain_footer,
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "background shell task alone does not count as agent work",
+                agy_tray(
+                    "",
+                    "",
+                    "  [npm run dev] running",
+                    "? for shortcuts   auto · Gemini Neon · 1 task(s) · /tasks",
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "zero subagents in footer",
+                agy_tray(
+                    "",
+                    "",
+                    "",
+                    "? for shortcuts   auto · Gemini Neon · 0 subagents · /agents",
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "conversation quoting active-items markers above the composer",
+                agy_tray(
+                    "  ● Agent(teamwork: Lead) · Gemini Neon  Waiting for subagents · 10m\n\
+                     ● Swarm(demo)  Waiting for posts...  alt+b board\n\
+                     ? for shortcuts   auto · 3 subagents · /agents",
+                    "",
+                    "",
+                    plain_footer,
+                ),
+                ScreenState::Ready,
+            ),
+            (
+                "subagent needing input still wins over active tray",
+                agy_tray(
+                    "",
+                    "",
+                    teamwork_tray,
+                    "? for shortcuts   ⚑ 1 needs you · alt+[ agents · 3 subagents · /agents",
+                ),
+                ScreenState::Asking,
+            ),
+        ],
+    );
+
+    // Custom wrapper commands read via `read_as_any` also detect active swarms.
+    assert_eq!(
+        read_screen_state(
+            "my-agent",
+            &agy_tray("", "", teamwork_tray, teamwork_footer),
+        ),
+        ScreenState::Working
+    );
+}
+
+/// Antigravity subagent and swarm worker hooks carry `rootConversationId`
+/// differing from `conversationId`: their `Stop` must never end the parent turn,
+/// while their `ask_question` still reaches the person (change 472).
+#[test]
+fn status_472_antigravity_subagent_and_swarm_hooks_keep_parent_working() {
+    let mut turn = Turn433::new(CliProvider::Gemini);
+    let agy_payload =
+        |conv: &str, root: Option<&str>, tool: Option<(&str, &str)>, fully_idle: bool| {
+            let mut payload = serde_json::json!({
+                "conversationId": conv,
+                "transcriptPath": format!("/tmp/{conv}.jsonl"),
+                "fullyIdle": fully_idle,
+            });
+            if let Some(root) = root {
+                payload["rootConversationId"] = root.into();
+            }
+            if let Some((name, id)) = tool {
+                payload["toolCall"] = serde_json::json!({ "id": id, "name": name });
+            }
+            payload
+        };
+
+    // Parent starts `/teamwork` and pauses with `fullyIdle: false` while
+    // subagents run.
+    assert_eq!(
+        turn.hook(
+            "PreInvocation",
+            agy_payload("root-1", Some("root-1"), None, true)
+        ),
+        WORKING_433
+    );
+    assert_eq!(
+        turn.hook("Stop", agy_payload("root-1", Some("root-1"), None, false)),
+        WORKING_433
+    );
+    assert!(turn.told().is_empty());
+
+    // Grandchild finishes its own turn with `fullyIdle: true`: parent must stay
+    // working with zero false completion notices.
+    for (event, tool) in [
+        ("PreInvocation", None),
+        ("PreToolUse", Some(("run_command", "tc-1"))),
+        ("PostToolUse", Some(("run_command", "tc-1"))),
+        ("PostInvocation", None),
+        ("Stop", None),
+    ] {
+        assert_eq!(
+            turn.hook(event, agy_payload("grand-1", Some("root-1"), tool, true)),
+            WORKING_433,
+            "child {event} must not end parent turn"
+        );
+    }
+    assert!(turn.told().is_empty());
+
+    // A future release that keeps `parentConversationId` is also a child event.
+    let explicit_parent = serde_json::json!({
+        "conversationId": "worker-2",
+        "parentConversationId": "root-1",
+        "fullyIdle": true,
+    });
+    assert!(is_child_event(&explicit_parent));
+    assert_eq!(turn.hook("Stop", explicit_parent), WORKING_433);
+    assert!(turn.told().is_empty());
+
+    // After 15s of silence, polling the active `/teamwork` screen keeps Working
+    // with no false Finished notice.
+    let active_screen = read_screen_state(
+        "gemini",
+        &format!(
+            "  Working...\n{RULE_433}\n> \n────── ctx 60% ──\n  \
+             ● Agent(teamwork_orchestrator: Orchestrator) · Gemini Hydrogen  \
+             Waiting for subagents · 15m\n{RULE_433}\n\
+             ? for shortcuts   auto · Gemini Neon · 2 subagents · /agents\n"
+        ),
+    );
+    assert_eq!(active_screen, ScreenState::Working);
+    turn.quiet();
+    assert_eq!(turn.screens(&[active_screen; 3]), WORKING_433);
+    assert!(turn.told().is_empty());
+
+    // A child asking a question still pauses the row and notifies once, and
+    // only that call's PostToolUse clears the wait (preserving StopOrScreen).
+    assert_eq!(
+        turn.hook(
+            "PreToolUse",
+            agy_payload(
+                "grand-1",
+                Some("root-1"),
+                Some(("ask_question", "q-1")),
+                false
+            )
+        ),
+        ASKING_433
+    );
+    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
+    assert_eq!(
+        turn.hook(
+            "PostToolUse",
+            agy_payload(
+                "other-child",
+                Some("root-1"),
+                Some(("read_file", "r-1")),
+                false
+            )
+        ),
+        ASKING_433
+    );
+    assert_eq!(
+        turn.hook(
+            "PostToolUse",
+            agy_payload(
+                "grand-1",
+                Some("root-1"),
+                Some(("ask_question", "q-1")),
+                false
+            )
+        ),
+        WORKING_433
+    );
+    assert!(turn.told().is_empty());
+
+    // When the swarm/subagents finish and the screen flips to Ready (e.g.
+    // `● Swarm  ✓ done`), the paused turn finishes and notifies once.
+    let done_screen = read_screen_state(
+        "gemini",
+        &format!(
+            "  Done.\n{RULE_433}\n> \n────── ctx 62% ──\n  \
+             ● Swarm  ✓ done  alt+x dismiss\n{RULE_433}\n\
+             ? for shortcuts   auto · Gemini Neon\n"
+        ),
+    );
+    assert_eq!(done_screen, ScreenState::Ready);
+    turn.quiet();
+    assert_eq!(turn.screens(&[done_screen, done_screen]), IDLE_433);
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+
+    // And in a second turn where the parent itself resumes and emits Stop with
+    // `fullyIdle: true`, it finishes once cleanly and ignores any late child Stop.
+    assert_eq!(
+        turn.hook(
+            "PreInvocation",
+            agy_payload("root-1", Some("root-1"), None, true)
+        ),
+        WORKING_433
+    );
+    assert_eq!(
+        turn.hook("Stop", agy_payload("root-1", Some("root-1"), None, true)),
+        IDLE_433
+    );
+    assert_eq!(turn.told(), [ActivityNotice::Finished]);
+    assert_eq!(
+        turn.hook(
+            "PreToolUse",
+            agy_payload("grand-2", Some("root-1"), Some(("read_file", "r-2")), true)
+        ),
+        IDLE_433
+    );
+    assert!(turn.told().is_empty());
+}
+
+/// End-to-end reproduction of the reported `/teamwork` / `/swarm` / `/boost`
+/// bug: subagent and swarm worker events on the same `agy` process must never
+/// add the parent session to `unread_sessions` (要対応) or overwrite its
+/// `native_session_id`, `owner.conversation`, or `cwd` (change 472).
+#[test]
+fn status_472_antigravity_child_hooks_never_mark_parent_needs_you_or_overwrite_identity() {
+    let root = temporary_directory("status-472-agy-multiagent");
+    let (mut app, id, other) = app_with_two_sessions(&root);
+    app.selected_session = Some(other);
+    {
+        let session = app
+            .store
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .unwrap();
+        session.agent = "gemini".to_owned();
+    }
+    let tmux_name = app
+        .store
+        .sessions
+        .iter()
+        .find(|session| session.id == id)
+        .unwrap()
+        .tmux_name
+        .clone();
+    app.pane_facts.entry(id).or_default().pids = vec![100];
+    let agy_chain = "bash 50 - < agy 100 1 < tmux 9 -";
+
+    let post = |app: &mut OperonApp,
+                event: &str,
+                conv: &str,
+                root_conv: &str,
+                cwd: &str,
+                fully_idle: bool,
+                tool: Option<(&str, &str)>| {
+        let mut payload = serde_json::json!({
+            "conversationId": conv,
+            "rootConversationId": root_conv,
+            "cwd": cwd,
+            "fullyIdle": fully_idle,
+        });
+        if let Some((name, call_id)) = tool {
+            payload["toolCall"] = serde_json::json!({ "id": call_id, "name": name });
+        }
+        let mut fired = hook_event(CliProvider::Gemini, event, payload);
+        fired.session = tmux_name.clone();
+        fired.cwd = Some(cwd.to_owned());
+        fired.ancestors = chain_433(agy_chain);
+        app.apply_hook_event(fired);
+    };
+
+    let main_cwd = root.join("main");
+    let fork_cwd = root.join("worker-fork");
+    fs::create_dir_all(&main_cwd).unwrap();
+    fs::create_dir_all(&fork_cwd).unwrap();
+    let main_cwd_str = main_cwd.to_string_lossy().to_string();
+    let fork_cwd_str = fork_cwd.to_string_lossy().to_string();
+
+    // Parent starts and pauses while subagents / swarm workers execute.
+    post(
+        &mut app,
+        "PreInvocation",
+        "root-1",
+        "root-1",
+        &main_cwd_str,
+        false,
+        None,
+    );
+    post(
+        &mut app,
+        "Stop",
+        "root-1",
+        "root-1",
+        &main_cwd_str,
+        false,
+        None,
+    );
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    assert!(!app.unread_sessions.contains(&id));
+
+    // Grandchild / swarm worker runs in a forked workspace and finishes its turn.
+    for (event, tool) in [
+        ("PreInvocation", None),
+        ("PreToolUse", Some(("run_command", "tc-1"))),
+        ("PostToolUse", Some(("run_command", "tc-1"))),
+        ("PostInvocation", None),
+        ("Stop", None),
+    ] {
+        post(
+            &mut app,
+            event,
+            "grand-1",
+            "root-1",
+            &fork_cwd_str,
+            true,
+            tool,
+        );
+        assert_eq!(app.session_activity_for(id), WORKING_433, "{event}");
+        assert!(
+            !app.unread_sessions.contains(&id),
+            "{event} must not mark parent unread (要対応)"
+        );
+        let session = app.store.sessions.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            session.native_session_id.as_deref(),
+            Some("root-1"),
+            "{event} must not overwrite native_session_id"
+        );
+        assert_eq!(
+            app.pane_facts
+                .get(&id)
+                .and_then(|facts| facts.owner.as_ref())
+                .and_then(|owner| owner.conversation.as_deref()),
+            Some("root-1"),
+            "{event} must not overwrite owner.conversation"
+        );
+        assert_eq!(
+            app.pane_facts
+                .get(&id)
+                .and_then(|facts| facts.cwd.as_deref()),
+            Some(main_cwd.as_path()),
+            "{event} must not overwrite parent cwd"
+        );
+    }
+
+    // Status group stays strictly in Busy (実行中), never NeedsYou (要対応).
+    let kind = unstarted_308_kind(&app, id);
+    let session = app.store.sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(kind, SessionStatusKind::Working);
+    assert!(app.kind_in_status_group(kind, session, SessionStatusGroup::Busy));
+    assert!(!app.kind_in_status_group(kind, session, SessionStatusGroup::NeedsYou));
+
+    // Restart case: `pane.owner` is gone, only `session.native_session_id` is
+    // known. A child of a different root is rejected; a child of `root-1` with
+    // `Stop` does not mark unread, while `ask_question` does reach the person.
+    app.pane_facts.get_mut(&id).unwrap().owner = None;
+    post(
+        &mut app,
+        "PreToolUse",
+        "stranger-child",
+        "other-root",
+        &fork_cwd_str,
+        false,
+        Some(("ask_question", "q-other")),
+    );
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    assert!(!app.unread_sessions.contains(&id));
+
+    post(
+        &mut app,
+        "Stop",
+        "grand-2",
+        "root-1",
+        &fork_cwd_str,
+        true,
+        None,
+    );
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+    assert!(!app.unread_sessions.contains(&id));
+
+    post(
+        &mut app,
+        "PreToolUse",
+        "grand-2",
+        "root-1",
+        &fork_cwd_str,
+        false,
+        Some(("ask_question", "q-child")),
+    );
+    assert_eq!(app.session_activity_for(id), ASKING_433);
+    assert!(app.unread_sessions.contains(&id));
+    post(
+        &mut app,
+        "PostToolUse",
+        "grand-2",
+        "root-1",
+        &fork_cwd_str,
+        false,
+        Some(("ask_question", "q-child")),
+    );
+    assert_eq!(app.session_activity_for(id), WORKING_433);
+
+    // Real completion from parent moves to Idle and marks unread.
+    app.unread_sessions.clear();
+    post(
+        &mut app,
+        "Stop",
+        "root-1",
+        "root-1",
+        &main_cwd_str,
+        true,
+        None,
+    );
+    assert_eq!(app.session_activity_for(id), IDLE_433);
+    assert!(app.unread_sessions.contains(&id));
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 /// The endpoint file is what lets a pane launched by a previous Operon reach
 /// the one running now, so the variable it sets has to be the variable the
@@ -177511,621 +178128,4 @@ fn terminal_url_473_menu_renders_actions_fallback_pane_and_context_menu() {
             fs::remove_dir_all(&root).ok();
         });
     }
-}
-
-/// Antigravity CLI keeps subagents (`/teamwork`, `/boost`, `invoke_subagent`)
-/// and swarms (`/swarm`) in the active-items tray under the composer and shows
-/// active subagent counts in the footer while the parent pauses on
-/// `? for shortcuts` (change 472).
-#[test]
-fn status_472_antigravity_active_subagents_and_swarms_read_as_working() {
-    let agy_tray = |above: &str, draft: &str, tray: &str, footer: &str| {
-        if tray.is_empty() {
-            format!(
-                "  The plan is underway.\n\n{above}\n{RULE_433}\n> {draft}\n\
-                 ────── ctx 67% ──\n{footer}\n"
-            )
-        } else {
-            format!(
-                "  The plan is underway.\n\n{above}\n{RULE_433}\n> {draft}\n\
-                 ────── ctx 67% ──\n{tray}\n{RULE_433}\n{footer}\n"
-            )
-        }
-    };
-    let teamwork_tray = "  ● Agent(teamwork_challenger: Gate 2 Challenger) · Gemini Hydrogen  \
-        Reverse applied patches... · 38m30s\n\
-        ● Agent(teamwork_orchestrator: Project Orchestrator) · Gemini Hydrogen  \
-        Waiting for subagents · 3h27m31s\n\
-        ● Agent(teamwork: Teamwork Lead) · Gemini Hydrogen  \
-        Waiting for subagents · 3h58m23s";
-    let boost_tray = "  ● Agent(DeepCoderWorkerL0: Layer 0 Coding Worker) · Gemini Neon  \
-        Running command · 42m3s\n\
-        ● Agent(DeepCoder: Harness Implementer) · Gemini Neon  \
-        Waiting for subagents · 42m35s";
-    let teamwork_footer =
-        "? for shortcuts       auto · Gemini Neon · xhigh · 3 subagents · /agents";
-    let boost_footer = "? for shortcuts       auto · Gemini Neon · xhigh · 2 subagents · /agents";
-    let plain_footer = "? for shortcuts       auto · Gemini Neon · xhigh";
-
-    for draft in ["", "次のステップも確認して"] {
-        reads_433(
-            "gemini",
-            &[
-                (
-                    "/teamwork with active subagents in tray and footer",
-                    agy_tray("", draft, teamwork_tray, teamwork_footer),
-                    ScreenState::Working,
-                ),
-                (
-                    "/boost with active workers in tray and footer",
-                    agy_tray("", draft, boost_tray, boost_footer),
-                    ScreenState::Working,
-                ),
-                (
-                    "active subagent row alone when narrow pane omits footer count",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Agent(teamwork_orchestrator: Project Orchestrator) · Gemini Hydrogen  \
-                         Waiting for subagents · 12m5s",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "focused active subagent row truncated before closing paren",
-                    agy_tray(
-                        "",
-                        draft,
-                        "❯ ● Agent(teamwork_orchestrator: Project Orchest…",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "subagent role containing Done is still working while status runs",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Agent(research: Done check) · Gemini Neon  Processing... · 12s",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "singular footer subagent count when tray is scrolled away",
-                    agy_tray(
-                        "",
-                        draft,
-                        "",
-                        "? for shortcuts   auto · Gemini Neon · 1 subagent · /agents",
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "/swarm active with posts",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Swarm(parser rewrite)  @worker: running tests · 4 posts  alt+b board",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "/swarm active waiting for posts",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Swarm(parser rewrite)  Waiting for posts...  /swarm board",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "/swarm active untitled",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Swarm()  ↓ 2 new · #4 @worker: ready",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "/swarm active whose worker post mentions Done",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Swarm(parser rewrite)  @worker: Done with step 1 · 3 posts  alt+b board",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-                (
-                    "/swarm active whose worker post mentions dismiss",
-                    agy_tray(
-                        "",
-                        draft,
-                        "  ● Swarm(ui polish)  @worker: fix dismiss button · 2 posts  alt+b board",
-                        plain_footer,
-                    ),
-                    ScreenState::Working,
-                ),
-            ],
-        );
-    }
-
-    // Completed tray rows, shell tasks alone, zero counts, and quoted markers
-    // above the composer must read Ready so real completions are never masked.
-    reads_433(
-        "gemini",
-        &[
-            (
-                "finished compact swarm waiting to be dismissed",
-                agy_tray("", "", "  ● Swarm  ✓ done", plain_footer),
-                ScreenState::Ready,
-            ),
-            (
-                "finished compact swarm with dismiss hint",
-                agy_tray("", "", "  ● Swarm  ✓ done  alt+x dismiss", plain_footer),
-                ScreenState::Ready,
-            ),
-            (
-                "finished titled swarm with dismiss hint",
-                agy_tray(
-                    "",
-                    "",
-                    "  ● Swarm(parser rewrite)  Done  alt+x dismiss",
-                    plain_footer,
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "finished titled swarm whose dismiss hint was truncated",
-                agy_tray("", "", "  ● Swarm(parser rewrite)  Done", plain_footer),
-                ScreenState::Ready,
-            ),
-            (
-                "finished subagent row",
-                agy_tray(
-                    "",
-                    "",
-                    "  ● Agent(research: Explorer) · Gemini Neon  Done · worked 1m20s",
-                    plain_footer,
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "killed subagent row",
-                agy_tray(
-                    "",
-                    "",
-                    "  ● Agent(research: Explorer) · Gemini Neon  Killed · worked 5s",
-                    plain_footer,
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "errored subagent row",
-                agy_tray(
-                    "",
-                    "",
-                    "  ● Agent(research: Explorer) · Gemini Neon  Error: timed out · worked 30s",
-                    plain_footer,
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "background shell task alone does not count as agent work",
-                agy_tray(
-                    "",
-                    "",
-                    "  [npm run dev] running",
-                    "? for shortcuts   auto · Gemini Neon · 1 task(s) · /tasks",
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "zero subagents in footer",
-                agy_tray(
-                    "",
-                    "",
-                    "",
-                    "? for shortcuts   auto · Gemini Neon · 0 subagents · /agents",
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "conversation quoting active-items markers above the composer",
-                agy_tray(
-                    "  ● Agent(teamwork: Lead) · Gemini Neon  Waiting for subagents · 10m\n\
-                     ● Swarm(demo)  Waiting for posts...  alt+b board\n\
-                     ? for shortcuts   auto · 3 subagents · /agents",
-                    "",
-                    "",
-                    plain_footer,
-                ),
-                ScreenState::Ready,
-            ),
-            (
-                "subagent needing input still wins over active tray",
-                agy_tray(
-                    "",
-                    "",
-                    teamwork_tray,
-                    "? for shortcuts   ⚑ 1 needs you · alt+[ agents · 3 subagents · /agents",
-                ),
-                ScreenState::Asking,
-            ),
-        ],
-    );
-
-    // Custom wrapper commands read via `read_as_any` also detect active swarms.
-    assert_eq!(
-        read_screen_state(
-            "my-agent",
-            &agy_tray("", "", teamwork_tray, teamwork_footer),
-        ),
-        ScreenState::Working
-    );
-}
-
-/// Antigravity subagent and swarm worker hooks carry `rootConversationId`
-/// differing from `conversationId`: their `Stop` must never end the parent turn,
-/// while their `ask_question` still reaches the person (change 472).
-#[test]
-fn status_472_antigravity_subagent_and_swarm_hooks_keep_parent_working() {
-    let mut turn = Turn433::new(CliProvider::Gemini);
-    let agy_payload =
-        |conv: &str, root: Option<&str>, tool: Option<(&str, &str)>, fully_idle: bool| {
-            let mut payload = serde_json::json!({
-                "conversationId": conv,
-                "transcriptPath": format!("/tmp/{conv}.jsonl"),
-                "fullyIdle": fully_idle,
-            });
-            if let Some(root) = root {
-                payload["rootConversationId"] = root.into();
-            }
-            if let Some((name, id)) = tool {
-                payload["toolCall"] = serde_json::json!({ "id": id, "name": name });
-            }
-            payload
-        };
-
-    // Parent starts `/teamwork` and pauses with `fullyIdle: false` while
-    // subagents run.
-    assert_eq!(
-        turn.hook(
-            "PreInvocation",
-            agy_payload("root-1", Some("root-1"), None, true)
-        ),
-        WORKING_433
-    );
-    assert_eq!(
-        turn.hook("Stop", agy_payload("root-1", Some("root-1"), None, false)),
-        WORKING_433
-    );
-    assert!(turn.told().is_empty());
-
-    // Grandchild finishes its own turn with `fullyIdle: true`: parent must stay
-    // working with zero false completion notices.
-    for (event, tool) in [
-        ("PreInvocation", None),
-        ("PreToolUse", Some(("run_command", "tc-1"))),
-        ("PostToolUse", Some(("run_command", "tc-1"))),
-        ("PostInvocation", None),
-        ("Stop", None),
-    ] {
-        assert_eq!(
-            turn.hook(event, agy_payload("grand-1", Some("root-1"), tool, true)),
-            WORKING_433,
-            "child {event} must not end parent turn"
-        );
-    }
-    assert!(turn.told().is_empty());
-
-    // A future release that keeps `parentConversationId` is also a child event.
-    let explicit_parent = serde_json::json!({
-        "conversationId": "worker-2",
-        "parentConversationId": "root-1",
-        "fullyIdle": true,
-    });
-    assert!(is_child_event(&explicit_parent));
-    assert_eq!(turn.hook("Stop", explicit_parent), WORKING_433);
-    assert!(turn.told().is_empty());
-
-    // After 15s of silence, polling the active `/teamwork` screen keeps Working
-    // with no false Finished notice.
-    let active_screen = read_screen_state(
-        "gemini",
-        &format!(
-            "  Working...\n{RULE_433}\n> \n────── ctx 60% ──\n  \
-             ● Agent(teamwork_orchestrator: Orchestrator) · Gemini Hydrogen  \
-             Waiting for subagents · 15m\n{RULE_433}\n\
-             ? for shortcuts   auto · Gemini Neon · 2 subagents · /agents\n"
-        ),
-    );
-    assert_eq!(active_screen, ScreenState::Working);
-    turn.quiet();
-    assert_eq!(turn.screens(&[active_screen; 3]), WORKING_433);
-    assert!(turn.told().is_empty());
-
-    // A child asking a question still pauses the row and notifies once, and
-    // only that call's PostToolUse clears the wait (preserving StopOrScreen).
-    assert_eq!(
-        turn.hook(
-            "PreToolUse",
-            agy_payload(
-                "grand-1",
-                Some("root-1"),
-                Some(("ask_question", "q-1")),
-                false
-            )
-        ),
-        ASKING_433
-    );
-    assert_eq!(turn.told(), [ActivityNotice::NeedsInput]);
-    assert_eq!(
-        turn.hook(
-            "PostToolUse",
-            agy_payload(
-                "other-child",
-                Some("root-1"),
-                Some(("read_file", "r-1")),
-                false
-            )
-        ),
-        ASKING_433
-    );
-    assert_eq!(
-        turn.hook(
-            "PostToolUse",
-            agy_payload(
-                "grand-1",
-                Some("root-1"),
-                Some(("ask_question", "q-1")),
-                false
-            )
-        ),
-        WORKING_433
-    );
-    assert!(turn.told().is_empty());
-
-    // When the swarm/subagents finish and the screen flips to Ready (e.g.
-    // `● Swarm  ✓ done`), the paused turn finishes and notifies once.
-    let done_screen = read_screen_state(
-        "gemini",
-        &format!(
-            "  Done.\n{RULE_433}\n> \n────── ctx 62% ──\n  \
-             ● Swarm  ✓ done  alt+x dismiss\n{RULE_433}\n\
-             ? for shortcuts   auto · Gemini Neon\n"
-        ),
-    );
-    assert_eq!(done_screen, ScreenState::Ready);
-    turn.quiet();
-    assert_eq!(turn.screens(&[done_screen, done_screen]), IDLE_433);
-    assert_eq!(turn.told(), [ActivityNotice::Finished]);
-
-    // And in a second turn where the parent itself resumes and emits Stop with
-    // `fullyIdle: true`, it finishes once cleanly and ignores any late child Stop.
-    assert_eq!(
-        turn.hook(
-            "PreInvocation",
-            agy_payload("root-1", Some("root-1"), None, true)
-        ),
-        WORKING_433
-    );
-    assert_eq!(
-        turn.hook("Stop", agy_payload("root-1", Some("root-1"), None, true)),
-        IDLE_433
-    );
-    assert_eq!(turn.told(), [ActivityNotice::Finished]);
-    assert_eq!(
-        turn.hook(
-            "PreToolUse",
-            agy_payload("grand-2", Some("root-1"), Some(("read_file", "r-2")), true)
-        ),
-        IDLE_433
-    );
-    assert!(turn.told().is_empty());
-}
-
-/// End-to-end reproduction of the reported `/teamwork` / `/swarm` / `/boost`
-/// bug: subagent and swarm worker events on the same `agy` process must never
-/// add the parent session to `unread_sessions` (要対応) or overwrite its
-/// `native_session_id`, `owner.conversation`, or `cwd` (change 472).
-#[test]
-fn status_472_antigravity_child_hooks_never_mark_parent_needs_you_or_overwrite_identity() {
-    let root = temporary_directory("status-472-agy-multiagent");
-    let (mut app, id, other) = app_with_two_sessions(&root);
-    app.selected_session = Some(other);
-    {
-        let session = app
-            .store
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == id)
-            .unwrap();
-        session.agent = "gemini".to_owned();
-    }
-    let tmux_name = app
-        .store
-        .sessions
-        .iter()
-        .find(|session| session.id == id)
-        .unwrap()
-        .tmux_name
-        .clone();
-    app.pane_facts.entry(id).or_default().pids = vec![100];
-    let agy_chain = "bash 50 - < agy 100 1 < tmux 9 -";
-
-    let post = |app: &mut OperonApp,
-                event: &str,
-                conv: &str,
-                root_conv: &str,
-                cwd: &str,
-                fully_idle: bool,
-                tool: Option<(&str, &str)>| {
-        let mut payload = serde_json::json!({
-            "conversationId": conv,
-            "rootConversationId": root_conv,
-            "cwd": cwd,
-            "fullyIdle": fully_idle,
-        });
-        if let Some((name, call_id)) = tool {
-            payload["toolCall"] = serde_json::json!({ "id": call_id, "name": name });
-        }
-        let mut fired = hook_event(CliProvider::Gemini, event, payload);
-        fired.session = tmux_name.clone();
-        fired.cwd = Some(cwd.to_owned());
-        fired.ancestors = chain_433(agy_chain);
-        app.apply_hook_event(fired);
-    };
-
-    let main_cwd = root.join("main");
-    let fork_cwd = root.join("worker-fork");
-    fs::create_dir_all(&main_cwd).unwrap();
-    fs::create_dir_all(&fork_cwd).unwrap();
-    let main_cwd_str = main_cwd.to_string_lossy().to_string();
-    let fork_cwd_str = fork_cwd.to_string_lossy().to_string();
-
-    // Parent starts and pauses while subagents / swarm workers execute.
-    post(
-        &mut app,
-        "PreInvocation",
-        "root-1",
-        "root-1",
-        &main_cwd_str,
-        false,
-        None,
-    );
-    post(
-        &mut app,
-        "Stop",
-        "root-1",
-        "root-1",
-        &main_cwd_str,
-        false,
-        None,
-    );
-    assert_eq!(app.session_activity_for(id), WORKING_433);
-    assert!(!app.unread_sessions.contains(&id));
-
-    // Grandchild / swarm worker runs in a forked workspace and finishes its turn.
-    for (event, tool) in [
-        ("PreInvocation", None),
-        ("PreToolUse", Some(("run_command", "tc-1"))),
-        ("PostToolUse", Some(("run_command", "tc-1"))),
-        ("PostInvocation", None),
-        ("Stop", None),
-    ] {
-        post(
-            &mut app,
-            event,
-            "grand-1",
-            "root-1",
-            &fork_cwd_str,
-            true,
-            tool,
-        );
-        assert_eq!(app.session_activity_for(id), WORKING_433, "{event}");
-        assert!(
-            !app.unread_sessions.contains(&id),
-            "{event} must not mark parent unread (要対応)"
-        );
-        let session = app.store.sessions.iter().find(|s| s.id == id).unwrap();
-        assert_eq!(
-            session.native_session_id.as_deref(),
-            Some("root-1"),
-            "{event} must not overwrite native_session_id"
-        );
-        assert_eq!(
-            app.pane_facts
-                .get(&id)
-                .and_then(|facts| facts.owner.as_ref())
-                .and_then(|owner| owner.conversation.as_deref()),
-            Some("root-1"),
-            "{event} must not overwrite owner.conversation"
-        );
-        assert_eq!(
-            app.pane_facts
-                .get(&id)
-                .and_then(|facts| facts.cwd.as_deref()),
-            Some(main_cwd.as_path()),
-            "{event} must not overwrite parent cwd"
-        );
-    }
-
-    // Status group stays strictly in Busy (実行中), never NeedsYou (要対応).
-    let kind = unstarted_308_kind(&app, id);
-    let session = app.store.sessions.iter().find(|s| s.id == id).unwrap();
-    assert_eq!(kind, SessionStatusKind::Working);
-    assert!(app.kind_in_status_group(kind, session, SessionStatusGroup::Busy));
-    assert!(!app.kind_in_status_group(kind, session, SessionStatusGroup::NeedsYou));
-
-    // Restart case: `pane.owner` is gone, only `session.native_session_id` is
-    // known. A child of a different root is rejected; a child of `root-1` with
-    // `Stop` does not mark unread, while `ask_question` does reach the person.
-    app.pane_facts.get_mut(&id).unwrap().owner = None;
-    post(
-        &mut app,
-        "PreToolUse",
-        "stranger-child",
-        "other-root",
-        &fork_cwd_str,
-        false,
-        Some(("ask_question", "q-other")),
-    );
-    assert_eq!(app.session_activity_for(id), WORKING_433);
-    assert!(!app.unread_sessions.contains(&id));
-
-    post(
-        &mut app,
-        "Stop",
-        "grand-2",
-        "root-1",
-        &fork_cwd_str,
-        true,
-        None,
-    );
-    assert_eq!(app.session_activity_for(id), WORKING_433);
-    assert!(!app.unread_sessions.contains(&id));
-
-    post(
-        &mut app,
-        "PreToolUse",
-        "grand-2",
-        "root-1",
-        &fork_cwd_str,
-        false,
-        Some(("ask_question", "q-child")),
-    );
-    assert_eq!(app.session_activity_for(id), ASKING_433);
-    assert!(app.unread_sessions.contains(&id));
-    post(
-        &mut app,
-        "PostToolUse",
-        "grand-2",
-        "root-1",
-        &fork_cwd_str,
-        false,
-        Some(("ask_question", "q-child")),
-    );
-    assert_eq!(app.session_activity_for(id), WORKING_433);
-
-    // Real completion from parent moves to Idle and marks unread.
-    app.unread_sessions.clear();
-    post(
-        &mut app,
-        "Stop",
-        "root-1",
-        "root-1",
-        &main_cwd_str,
-        true,
-        None,
-    );
-    assert_eq!(app.session_activity_for(id), IDLE_433);
-    assert!(app.unread_sessions.contains(&id));
-    fs::remove_dir_all(&root).ok();
 }
