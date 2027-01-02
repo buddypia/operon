@@ -513,21 +513,23 @@ impl OperonApp {
                 return;
             }
         }
-        let workspace_hint = extract_hook_workspace_hint(&event);
-        if event.event == "CwdChanged" {
-            if let Some(hint) = workspace_hint {
-                self.request_session_workspace_sync(session_id, hint);
+        if !child {
+            let workspace_hint = extract_hook_workspace_hint(&event);
+            if event.event == "CwdChanged" {
+                if let Some(hint) = workspace_hint {
+                    self.request_session_workspace_sync(session_id, hint);
+                }
+                return;
             }
-            return;
-        }
-        if let Some(hint) = workspace_hint {
-            if event.event == "Stop" {
-                self.meter_jobs.recheck_workspace(session_id);
+            if let Some(hint) = workspace_hint {
+                if event.event == "Stop" {
+                    self.meter_jobs.recheck_workspace(session_id);
+                    self.last_plan_poll = None;
+                }
+                self.request_session_workspace_sync(session_id, hint);
+            } else if event.event == "Stop" {
                 self.last_plan_poll = None;
             }
-            self.request_session_workspace_sync(session_id, hint);
-        } else if event.event == "Stop" {
-            self.last_plan_poll = None;
         }
         let Some(reading) = normalise_hook_event(&event) else {
             return;

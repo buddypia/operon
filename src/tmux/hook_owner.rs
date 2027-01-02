@@ -193,7 +193,15 @@ pub(crate) fn speaks_for_pane(event: &HookEvent, session: &Session, pane: &PaneF
     if speaker.is_some_and(|(cli, _)| cli.terminal.is_none() || cli.runs_once && on_the_side(cli)) {
         return false;
     }
-    let conversation = hook_conversation(&event.payload);
+    let child = is_child_event(&event.payload);
+    // A subagent speaks under its parent's conversation (Claude's `session_id`,
+    // Antigravity's `rootConversationId`). A teammate in a pane of its own has
+    // another one.
+    let conversation = if child {
+        hook_root_conversation(&event.payload).or_else(|| hook_conversation(&event.payload))
+    } else {
+        hook_conversation(&event.payload)
+    };
     let recorded = conversation.is_some() && conversation == session.native_session_id;
     if let Some(owner) = &pane.owner {
         let same = conversation.is_none() || conversation == owner.conversation;
@@ -201,9 +209,7 @@ pub(crate) fn speaks_for_pane(event: &HookEvent, session: &Session, pane: &PaneF
             return true;
         }
     }
-    // A subagent speaks under its parent's conversation. A teammate in a pane
-    // of its own has another one.
-    if is_child_event(&event.payload) {
+    if child {
         return pane.owner.is_none() && recorded;
     }
     let Some((cli, above)) = speaker else {
