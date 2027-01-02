@@ -846,11 +846,26 @@ impl OperonApp {
             return;
         }
         let mut closed = false;
-        for (tabs, _) in self.project_workspaces.values_mut() {
-            closed |= tabs.close(&tab);
+        let mut group_id = None;
+        for (tabs, selected) in self.project_workspaces.values_mut() {
+            let found = tabs
+                .groups
+                .iter()
+                .find(|group| group.tabs.contains(&tab))
+                .map(|group| group.id);
+            if tabs.close(&tab) {
+                closed = true;
+                group_id = group_id.or(found);
+                if *selected == Some(id) {
+                    *selected = match tabs.active() {
+                        Some(WorkspaceTab::Session(next_id)) => Some(*next_id),
+                        _ => None,
+                    };
+                }
+            }
         }
         if closed {
-            self.remember_closed_tab(&tab);
+            self.remember_closed_tab_in_group(&tab, group_id);
             self.end_closed_terminal_if_idle(id);
         }
     }
@@ -864,14 +879,15 @@ impl OperonApp {
             return;
         }
         let tab = WorkspaceTab::Session(id);
-        if self
+        if let Some(group_id) = self
             .workspace
             .groups
             .iter()
-            .any(|group| group.tabs.contains(&tab))
+            .find(|group| group.tabs.contains(&tab))
+            .map(|group| group.id)
         {
             if self.workspace.close(&tab) {
-                self.remember_closed_tab(&tab);
+                self.remember_closed_tab_in_group(&tab, Some(group_id));
             }
             if self.page == Page::Sessions && !self.session_library_open {
                 if let Some(next) = self.workspace.active().cloned() {
@@ -895,9 +911,16 @@ impl OperonApp {
             return;
         }
         let mut closed = false;
+        let mut group_id = None;
         for (tabs, selected) in self.project_workspaces.values_mut() {
+            let found = tabs
+                .groups
+                .iter()
+                .find(|group| group.tabs.contains(&tab))
+                .map(|group| group.id);
             if tabs.close(&tab) {
                 closed = true;
+                group_id = group_id.or(found);
                 if *selected == Some(id) {
                     *selected = match tabs.active() {
                         Some(WorkspaceTab::Session(next_id)) => Some(*next_id),
@@ -907,7 +930,7 @@ impl OperonApp {
             }
         }
         if closed {
-            self.remember_closed_tab(&tab);
+            self.remember_closed_tab_in_group(&tab, group_id);
             if self.selected_session == Some(id) {
                 self.set_terminal_session_context(None);
             }
@@ -1068,8 +1091,37 @@ impl OperonApp {
             .iter()
             .any(|session| session.id == session_id && session.status == SessionStatus::Active);
         if idle && running && !self.session_has_a_tab(session_id) {
+            self.auto_stopped_closed_terminals.insert(session_id);
             self.stop_session(session_id);
         }
+    }
+
+    /// Settles a tab once `SessionStopped` lands. If an auto-stopped plain
+    /// terminal was reopened via ⇧⌘T while its stop was in flight, keep the
+    /// restored tab open and revive it as a live shell instead of closing it
+    /// right back under the user (change 467).
+    pub(crate) fn finish_stopped_session_tab(&mut self, session_id: Uuid, remove_requested: bool) {
+        let reopen_requested = self.reopen_after_stop.remove(&session_id);
+        if remove_requested {
+            self.auto_stopped_closed_terminals.remove(&session_id);
+            self.remove_session_record(session_id);
+            return;
+        }
+        if reopen_requested && self.session_has_a_tab(session_id) {
+            self.auto_stopped_closed_terminals.remove(&session_id);
+            self.unread_sessions.remove(&session_id);
+            if self.unread_hold == Some(session_id) {
+                self.unread_hold = None;
+            }
+            if self.tools.tmux {
+                let _ = self.reopen_exited_session_as_shell_attempt(session_id);
+                if self.selected_session == Some(session_id) {
+                    self.focus_shown_terminal();
+                }
+            }
+            return;
+        }
+        self.clear_cancelled_unread_and_close_tab(session_id);
     }
 
     /// The 「未分類」 project (change 330), created at the home folder the
@@ -1938,8 +1990,14 @@ impl OperonApp {
         if let WorkspaceTab::Browser(id) = tab {
             self.close_browser_tab(*id);
         }
+        let group_id = self
+            .workspace
+            .groups
+            .iter()
+            .find(|group| group.tabs.contains(tab))
+            .map(|group| group.id);
         if self.workspace.close(tab) {
-            self.remember_closed_tab(tab);
+            self.remember_closed_tab_in_group(tab, group_id);
             if let WorkspaceTab::Session(id) = tab {
                 self.end_closed_terminal_if_idle(*id);
             }
@@ -1949,36 +2007,101 @@ impl OperonApp {
         }
     }
 
-    /// Keeps a closed tab for ⇧⌘T, newest last, within `CLOSED_TAB_LIMIT`.
-    pub(crate) fn remember_closed_tab(&mut self, tab: &WorkspaceTab) {
+    /// Whether `tab` is currently open in the shown workspace or any stored
+    /// project workspace (change 467).
+    pub(crate) fn workspace_tab_is_open(&self, tab: &WorkspaceTab) -> bool {
+        self.workspace
+            .groups
+            .iter()
+            .any(|group| group.tabs.contains(tab))
+            || self
+                .project_workspaces
+                .values()
+                .any(|(tabs, _)| tabs.groups.iter().any(|group| group.tabs.contains(tab)))
+    }
+
+    /// Keeps a closed tab and the split group it was closed from, newest last,
+    /// within `CLOSED_TAB_LIMIT` (change 467).
+    pub(crate) fn remember_closed_tab_in_group(
+        &mut self,
+        tab: &WorkspaceTab,
+        group_id: Option<Uuid>,
+    ) {
         if let WorkspaceTab::Session(id) = tab {
             self.workspace_seen_sessions.insert(*id);
         }
         self.closed_tabs.retain(|closed| closed != tab);
         self.closed_tabs.push(tab.clone());
         let excess = self.closed_tabs.len().saturating_sub(CLOSED_TAB_LIMIT);
-        self.closed_tabs.drain(..excess);
+        for dropped in self.closed_tabs.drain(..excess) {
+            self.closed_tab_groups.remove(&dropped);
+        }
+        if let Some(group_id) = group_id {
+            self.closed_tab_groups.insert(tab.clone(), group_id);
+        } else {
+            self.closed_tab_groups.remove(tab);
+        }
     }
 
-    /// ⇧⌘T: the newest closed tab that can still be shown, shown again.
+    /// ⇧⌘T: the newest closed tab that can still be shown, shown again —
+    /// skipping tabs already open in another project, restoring into its
+    /// original split group when still present, and reviving idle plain
+    /// terminals that were auto-stopped on close (change 467).
     pub(crate) fn reopen_closed_tab(&mut self) {
         while let Some(tab) = self.closed_tabs.pop() {
-            if self
-                .workspace
-                .groups
-                .iter()
-                .any(|group| group.tabs.contains(&tab))
-            {
+            let remembered_group = self.closed_tab_groups.remove(&tab);
+            if self.workspace_tab_is_open(&tab) {
                 continue;
             }
             match &tab {
                 WorkspaceTab::Session(id) => {
-                    if !self.store.sessions.iter().any(|session| session.id == *id) {
+                    let Some(project) = self
+                        .store
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == *id)
+                        .map(|session| session.project_id)
+                    else {
                         continue;
-                    }
+                    };
                     self.page = Page::Sessions;
                     self.session_library_open = false;
+                    self.switch_workspace_project(project);
+                    if let Some(group_id) = remembered_group {
+                        if self
+                            .workspace
+                            .groups
+                            .iter()
+                            .any(|group| group.id == group_id)
+                        {
+                            self.workspace.focused = Some(group_id);
+                        }
+                    }
                     self.select_session(*id);
+                    if self.auto_stopped_closed_terminals.contains(id) {
+                        let stopping = self
+                            .background_tasks
+                            .contains(&BackgroundKey::SessionStop(*id))
+                            || self.cancellation_pending(*id);
+                        if stopping {
+                            self.reopen_after_stop.insert(*id);
+                        } else {
+                            self.auto_stopped_closed_terminals.remove(id);
+                            let ended = self.store.sessions.iter().any(|session| {
+                                session.id == *id
+                                    && matches!(
+                                        session.status,
+                                        SessionStatus::Cancelled
+                                            | SessionStatus::Exited
+                                            | SessionStatus::Lost
+                                            | SessionStatus::Failed
+                                    )
+                            });
+                            if ended && self.tools.tmux {
+                                let _ = self.reopen_exited_session_as_shell_attempt(*id);
+                            }
+                        }
+                    }
                     self.focus_shown_terminal();
                     self.reveal_session_in_column(*id);
                 }
@@ -1994,11 +2117,35 @@ impl OperonApp {
                     };
                     self.page = Page::Sessions;
                     self.session_library_open = false;
+                    self.switch_workspace_project(project.id);
+                    if let Some(group_id) = remembered_group {
+                        if self
+                            .workspace
+                            .groups
+                            .iter()
+                            .any(|group| group.id == group_id)
+                        {
+                            self.workspace.focused = Some(group_id);
+                        }
+                    }
                     self.open_document_at(&project, id.root.clone(), id.path.clone());
                 }
                 WorkspaceTab::Browser(id) => {
                     if !self.browser.reopen_tab(*id) {
                         continue;
+                    }
+                    if let Some(project) = self.workspace_tab_project(&tab) {
+                        self.switch_workspace_project(project);
+                        if let Some(group_id) = remembered_group {
+                            if self
+                                .workspace
+                                .groups
+                                .iter()
+                                .any(|group| group.id == group_id)
+                            {
+                                self.workspace.focused = Some(group_id);
+                            }
+                        }
                     }
                     self.show_browser_tab(*id);
                 }

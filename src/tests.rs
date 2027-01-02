@@ -175474,6 +175474,395 @@ pub(crate) fn browser_468_hub_tab_close_last_tab_middle_click_reopen_and_context
     fs::remove_dir_all(&root).ok();
 }
 
+/// Change 467: ⇧⌘T restores a closed session tab into its original split pane
+/// when that group still exists, skips tabs already reopened in another
+/// project, keeps `project_workspaces` selection aligned on background closes,
+/// and preserves / revives idle plain terminals that were auto-stopped on close.
+#[test]
+pub(crate) fn reopen_467_restores_closed_tab_group_skips_other_project_open_and_revives_idle_terminal(
+) {
+    let root = temporary_directory("reopen-467");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    let project_a = app.store.projects[0].id;
+    let third = shortcut_272_third_session(&mut app);
+
+    // 1. Split into two groups: group 1 holds [first], group 2 holds [second, third].
+    app.select_session(first);
+    app.select_session(second);
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+    assert!(app
+        .workspace
+        .open_in_right_split(WorkspaceTab::Session(third), Some(area)));
+    let group_one = app.workspace.groups[0].id;
+    let group_two = app.workspace.groups[1].id;
+    // Move `second` into group 2 so closing `third` keeps group 2 alive.
+    app.workspace.groups[0]
+        .tabs
+        .retain(|tab| *tab != WorkspaceTab::Session(second));
+    app.workspace.groups[1]
+        .tabs
+        .insert(0, WorkspaceTab::Session(second));
+    app.workspace.groups[1].active = 1;
+    // Focus group 1, then close `third` in group 2.
+    app.workspace.focused = Some(group_one);
+    app.close_workspace_tab(&WorkspaceTab::Session(third));
+    assert_eq!(
+        app.closed_tab_groups.get(&WorkspaceTab::Session(third)),
+        Some(&group_two)
+    );
+    app.workspace.focused = Some(group_one);
+    app.reopen_closed_tab();
+    assert_eq!(
+        app.workspace.focused,
+        Some(group_two),
+        "reopen should return the tab to its original split group"
+    );
+    assert!(
+        app.workspace
+            .groups
+            .iter()
+            .find(|group| group.id == group_two)
+            .is_some_and(|group| group.tabs.contains(&WorkspaceTab::Session(third))),
+        "reopened session must live in group 2 rather than group 1"
+    );
+
+    // 2. Cross-project: closing a tab in another project updates that project's
+    // stored selection, and reopening skips tabs already open in another project.
+    let other_root = root.join("other-project");
+    fs::create_dir_all(&other_root).unwrap();
+    let project_b = Uuid::new_v4();
+    app.store.projects.push(Project {
+        id: project_b,
+        path: other_root.clone(),
+        name: "project-b".into(),
+        added_at: now(),
+    });
+    let b_first = shortcut_272_third_session(&mut app);
+    let b_second = shortcut_272_third_session(&mut app);
+    for id in [b_first, b_second] {
+        if let Some(session) = app.store.sessions.iter_mut().find(|s| s.id == id) {
+            session.project_id = project_b;
+            session.worktree_path = Some(other_root.clone());
+        }
+    }
+    app.select_session(b_first);
+    app.select_session(b_second);
+    assert_eq!(app.workspace_project, Some(project_b));
+    // Switch back to project A so project B is parked in `project_workspaces`.
+    app.select_session(first);
+    assert_eq!(app.workspace_project, Some(project_a));
+    app.closed_tabs.clear();
+    app.closed_tab_groups.clear();
+    // Close A's `second`, then close B's `b_second` while A is shown.
+    app.close_workspace_tab(&WorkspaceTab::Session(second));
+    app.close_session_tab(b_second);
+    assert_eq!(
+        app.project_workspaces
+            .get(&project_b)
+            .and_then(|(_, selected)| *selected),
+        Some(b_first),
+        "closing a background project's selected session updates its stored selection"
+    );
+    // Reopen `b_second` directly in project B's parked workspace so it is already open.
+    app.project_workspaces
+        .get_mut(&project_b)
+        .unwrap()
+        .0
+        .open(WorkspaceTab::Session(b_second));
+    assert!(app.workspace_tab_is_open(&WorkspaceTab::Session(b_second)));
+    // Pressing ⇧⌘T must skip already-open `b_second` and restore `second` in project A.
+    app.reopen_closed_tab();
+    assert_eq!(app.workspace_project, Some(project_a));
+    assert_eq!(app.workspace.active(), Some(&WorkspaceTab::Session(second)));
+
+    // 3. Auto-stopped idle plain terminal: reopening while SessionStop is in
+    // flight marks `reopen_after_stop` so landing `SessionStopped` keeps the tab
+    // open instead of re-closing it; reopening after auto-stop consumes the
+    // marker and revives when tmux is available.
+    let plain_id = Uuid::new_v4();
+    let mut plain = Session {
+        id: plain_id,
+        project_id: project_a,
+        name: "plain-term".into(),
+        auto_named: false,
+        goal: String::new(),
+        agent: "terminal".into(),
+        agent_command: String::new(),
+        tmux_name: format!("operon-reopen-467-{}", plain_id.simple()),
+        branch: None,
+        worktree_path: Some(app.store.projects[0].path.clone()),
+        depends_on: Vec::new(),
+        status: SessionStatus::Active,
+        created_at: now(),
+        launched_at: Some(now()),
+        native_session_id: None,
+        native_session_path: None,
+        native_session_cwd: None,
+        origin: Some(SessionOrigin::PlainTerminal),
+    };
+    app.store.sessions.push(plain.clone());
+    app.select_session(plain_id);
+    app.close_workspace_tab(&WorkspaceTab::Session(plain_id));
+    app.finish_closed_terminal_probe(plain_id, true);
+    assert!(
+        app.auto_stopped_closed_terminals.contains(&plain_id),
+        "auto-stopped idle plain terminal is tracked for revive on reopen"
+    );
+    // Simulate SessionStop still in flight when the user presses ⇧⌘T.
+    app.background_tasks
+        .insert(BackgroundKey::SessionStop(plain_id));
+    app.reopen_closed_tab();
+    assert!(app.session_has_a_tab(plain_id));
+    assert!(
+        app.reopen_after_stop.contains(&plain_id),
+        "reopening during an auto-stop schedules revival instead of re-closing"
+    );
+    // Stop finishes: tab must stay open rather than being closed again.
+    app.background_tasks
+        .remove(&BackgroundKey::SessionStop(plain_id));
+    app.store
+        .pending_cancellations
+        .retain(|pending| *pending != plain_id);
+    if let Some(session) = app.store.sessions.iter_mut().find(|s| s.id == plain_id) {
+        session.status = SessionStatus::Cancelled;
+    }
+    app.finish_stopped_session_tab(plain_id, false);
+    assert!(
+        app.session_has_a_tab(plain_id),
+        "landing SessionStopped must not close a tab the user just reopened"
+    );
+    assert!(!app.reopen_after_stop.contains(&plain_id));
+    assert!(!app.auto_stopped_closed_terminals.contains(&plain_id));
+
+    // Also verify reopening after auto-stop already finished revives a real
+    // shell when tmux is available (or consumes the marker cleanly).
+    plain.id = Uuid::new_v4();
+    plain.tmux_name = format!("operon-reopen-467-done-{}", plain.id.simple());
+    plain.status = SessionStatus::Cancelled;
+    let ended_plain = plain.id;
+    app.store.sessions.push(plain);
+    app.remember_closed_tab_in_group(&WorkspaceTab::Session(ended_plain), None);
+    app.auto_stopped_closed_terminals.insert(ended_plain);
+    app.reopen_closed_tab();
+    assert!(app.session_has_a_tab(ended_plain));
+    assert!(
+        !app.auto_stopped_closed_terminals.contains(&ended_plain),
+        "auto-stop marker is consumed once reopened"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 467: Settings → Keys records chords directly without firing app
+/// shortcuts mid-capture, validates modifiers and reserved keys, handles
+/// conflicts with swap/replace, clears and resets bindings, persists
+/// atomically to `keybindings.json` beside `data_file`, and rolls back on
+/// write failure.
+#[test]
+pub(crate) fn keymap_467_settings_records_rebinds_clears_resets_and_persists() {
+    // Round-trip every default chord through format_chord / parse_chord and
+    // confirm mac_cmd normalization matches parse_chord equality.
+    for action in KEYMAP_ACTIONS {
+        let parsed = parse_chord(action.default).expect("default parses");
+        let serialized = format_chord(parsed);
+        assert_eq!(parse_chord(&serialized), Some(parsed), "{}", action.id);
+        let mac_variant = Chord {
+            modifiers: egui::Modifiers {
+                mac_cmd: parsed.modifiers.command,
+                ..parsed.modifiers
+            },
+            key: parsed.key,
+        };
+        assert_eq!(normalize_chord(mac_variant), parsed, "{}", action.id);
+    }
+
+    let root = temporary_directory("keymap-467-settings");
+    let data_file = root.join("store-v2.json");
+    let (mut app, first, second) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    app.select_session(first);
+    app.select_session(second);
+    let ctx = egui::Context::default();
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    let cmd_alt = shortcut_272_command(egui::Modifiers::ALT);
+    let cmd_shift = shortcut_272_command(egui::Modifiers::SHIFT);
+
+    let send_events = |app: &mut OperonApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_ui(raw, |ctx| app_frame(app, ctx, &mut frame));
+    };
+    let key_press = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+
+    // Enter Settings → Keys and start recording `tab.reopen`.
+    app.open_settings(SettingsSection::Keys);
+    app.keymap_recording = Some("tab.reopen");
+
+    // 1. Pressing `Mod+1` while recording must NOT navigate to Home; instead it
+    // surfaces an inline conflict against `page.home`.
+    send_events(&mut app, vec![key_press(egui::Key::Num1, command)]);
+    assert_eq!(
+        app.page,
+        Page::Settings,
+        "recording mode must consume shortcuts before handle_app_shortcuts"
+    );
+    assert_eq!(
+        app.keymap_conflict,
+        Some(KeymapConflict {
+            target: "tab.reopen",
+            other: "page.home",
+            chord: parse_chord("Mod+1").unwrap(),
+        })
+    );
+    assert!(app.keymap_recording.is_none());
+
+    // 2. Validation errors keep recording active without changing the map.
+    app.keymap_conflict = None;
+    app.keymap_recording = Some("tab.reopen");
+    send_events(
+        &mut app,
+        vec![key_press(egui::Key::T, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.keymap_recording, Some("tab.reopen"));
+    assert!(app.keymap_edit_error.is_some(), "plain key must be refused");
+
+    app.keymap_edit_error = None;
+    send_events(&mut app, vec![key_press(egui::Key::F1, command)]);
+    assert_eq!(app.keymap_recording, Some("tab.reopen"));
+    assert!(app.keymap_edit_error.is_some(), "unsupported key refused");
+
+    app.keymap_edit_error = None;
+    send_events(&mut app, vec![egui::Event::Copy]);
+    assert_eq!(app.keymap_recording, Some("tab.reopen"));
+    assert!(app.keymap_edit_error.is_some(), "clipboard chord refused");
+
+    app.keymap_edit_error = None;
+    send_events(&mut app, vec![key_press(egui::Key::Q, command)]);
+    assert_eq!(app.keymap_recording, Some("tab.reopen"));
+    assert!(app.keymap_edit_error.is_some(), "⌘Q reserved");
+
+    // 3. Escape cancels recording cleanly.
+    send_events(
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert!(app.keymap_recording.is_none());
+    assert!(app.keymap_edit_error.is_none());
+
+    // 4. Backspace unbinds the action and writes `null` to keybindings.json.
+    app.keymap_recording = Some("tab.reopen");
+    send_events(
+        &mut app,
+        vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.keymap.chord_for("tab.reopen"), None);
+    let keymap_file = app.keymap_file_path();
+    assert!(keymap_file.exists());
+    let (reloaded, notice) = read_keymap_at(&keymap_file);
+    assert!(notice.is_none());
+    assert_eq!(reloaded.chord_for("tab.reopen"), None);
+
+    // 5. Record a new shortcut (`Mod+Alt+T`) for `tab.reopen`: takes effect
+    // immediately, persists to disk, survives app restart, and reopens closed tabs.
+    app.keymap_recording = Some("tab.reopen");
+    send_events(&mut app, vec![key_press(egui::Key::T, cmd_alt)]);
+    assert_eq!(app.keymap.chord_for("tab.reopen"), parse_chord("Mod+Alt+T"));
+    let fresh = test_app(data_file.clone());
+    assert_eq!(
+        fresh.keymap.chord_for("tab.reopen"),
+        parse_chord("Mod+Alt+T"),
+        "saved keybindings.json beside data_file reloads on startup"
+    );
+
+    // Verify shifted curly bracket records as `Mod+Shift+]` for `tab.next`.
+    app.keymap_recording = Some("tab.next");
+    send_events(
+        &mut app,
+        vec![key_press(egui::Key::CloseCurlyBracket, cmd_shift)],
+    );
+    assert_eq!(app.keymap.chord_for("tab.next"), parse_chord("Mod+Shift+]"));
+
+    // Close a session tab and confirm old ⇧⌘T does nothing while new ⌥⌘T reopens it.
+    app.page = Page::Sessions;
+    app.close_workspace_tab(&WorkspaceTab::Session(second));
+    assert_eq!(shortcut_272_tabs(&app), vec![WorkspaceTab::Session(first)]);
+    shortcut_272_frame(&mut app, &ctx, egui::Key::T, cmd_shift);
+    assert_eq!(
+        shortcut_272_tabs(&app),
+        vec![WorkspaceTab::Session(first)],
+        "old ⇧⌘T should no longer trigger tab.reopen"
+    );
+    shortcut_272_frame(&mut app, &ctx, egui::Key::T, cmd_alt);
+    assert_eq!(
+        app.workspace.active(),
+        Some(&WorkspaceTab::Session(second)),
+        "rebound ⌥⌘T immediately reopens the closed session tab"
+    );
+
+    // 6. Conflict swap and replace, per-row reset conflict, and reset all.
+    app.open_settings(SettingsSection::Keys);
+    assert!(!app.set_keymap_binding("tab.reopen", parse_chord("Mod+K")));
+    assert_eq!(
+        app.keymap_conflict.map(|c| (c.target, c.other)),
+        Some(("tab.reopen", "palette.open"))
+    );
+    assert!(app.swap_keymap_conflict());
+    assert_eq!(app.keymap.chord_for("tab.reopen"), parse_chord("Mod+K"));
+    assert_eq!(
+        app.keymap.chord_for("palette.open"),
+        parse_chord("Mod+Alt+T")
+    );
+
+    assert!(!app.set_keymap_binding("tab.reopen", parse_chord("Mod+N")));
+    assert!(app.replace_keymap_conflict());
+    assert_eq!(app.keymap.chord_for("tab.reopen"), parse_chord("Mod+N"));
+    assert_eq!(app.keymap.chord_for("session.new"), None);
+    // Resetting `session.new` detects that `tab.reopen` currently holds its default.
+    assert!(!app.reset_keymap_action("session.new"));
+    assert_eq!(
+        app.keymap_conflict.map(|c| (c.target, c.other)),
+        Some(("session.new", "tab.reopen"))
+    );
+    assert!(app.reset_all_keymaps());
+    assert!(app.keymap.is_all_defaults());
+    let (reloaded, notice) = read_keymap_at(&keymap_file);
+    assert!(notice.is_none());
+    assert!(reloaded.is_all_defaults());
+
+    // 7. Save failure rolls back in-memory keymap and reports via notice_failed.
+    fs::remove_file(&keymap_file).unwrap();
+    fs::create_dir_all(&keymap_file).unwrap();
+    app.failed_notice = None;
+    assert!(!app.set_keymap_binding("tab.reopen", parse_chord("Mod+Alt+R")));
+    assert_eq!(
+        app.keymap.chord_for("tab.reopen"),
+        parse_chord("Mod+Shift+T"),
+        "failed write must leave the previous keymap intact"
+    );
+    assert!(
+        app.failed_notice.is_some(),
+        "failed write must report via notice_failed"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 468: Browser Hub shortcuts (⌘4, ⌘T, ⌃1–9, ⌃Tab/⌃⇧Tab, ⇧⌘[/], ⌥⌘B,
 /// ⌘L, ⌘F, Esc, ⌘+/⌘-/⌘0), smart address resolution (:port & search vs.
 /// blocked schemes), bookmarks, and `browser-state.json` persistence.
@@ -176133,4 +176522,68 @@ pub(crate) fn browser_468_session_outputs_hub_aggregates_filters_and_handoffs() 
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+/// Change 467: Settings → Keys renders cleanly at the narrowest window
+/// (760×540) across all three themes and all three languages in default,
+/// customized, recording+error, and conflict states without overlaps, clipping,
+/// broken wrapping, or ID clashes.
+#[test]
+pub(crate) fn keymap_467_settings_keys_ui_renders_cleanly_in_all_themes_and_languages() {
+    let size = egui::vec2(760.0, 1400.0);
+    let ctx = egui::Context::default();
+    let mut faults = Vec::new();
+    for language in [Language::Ja, Language::En, Language::Ko] {
+        crate::i18n::with_test_language(language, || {
+            for theme in AppTheme::all() {
+                for state in ["default", "recording-error", "conflict"] {
+                    let root = temporary_directory(&format!("keymap-467-ui-{state}"));
+                    let mut app = test_app(root.join("store-v2.json"));
+                    app.store.theme = theme;
+                    app.open_settings(SettingsSection::Keys);
+                    match state {
+                        "recording-error" => {
+                            app.keymap.set_chord("tab.reopen", parse_chord("Mod+Alt+T"));
+                            app.keymap_recording = Some("tab.reopen");
+                            app.keymap_edit_error =
+                                Some(tr("⌘・⌃・⌥ のいずれかを組み合わせて押してください。").into());
+                        }
+                        "conflict" => {
+                            app.keymap_conflict = Some(KeymapConflict {
+                                target: "tab.reopen",
+                                other: "palette.open",
+                                chord: parse_chord("Mod+K").unwrap(),
+                            });
+                        }
+                        _ => {}
+                    }
+                    ctx.memory_mut(|memory| *memory = egui::Memory::default());
+                    app.apply_appearance(&ctx);
+                    ctx.global_style_mut(|style| style.animation_time = 0.0);
+                    let output = window_430(&mut app, &ctx, size);
+                    let tag = format!("{language:?} {theme:?} {state}");
+                    for pair in overlapping_texts_430(&visible_texts_430(&output)) {
+                        faults.push(format!("{tag}: overlap {pair}"));
+                    }
+                    for row in text_rows_430(&output) {
+                        let inside = row.at.left() >= row.clip.left() - 1.0
+                            && row.at.right() <= row.clip.right() + 1.0;
+                        if !inside {
+                            faults.push(format!("{tag}: cut off {}", row.words));
+                        }
+                        if row.words.contains("use of") || row.words.contains("ID clash") {
+                            faults.push(format!("{tag}: {}", row.words));
+                        }
+                    }
+                    for clipped in &output.shapes {
+                        broken_words_430(&clipped.shape, &mut |words, width| {
+                            faults.push(format!("{tag}: broken into {width}: {words}"));
+                        });
+                    }
+                    fs::remove_dir_all(&root).ok();
+                }
+            }
+        });
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
 }

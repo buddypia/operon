@@ -1,0 +1,18 @@
+# Change 467. セッションタブの即時復元改善と設定画面でのショートカット編集
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "approved"
+  features: "keybindings settings terminal-pane"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:
