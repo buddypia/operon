@@ -1,0 +1,12 @@
+# The evidence for Change 473: consistent terminal URL tap / right-click action menu.
+#
+#   digest: "<16 hex>"   written by `python3 scripts/change.py verify` — do not type one
+digest: "bebc349b9abd2e96"
+
+obligations:
+  - F1 empirical-test :: cargo test --locked terminal_url_473_grid_tap_opens_url_menu_for_plain_osc8_wrapped_and_mouse_cli
+  - F2 empirical-test :: cargo test --locked terminal_url_473_menu_renders_actions_fallback_pane_and_context_menu
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/473-terminal-url-tap-menu/mutations.py
+  - I2 empirical-test :: cargo test --locked terminal_293_
+  - I3 empirical-test :: cargo test --locked terminal_file_menu_427_
+  - I4 empirical-test :: cargo test --locked every_translation_table_is_sorted_by_message_id
