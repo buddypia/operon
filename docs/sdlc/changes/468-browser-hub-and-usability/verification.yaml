@@ -3,7 +3,7 @@
 #
 # Parsed by `verification_check` in scripts/check-review.sh.
 # `digest` is written exclusively by `python3 scripts/change.py verify`.
-digest: "5511bc355f75051d"
+digest: "b63330e76120f406"
 
 obligations:
   - R1 empirical-test :: cargo test --locked browser_468_hub_tab_close_last_tab_middle_click_reopen_and_context_ops

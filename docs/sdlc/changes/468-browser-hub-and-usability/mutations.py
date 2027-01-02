@@ -96,8 +96,8 @@ MUTATIONS = {
     ),
     "narrow-topbar-browser-tab-overlaps-controls": (
         TOPBAR,
-        "                            if full_browser_w + compact_right + 4.0 > ui.available_width() {\n",
-        "                            if false && full_browser_w + compact_right + 4.0 > ui.available_width() {\n",
+        "                            if tight_for_controls || tight_for_usage {\n",
+        "                            if false && (tight_for_controls || tight_for_usage) {\n",
         TOOLBAR,
     ),
 }

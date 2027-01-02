@@ -7504,10 +7504,10 @@ impl eframe::App for OperonApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.terminal_streams.shutdown_all();
         self.save_workspace_layout_if_changed();
-        self.save_browser_state_if_changed();
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
+        self.save_browser_state_if_changed();
         self.save_auto_cleanup_if_dirty();
         sys::webview_hide_all();
         sys::media_player_stop_all();

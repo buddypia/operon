@@ -1748,6 +1748,9 @@ impl OperonApp {
 
     pub(crate) fn browser_hub_go_back(&mut self, ctx: &egui::Context, tab_id: BrowserTabId) {
         if let Some(tab) = self.browser_hub.tab(tab_id) {
+            if !tab.can_go_back() {
+                return;
+            }
             if !tab.is_local_markdown() && tab.native_can_go_back {
                 let _ = sys::webview_ensure_and_sync(tab_id, ctx, sys::WebViewCommand::GoBack);
                 return;
@@ -1782,6 +1785,9 @@ impl OperonApp {
 
     pub(crate) fn browser_hub_go_forward(&mut self, ctx: &egui::Context, tab_id: BrowserTabId) {
         if let Some(tab) = self.browser_hub.tab(tab_id) {
+            if !tab.can_go_forward() {
+                return;
+            }
             if !tab.is_local_markdown() && tab.native_can_go_forward {
                 let _ = sys::webview_ensure_and_sync(tab_id, ctx, sys::WebViewCommand::GoForward);
                 return;

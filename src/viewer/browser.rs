@@ -141,7 +141,11 @@ impl BrowserTab {
         if self.is_local_markdown() {
             !self.back_stack.is_empty()
         } else if self.native_attached {
-            self.native_can_go_back || !self.back_stack.is_empty()
+            self.native_can_go_back
+                || self
+                    .back_stack
+                    .last()
+                    .is_some_and(|url| is_markdown_file_url(url))
         } else {
             !self.back_stack.is_empty()
         }
@@ -151,7 +155,11 @@ impl BrowserTab {
         if self.is_local_markdown() {
             !self.forward_stack.is_empty()
         } else if self.native_attached {
-            self.native_can_go_forward || !self.forward_stack.is_empty()
+            self.native_can_go_forward
+                || self
+                    .forward_stack
+                    .last()
+                    .is_some_and(|url| is_markdown_file_url(url))
         } else {
             !self.forward_stack.is_empty()
         }
@@ -1201,6 +1209,14 @@ pub(crate) fn is_markdown_output_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn is_markdown_file_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("file://") else {
+        return false;
+    };
+    let path_part = rest.split(['#', '?']).next().unwrap_or(rest);
+    is_markdown_output_path(Path::new(path_part))
 }
 
 pub(crate) fn classify_previewable_output_path(path: &Path) -> Option<SessionOutputKind> {

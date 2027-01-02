@@ -5,7 +5,7 @@ use crate::*;
 
 /// The room the usage strip needs to say anything — one of its shortest chips
 /// and the count of the rest. The toolbar gives up its keys before that.
-const USAGE_ROOM: f32 = 88.0;
+const USAGE_ROOM: f32 = 160.0;
 
 /// One of the toolbar's buttons: the words on it, and all there is to say.
 struct ToolbarLabel {
@@ -192,6 +192,7 @@ impl OperonApp {
                     // No プロジェクト tab: a project's detail opens beside the
                     // session column, so セッション is current on both
                     // (change 329).
+                    let usage = self.usage_entries(palette);
                     for (page, icon, label) in [
                         (Page::Home, ICON_TREE_MAIN, tr("ホーム")),
                         (Page::Sessions, ICON_SHOW, tr("セッション")),
@@ -205,7 +206,16 @@ impl OperonApp {
                             let full_browser_w = text_width(ui, &format!("{icon}  {label}"), 13.5)
                                 + 2.0 * ui.spacing().button_padding.x
                                 + ui.spacing().item_spacing.x;
-                            if full_browser_w + compact_right + 4.0 > ui.available_width() {
+                            let tight_for_controls =
+                                full_browser_w + compact_right + 4.0 > ui.available_width();
+                            let tight_for_usage = !usage.is_empty() && {
+                                let with_keys =
+                                    self.build_toolbar_labels(palette, true, false).width(ui);
+                                let usage_full = self.usage_strip_full_width(ui, palette, &usage);
+                                full_browser_w + with_keys + usage_full.max(USAGE_ROOM)
+                                    > ui.available_width()
+                            };
+                            if tight_for_controls || tight_for_usage {
                                 let res = icon_button(ui, palette, icon, label);
                                 if current {
                                     paint_tab_mark(ui, res.rect, palette);
@@ -227,7 +237,6 @@ impl OperonApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let usage = self.usage_entries(palette);
                         let bar = self.toolbar_labels(ui, palette, !usage.is_empty());
                         let settings_res = icon_button(ui, palette, ICON_SETTINGS, tr("設定"));
                         register_control(settings_res.rect);
