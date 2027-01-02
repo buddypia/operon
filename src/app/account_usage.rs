@@ -775,6 +775,31 @@ impl OperonApp {
             .collect()
     }
 
+    /// Width the usage strip wants to render every entry (up to
+    /// `MAX_USAGE_CHIPS`) at its richest detail (`ChipDetail::Full`) beside an
+    /// icon-only header. Used by the toolbar to collapse the Browser tab to a
+    /// square icon before forcing the usage strip to drop window labels.
+    pub(crate) fn usage_strip_full_width(
+        &self,
+        ui: &egui::Ui,
+        palette: &Palette,
+        entries: &[UsageEntry],
+    ) -> f32 {
+        if entries.is_empty() {
+            return 0.0;
+        }
+        let current = now();
+        let header = UsageHeaderChip::new(ui, palette, HeaderMode::IconOnly, false);
+        let chips_w: f32 = entries
+            .iter()
+            .take(MAX_USAGE_CHIPS)
+            .map(|entry| {
+                UsageChip::new(ui, palette, entry, current, ChipDetail::Full).width + SPACE_XS
+            })
+            .sum();
+        header.width + SPACE_XS + chips_w + SPACE_SM
+    }
+
     /// The usage strip. Absent while no login has anything to show.
     pub(crate) fn ui_account_usage(
         &mut self,

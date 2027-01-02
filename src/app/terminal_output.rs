@@ -1390,6 +1390,30 @@ impl OperonApp {
             || self.dock_drag.is_some()
             || self.column_drag.is_some()
             || self.workspace_column_drag.is_some()
+            || self.browser_hub_rt.split_dragging
+    }
+
+    pub(crate) fn reset_inactive_page_drags(&mut self) {
+        // A delayed history click belongs to the page where it was made.
+        if !self.page.has_session_column() {
+            self.pending_history_open = None;
+            let workspace_drag_active = self.dock_resize_drag
+                || self.workspace_divider_drag
+                || self.workspace_drag.is_some()
+                || self.dock_drag.is_some()
+                || self.workspace_column_drag.is_some();
+            if workspace_drag_active {
+                self.dock_resize_drag = false;
+                self.workspace_divider_drag = false;
+                self.workspace_drag = None;
+                self.dock_drag = None;
+                self.workspace_column_drag = None;
+                self.finish_layout_drag();
+            }
+        }
+        if self.page != Page::Browser {
+            self.browser_hub_rt.split_dragging = false;
+        }
     }
 
     pub(crate) fn finish_layout_drag(&mut self) {
@@ -1574,6 +1598,7 @@ impl OperonApp {
         };
         if self.dialog_is_open()
             || self.page == Page::Settings
+            || self.page == Page::Browser
             || (self.page == Page::Sessions
                 && (self.session_library_open
                     || self

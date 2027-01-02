@@ -16,7 +16,14 @@ pub(crate) use archive::{
     ArchiveEntryPreview, ArchiveKind,
 };
 #[allow(unused_imports)]
-pub(crate) use browser::{normalize_browser_url, BrowserState, BrowserTab, BrowserTabId};
+pub(crate) use browser::{
+    browser_state_path, classify_previewable_output_path, extract_urls_from_terminal_output,
+    file_url_from_path, is_markdown_output_path, load_browser_state, normalize_browser_url,
+    read_markdown_for_browser_hub, resolve_browser_address_input, save_browser_state,
+    scan_previewable_output_files, BrowserBookmark, BrowserHubState, BrowserState, BrowserTab,
+    BrowserTabId, SavedBrowserState, SavedBrowserTab, ScannedOutputFile, SessionOutputItem,
+    SessionOutputKind, SessionOutputKindFilter,
+};
 #[allow(unused_imports)]
 pub(crate) use latex::{paint_latex, parse_latex, LatexDocument, LatexNode};
 #[allow(unused_imports)]

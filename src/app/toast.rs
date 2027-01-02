@@ -11,7 +11,7 @@ impl OperonApp {
     /// shift it vertically. Each stands on a surface of its own, so that the two
     /// end on one line and nothing between them takes a click (change 430).
     pub(crate) fn ui_brief_notice_toast(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let beside_column = self.page.has_session_column();
+        let beside_column = self.page.is_full_width();
         // As wide as its words up to this, less the card's padding.
         let room = (ctx.content_rect().width() - SPACE_LG * 2.0).clamp(200.0, 420.0) - 24.0;
         // Clear of 「最新へ」 in the corner of a terminal.

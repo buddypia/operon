@@ -998,3 +998,19 @@ pub(crate) const CUSTOM_ICON_UPLOAD_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub(crate) const CUSTOM_ICON_MAX_DIMENSION: u32 = 8_192;
 /// Normalized edge length (px) for uploaded icon PNGs and bundled art icons.
 pub(crate) const CUSTOM_ICON_NORMALIZED_SIZE: u32 = 128;
+/// Sidecar storing Browser Hub tabs, split state, sidebar toggle, and bookmarks
+/// beside the store so restarts restore them without changing the paused store
+/// schema (change 468).
+pub(crate) const BROWSER_STATE_FILE_NAME: &str = "browser-state.json";
+/// Maximum bytes read from `browser-state.json` before falling back to defaults.
+pub(crate) const BROWSER_STATE_FILE_MAX_BYTES: u64 = 512 * 1024;
+/// Upper bounds on persisted Browser Hub tabs and bookmarks.
+pub(crate) const BROWSER_PERSIST_MAX_TABS: usize = 64;
+pub(crate) const BROWSER_PERSIST_MAX_BOOKMARKS: usize = 128;
+/// Bounds for background scanning of session/project previewable output files.
+pub(crate) const BROWSER_OUTPUT_SCAN_MAX_DEPTH: usize = 4;
+pub(crate) const BROWSER_OUTPUT_SCAN_MAX_VISITED: usize = 2_000;
+pub(crate) const BROWSER_OUTPUT_SCAN_MAX_FILES_PER_ROOT: usize = 64;
+pub(crate) const BROWSER_OUTPUT_SCAN_INTERVAL_SECONDS: u64 = 15;
+/// Maximum Markdown file size read for inline preview inside Browser Hub.
+pub(crate) const BROWSER_HUB_MARKDOWN_MAX_BYTES: usize = 512 * 1024;

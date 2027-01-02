@@ -168098,10 +168098,16 @@ pub(crate) fn m5_browser_tab_palette_keymap_navigation_and_occlusion() {
     )
     .unwrap();
 
-    // A page is a tab of a project: with none there is nowhere to open one.
-    let home = app.page;
+    // Command palette's "Open Browser" opens Browser Hub even before a project exists.
     app.activate_palette_entry(&PaletteKind::Action("Open Browser"));
-    assert_eq!(app.page, home);
+    assert_eq!(app.page, Page::Browser);
+    assert_eq!(app.browser_hub.tabs.len(), 1);
+    assert!(app.browser_hub_rt.url_needs_focus);
+
+    // A workspace browser tab belongs to a project: with none there is nowhere to open one.
+    app.page = Page::Home;
+    app.open_blank_browser_tab();
+    assert_eq!(app.page, Page::Home);
     assert!(app.notice.is_some() && app.browser.tabs.is_empty());
     let project = Project {
         id: Uuid::new_v4(),
@@ -168111,9 +168117,9 @@ pub(crate) fn m5_browser_tab_palette_keymap_navigation_and_occlusion() {
     };
     app.store.projects.push(project.clone());
 
-    // Command palette's "Open Browser" opens one blank page in the tab row
+    // Blank workspace browser tab reuses an existing blank page in the project's row.
     for _ in 0..2 {
-        app.activate_palette_entry(&PaletteKind::Action("Open Browser"));
+        app.open_blank_browser_tab();
         assert_eq!(app.page, Page::Sessions);
         assert_eq!(app.browser.tabs.len(), 1, "a blank page is used again");
         assert!(app.browser_url_needs_focus);
@@ -168292,11 +168298,21 @@ pub(crate) fn browser_465_keys_act_on_the_page_in_front() {
     shortcut_272_settle(&mut app, &ctx);
 
     shortcut_272_frame(&mut app, &ctx, egui::Key::Num4, command);
+    assert_eq!(app.page, Page::Browser);
+    assert!(
+        app.browser_hub_rt.url_needs_focus,
+        "⌘4 opens Browser Hub and focuses its blank address bar"
+    );
+
+    // Workspace browser tabs beside sessions keep the same single-row bar and
+    // front-pane-only shortcut semantics.
+    app.open_blank_browser_tab();
     let blank = browser_465_front(&app);
     assert_eq!(
         app.workspace_tab_title(&WorkspaceTab::Browser(blank)).0,
         tr("新しいタブ")
     );
+    let output = sidebar_302_settled(&mut app, &ctx);
     assert!(
         !app.browser_url_needs_focus,
         "the address bar took the keyboard"
@@ -168307,7 +168323,6 @@ pub(crate) fn browser_465_keys_act_on_the_page_in_front() {
             .is_some_and(|page| page.url_input.is_empty()),
         "what is typed is the whole address"
     );
-    let output = sidebar_302_settled(&mut app, &ctx);
     let right = column_right(&output);
     let bar = |icon: &str| {
         drawn_text_rects(&output, |text| text == icon)
@@ -175176,6 +175191,289 @@ fn remote_464_ios_keeps_the_resume_secret_past_the_welcome() {
     assert!(manager.contains("(session, workingHost) = opened"));
 }
 
+fn browser_468_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    app.frame_webview_requests.clear();
+    let palette = app.store.theme.palette();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            app.handle_terminal_search_keys(ctx);
+            app.handle_app_shortcuts(ctx);
+            if app.page == Page::Browser {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| app.ui_browser_page(ui, palette));
+            }
+        },
+    )
+}
+
+fn browser_468_click(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) -> egui::FullOutput {
+    let mut output = egui::FullOutput::default();
+    for pressed in [true, false] {
+        output = browser_468_frame(
+            app,
+            ctx,
+            screen,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+    }
+    output
+}
+
+fn browser_468_key_frame(
+    app: &mut OperonApp,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> egui::FullOutput {
+    browser_468_frame(
+        app,
+        ctx,
+        screen,
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            key_press(key, modifiers),
+        ],
+    )
+}
+
+/// Change 468: every non-pinned hub tab (including the last tab) closes via ×,
+/// middle-click, ⌘W, or bulk context operations, never re-requests a closed
+/// `tab_id` for a native WebView, reopens cleanly via ⇧⌘T, and protects pinned
+/// tabs; workspace `WorkspaceTab::Browser` also closes via middle-click.
+#[test]
+pub(crate) fn browser_468_hub_tab_close_last_tab_middle_click_reopen_and_context_ops() {
+    let root = temporary_directory("browser-468-tabs");
+    let (mut app, first, _) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    app.select_session(first);
+    let pages = ["alpha.html", "beta.html", "gamma.html"].map(|name| {
+        let p = root.join(name);
+        fs::write(&p, format!("<title>{name}</title><p>{name}</p>")).unwrap();
+        p
+    });
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    let shifted = shortcut_272_command(egui::Modifiers::SHIFT);
+
+    app.open_browser_hub();
+    app.open_local_file_in_browser_hub(&pages[0], None, None, None, false, false);
+    let a_id = app.browser_hub.active_id().unwrap();
+    app.open_local_file_in_browser_hub(&pages[1], None, None, None, false, true);
+    let b_id = app.browser_hub.active_id().unwrap();
+    app.open_local_file_in_browser_hub(&pages[2], None, None, None, false, true);
+    let c_id = app.browser_hub.active_id().unwrap();
+    assert_eq!(app.browser_hub.tabs.len(), 3);
+
+    // Settle layout and click × on beta.html.
+    let _ = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    let output = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    let beta_title = drawn_text_rects(&output, |text| text == "beta.html")
+        .into_iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("beta.html tab is drawn");
+    let beta_close = drawn_text_rects(&output, |text| text == ICON_CLOSE)
+        .into_iter()
+        .filter(|rect| {
+            rect.left() >= beta_title.right() - 2.0
+                && (rect.center().y - beta_title.center().y).abs() < 12.0
+        })
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("beta.html tab has its × button");
+    let _ = browser_468_click(
+        &mut app,
+        &ctx,
+        screen,
+        beta_close.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.browser_hub.tabs.len(), 2, "× closed beta.html");
+    assert!(app.browser_hub.tab(b_id).is_none());
+    assert!(
+        !app.frame_webview_requests.iter().any(|r| r.tab_id == b_id),
+        "closed tab never requests a native WebView in the closing frame"
+    );
+
+    // Middle-click gamma.html tab to close it.
+    let output = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    let gamma_title = drawn_text_rects(&output, |text| text == "gamma.html")
+        .into_iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("gamma.html tab is drawn");
+    let _ = browser_468_click(
+        &mut app,
+        &ctx,
+        screen,
+        gamma_title.center(),
+        egui::PointerButton::Middle,
+    );
+    assert_eq!(
+        app.browser_hub.tabs.len(),
+        1,
+        "middle-click closed gamma.html"
+    );
+    assert!(app.browser_hub.tab(c_id).is_none());
+    assert!(!app.frame_webview_requests.iter().any(|r| r.tab_id == c_id));
+
+    // Closing the LAST tab (alpha.html) via × resets cleanly to a fresh blank
+    // tab and never re-requests the closed tab id.
+    let output = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    let alpha_title = drawn_text_rects(&output, |text| text == "alpha.html")
+        .into_iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("last tab alpha.html is drawn");
+    let alpha_close = drawn_text_rects(&output, |text| text == ICON_CLOSE)
+        .into_iter()
+        .filter(|rect| {
+            rect.left() >= alpha_title.right() - 2.0
+                && (rect.center().y - alpha_title.center().y).abs() < 12.0
+        })
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("even the last non-pinned tab shows ×");
+    let _ = browser_468_click(
+        &mut app,
+        &ctx,
+        screen,
+        alpha_close.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.browser_hub.tabs.len(), 1);
+    let fresh = app.browser_hub.active().expect("fresh blank tab");
+    assert!(fresh.is_blank());
+    assert_ne!(fresh.id, a_id);
+    assert!(
+        !app.frame_webview_requests.iter().any(|r| r.tab_id == a_id),
+        "closed last tab must not request a WebView"
+    );
+    assert!(app.frame_webview_requests.is_empty());
+
+    // ⇧⌘T reopens alpha.html in place of the untouched blank tab, then ⌘W closes it.
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::T, shifted);
+    assert_eq!(app.browser_hub.tabs.len(), 1);
+    assert_eq!(
+        app.browser_hub
+            .active()
+            .and_then(|t| t.local_html_path.as_deref()),
+        Some(pages[0].as_path())
+    );
+    let reopened_id = app.browser_hub.active_id().unwrap();
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::W, command);
+    assert!(app.browser_hub.active().is_some_and(BrowserTab::is_blank));
+    assert!(!app
+        .frame_webview_requests
+        .iter()
+        .any(|r| r.tab_id == reopened_id));
+
+    // Pinning sorts pinned tabs to the left and protects them from bulk close.
+    app.open_local_file_in_browser_hub(&pages[0], None, None, None, false, false);
+    let keep_id = app.browser_hub.active_id().unwrap();
+    app.open_local_file_in_browser_hub(&pages[1], None, None, None, false, true);
+    let mid_id = app.browser_hub.active_id().unwrap();
+    app.open_local_file_in_browser_hub(&pages[2], None, None, None, false, true);
+    let pin_id = app.browser_hub.active_id().unwrap();
+    app.browser_hub.toggle_pin(pin_id);
+    assert_eq!(app.browser_hub.tabs[0].id, pin_id);
+    assert!(app.browser_hub.tabs[0].pinned);
+
+    let dup_id = app
+        .browser_hub
+        .duplicate_tab(keep_id)
+        .expect("duplicate tab");
+    assert_eq!(app.browser_hub.tabs.len(), 4);
+    assert!(!app.browser_hub.tab(dup_id).unwrap().pinned);
+    assert_eq!(app.browser_hub.tabs[2].id, dup_id);
+
+    // Duplicating a pinned tab must keep all pinned tabs stably on the left.
+    let dup_pinned = app
+        .browser_hub
+        .duplicate_tab(pin_id)
+        .expect("duplicate pinned tab");
+    assert!(app.browser_hub.tabs[0].pinned && app.browser_hub.tabs[0].id == pin_id);
+    assert!(!app.browser_hub.tab(dup_pinned).unwrap().pinned);
+    assert_eq!(app.browser_hub.tabs[1].id, dup_pinned);
+    app.close_browser_hub_tab(dup_pinned);
+
+    app.close_browser_hub_tabs_to_right(keep_id);
+    assert_eq!(
+        app.browser_hub
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>(),
+        vec![pin_id, keep_id],
+        "close-to-right closes non-pinned tabs after keep_id and preserves pinned tabs"
+    );
+    assert!(app.browser_hub.tab(mid_id).is_none());
+
+    app.open_local_file_in_browser_hub(&pages[1], None, None, None, false, true);
+    app.close_other_browser_hub_tabs(keep_id);
+    assert_eq!(
+        app.browser_hub
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>(),
+        vec![pin_id, keep_id],
+        "close-others keeps anchor and pinned tabs"
+    );
+
+    // Workspace browser tabs beside sessions also close cleanly on middle-click.
+    shortcut_272_settle(&mut app, &ctx);
+    let sessions = shortcut_272_tabs(&app);
+    app.open_local_html_in_operon_browser(None, &pages[0]);
+    let _ = sidebar_302_settled(&mut app, &ctx);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let ws_title = drawn_text_rects(&output, |text| text == "alpha.html")
+        .into_iter()
+        .filter(|rect| rect.left() > right)
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("workspace browser tab title is drawn");
+    sidebar_302_click(
+        &mut app,
+        &ctx,
+        ws_title.center(),
+        egui::PointerButton::Middle,
+    );
+    assert_eq!(
+        shortcut_272_tabs(&app),
+        sessions,
+        "middle-click closes workspace browser tab"
+    );
+    assert!(app.browser.tabs.is_empty());
+
+    fs::remove_dir_all(&root).ok();
+}
+
 /// Change 467: ⇧⌘T restores a closed session tab into its original split pane
 /// when that group still exists, skips tabs already reopened in another
 /// project, keeps `project_workspaces` selection aligned on background closes,
@@ -175560,6 +175858,667 @@ pub(crate) fn keymap_467_settings_records_rebinds_clears_resets_and_persists() {
     assert!(
         app.failed_notice.is_some(),
         "failed write must report via notice_failed"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 468: Browser Hub shortcuts (⌘4, ⌘T, ⌃1–9, ⌃Tab/⌃⇧Tab, ⇧⌘[/], ⌥⌘B,
+/// ⌘L, ⌘F, Esc, ⌘+/⌘-/⌘0), smart address resolution (:port & search vs.
+/// blocked schemes), bookmarks, and `browser-state.json` persistence.
+#[test]
+pub(crate) fn browser_468_hub_shortcuts_smart_address_bookmarks_and_persistence() {
+    assert_eq!(
+        resolve_browser_address_input(":3000").as_deref(),
+        Ok("http://localhost:3000")
+    );
+    assert_eq!(
+        resolve_browser_address_input(":5173/dashboard?tab=1").as_deref(),
+        Ok("http://localhost:5173/dashboard?tab=1")
+    );
+    assert_eq!(
+        resolve_browser_address_input("localhost:8080/health").as_deref(),
+        Ok("http://localhost:8080/health")
+    );
+    assert_eq!(
+        resolve_browser_address_input("example.com/docs").as_deref(),
+        Ok("https://example.com/docs")
+    );
+    assert_eq!(
+        resolve_browser_address_input("rust egui scroll").as_deref(),
+        Ok("https://www.google.com/search?q=rust+egui+scroll")
+    );
+    for dangerous in [
+        "javascript:alert(1)",
+        "data:text/html,<h1>x</h1>",
+        "vbscript:msgbox(1)",
+        "ftp://example.com/file",
+    ] {
+        assert!(
+            resolve_browser_address_input(dangerous).is_err(),
+            "{dangerous} must be blocked"
+        );
+    }
+
+    let root = temporary_directory("browser-468-shortcuts");
+    let mut app = test_app(root.join("store.json"));
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    let shifted = shortcut_272_command(egui::Modifiers::SHIFT);
+    let cmd_alt = shortcut_272_command(egui::Modifiers::ALT);
+    let ctrl = egui::Modifiers::CTRL;
+    let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+
+    // ⌘4 opens Browser Hub even with zero projects.
+    app.page = Page::Home;
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Num4, command);
+    assert_eq!(app.page, Page::Browser);
+    assert_eq!(app.browser_hub.tabs.len(), 1);
+    let t1 = app.browser_hub.active_id().unwrap();
+    app.browser_hub.navigate_tab(t1, ":3000").unwrap();
+
+    // ⌘T opens a new hub tab instead of launching a terminal.
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::T, command);
+    assert_eq!(app.page, Page::Browser);
+    assert_eq!(app.browser_hub.tabs.len(), 2);
+    let t2 = app.browser_hub.active_id().unwrap();
+    app.browser_hub.navigate_tab(t2, "example.com").unwrap();
+
+    let t3 = app.browser_hub.new_blank_tab();
+    app.browser_hub.navigate_tab(t3, "example.org").unwrap();
+    assert_eq!(app.browser_hub.tabs.len(), 3);
+
+    // ⌃1, ⌃2, ⌃9 direct index jumps.
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Num1, ctrl);
+    assert_eq!(app.browser_hub.active_id(), Some(t1));
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Num2, ctrl);
+    assert_eq!(app.browser_hub.active_id(), Some(t2));
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Num9, ctrl);
+    assert_eq!(app.browser_hub.active_id(), Some(t3));
+
+    // ⌃Tab / ⌃⇧Tab and ⇧⌘] / ⇧⌘[ wrap cleanly.
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Tab, ctrl);
+    assert_eq!(app.browser_hub.active_id(), Some(t1));
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Tab, ctrl_shift);
+    assert_eq!(app.browser_hub.active_id(), Some(t3));
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::CloseBracket, shifted);
+    assert_eq!(app.browser_hub.active_id(), Some(t1));
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::OpenBracket, shifted);
+    assert_eq!(app.browser_hub.active_id(), Some(t3));
+
+    // ⌥⌘B toggles the Session Outputs sidebar.
+    assert!(app.browser_hub.sidebar_open);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::B, cmd_alt);
+    assert!(!app.browser_hub.sidebar_open);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::B, cmd_alt);
+    assert!(app.browser_hub.sidebar_open);
+
+    // ⌘F / Esc must reach Browser Hub even while a session is selected
+    // (terminal search must not hijack them on Page::Browser).
+    let selected_sid = Uuid::new_v4();
+    app.selected_session = Some(selected_sid);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::F, command);
+    assert!(app.browser_hub.tab(t3).unwrap().find_open);
+    assert!(
+        !app.terminal_search
+            .get(&selected_sid)
+            .is_some_and(|s| s.open),
+        "terminal search must not steal ⌘F on Page::Browser"
+    );
+    let _ = browser_468_key_frame(
+        &mut app,
+        &ctx,
+        screen,
+        egui::Key::Escape,
+        egui::Modifiers::NONE,
+    );
+    assert!(!app.browser_hub.tab(t3).unwrap().find_open);
+
+    // Navigating an existing tab replaces its stale title and preserves Back/Forward
+    // even across Web <-> local Markdown transitions with `native_attached`.
+    if let Some(tab) = app.browser_hub.tab_mut(t3) {
+        tab.title = "Old Stale Title".into();
+        tab.native_attached = true;
+    }
+    let md_nav = root.join("nav.md");
+    fs::write(&md_nav, "# Nav\n").unwrap();
+    app.browser_hub_navigate_to(&ctx, t3, &format!("{}#top", file_url_from_path(&md_nav)));
+    {
+        let tab = app.browser_hub.tab(t3).unwrap();
+        assert!(
+            tab.is_local_markdown(),
+            "fragment stripped from file:// URL"
+        );
+        assert_eq!(
+            tab.display_title(),
+            "nav.md",
+            "stale title cleared on navigation"
+        );
+        assert!(
+            tab.can_go_back(),
+            "Back stays enabled on Web -> Markdown transition"
+        );
+    }
+    app.browser_hub_go_back(&ctx, t3);
+    assert_eq!(
+        app.browser_hub.tab(t3).unwrap().current_url,
+        "https://example.org"
+    );
+    assert!(app.browser_hub.tab(t3).unwrap().can_go_forward());
+
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Equals, command);
+    assert!((app.browser_hub.tab(t3).unwrap().zoom - 1.1).abs() < 0.001);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Minus, command);
+    assert!((app.browser_hub.tab(t3).unwrap().zoom - 1.0).abs() < 0.001);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Equals, command);
+    let _ = browser_468_key_frame(&mut app, &ctx, screen, egui::Key::Num0, command);
+    assert!((app.browser_hub.tab(t3).unwrap().zoom - 1.0).abs() < 0.001);
+
+    // Bookmarks toggle + persistence round-trip with dangerous URL filtering.
+    assert!(app
+        .browser_hub
+        .toggle_bookmark("http://localhost:3000", "Dev Server"));
+    assert!(app.browser_hub.is_bookmarked("http://localhost:3000"));
+    assert!(!app
+        .browser_hub
+        .toggle_bookmark("http://localhost:3000", "Dev Server"));
+    assert!(!app.browser_hub.is_bookmarked("http://localhost:3000"));
+    app.browser_hub
+        .toggle_bookmark("http://localhost:3000", "Dev Server");
+    app.browser_hub
+        .toggle_bookmark("https://example.com", "Example");
+    app.browser_hub.toggle_pin(t1);
+    app.browser_hub.select_tab(t2);
+    app.browser_hub.open_tab_in_split(t3);
+    app.browser_hub.split_ratio = 0.6;
+    app.browser_hub.sidebar_open = false;
+    app.save_browser_state_if_changed();
+
+    let state_file = browser_state_path(&app.data_file);
+    assert!(state_file.exists(), "browser-state.json was written");
+    let mut persisted: SavedBrowserState =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    persisted.tabs.push(SavedBrowserTab {
+        url: "javascript:alert(1)".into(),
+        title: "Evil".into(),
+        pinned: false,
+        zoom: 1.0,
+        local_path: None,
+        project_id: None,
+        source_session: None,
+    });
+    persisted.bookmarks.push(BrowserBookmark {
+        url: "data:text/html,bad".into(),
+        title: "Bad".into(),
+    });
+    save_browser_state(&app.data_file, &persisted).unwrap();
+
+    let restored = load_browser_state(&app.data_file);
+    assert_eq!(restored.tabs.len(), 3, "malicious tab filtered on load");
+    assert!(restored.tabs[0].pinned);
+    assert_eq!(restored.tabs[0].current_url, "http://localhost:3000");
+    assert_eq!(
+        restored.active().map(|t| t.current_url.as_str()),
+        Some("https://example.com")
+    );
+    assert_eq!(
+        restored
+            .split_tab
+            .and_then(|id| restored.tab(id))
+            .map(|t| t.current_url.as_str()),
+        Some("https://example.org")
+    );
+    assert!((restored.split_ratio - 0.6).abs() < 0.001);
+    assert!(!restored.sidebar_open);
+    assert_eq!(restored.bookmarks.len(), 2, "malicious bookmark filtered");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 468: Browser Hub 2-pane comparison split keeps both WebView rects
+/// disjoint and inside the window even at the 760×540 minimum size, cleans up
+/// when the split tab closes, and only occludes native overlays on real drags
+/// or modal UI (not simple clicks).
+#[test]
+pub(crate) fn browser_468_hub_two_pane_split_and_narrow_window_layout() {
+    let root = temporary_directory("browser-468-split");
+    let mut app = test_app(root.join("store.json"));
+    let left_file = root.join("left.html");
+    let right_file = root.join("right.html");
+    fs::write(&left_file, "<title>Left</title><p>left body</p>").unwrap();
+    fs::write(&right_file, "<title>Right</title><p>right body</p>").unwrap();
+
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+
+    app.open_browser_hub();
+    app.open_local_file_in_browser_hub(&left_file, None, None, None, false, false);
+    let left_id = app.browser_hub.active_id().unwrap();
+    app.open_local_file_in_browser_hub(&right_file, None, None, None, true, true);
+    let right_id = app.browser_hub.split_tab.expect("right tab in split");
+    app.browser_hub
+        .toggle_bookmark("https://example.com", "Example");
+    app.browser_hub.tab_mut(left_id).unwrap().find_open = true;
+    app.browser_hub.tab_mut(right_id).unwrap().find_open = true;
+
+    for (w, h) in [(1280.0, 820.0), (760.0, 540.0)] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        for _ in 0..3 {
+            let _ = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+        }
+        let left_req = app
+            .frame_webview_requests
+            .iter()
+            .find(|r| r.tab_id == left_id)
+            .expect("left pane requests a WebView");
+        let right_req = app
+            .frame_webview_requests
+            .iter()
+            .find(|r| r.tab_id == right_id)
+            .expect("right pane requests a WebView");
+        assert!(
+            left_req.rect.right() <= right_req.rect.left(),
+            "{w}x{h}: left {:?} overlaps right {:?}",
+            left_req.rect,
+            right_req.rect
+        );
+        assert!(
+            screen.contains_rect(left_req.rect) && screen.contains_rect(right_req.rect),
+            "{w}x{h}: pane rects escape screen {screen:?}"
+        );
+        assert!(left_req.rect.width() >= 32.0 && left_req.rect.height() >= 32.0);
+        assert!(right_req.rect.width() >= 32.0 && right_req.rect.height() >= 32.0);
+    }
+
+    // Closing the right split tab clears split_tab and stops requesting it.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    app.close_browser_hub_tab(right_id);
+    assert!(app.browser_hub.split_tab.is_none());
+    let _ = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    assert!(!app
+        .frame_webview_requests
+        .iter()
+        .any(|r| r.tab_id == right_id));
+    assert!(app
+        .frame_webview_requests
+        .iter()
+        .any(|r| r.tab_id == left_id));
+
+    // Overlay occlusion: a simple pointer press on a toolbar button does NOT
+    // occlude active WebViews (preventing click-loss on macOS child windows),
+    // while split-divider dragging and modal palettes DO occlude them.
+    let output = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    let left_tab_pos = drawn_text_rects(&output, |text| text == "left.html")
+        .into_iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("left.html tab drawn")
+        .center();
+    app.webview_loaded_targets.clear();
+    let _ = browser_468_frame(
+        &mut app,
+        &ctx,
+        screen,
+        vec![
+            egui::Event::PointerMoved(left_tab_pos),
+            egui::Event::PointerButton {
+                pos: left_tab_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    app.sync_native_overlays(&ctx);
+    assert!(
+        app.webview_loaded_targets.contains_key(&left_id),
+        "simple mouse-down click must not spuriously occlude WebView overlay"
+    );
+
+    // Release mouse, then verify split_dragging and command_palette DO occlude.
+    let _ = browser_468_frame(
+        &mut app,
+        &ctx,
+        screen,
+        vec![egui::Event::PointerButton {
+            pos: left_tab_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    app.webview_loaded_targets.clear();
+    app.browser_hub_rt.split_dragging = true;
+    app.sync_native_overlays(&ctx);
+    assert!(
+        !app.webview_loaded_targets.contains_key(&left_id),
+        "split drag must occlude WebView overlays"
+    );
+    app.browser_hub_rt.split_dragging = false;
+
+    let _ = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    app.webview_loaded_targets.clear();
+    app.open_command_palette();
+    app.sync_native_overlays(&ctx);
+    assert!(
+        !app.webview_loaded_targets.contains_key(&left_id),
+        "command palette must occlude WebView overlays"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 468: Session Outputs Hub aggregates localhost ports, worktree/git
+/// HTML & `.tmp` previews, terminal URLs, Markdown, SVG, images, and PDFs
+/// across projects and sessions, filters them accurately, previews Markdown
+/// inline without a WebView, and hands tabs bidirectionally between Browser Hub
+/// and session workspace tabs.
+#[test]
+pub(crate) fn browser_468_session_outputs_hub_aggregates_filters_and_handoffs() {
+    let root = temporary_directory("browser-468-outputs");
+    let wt_alpha = root.join("wt-alpha");
+    let wt_beta = root.join("wt-beta");
+    fs::create_dir_all(wt_alpha.join(".tmp/spec-preview")).unwrap();
+    fs::create_dir_all(wt_alpha.join("node_modules/pkg")).unwrap();
+    fs::create_dir_all(&wt_beta).unwrap();
+
+    let report_html = wt_alpha.join("report.html");
+    let mock_html = wt_alpha.join(".tmp/spec-preview/mock.html");
+    let notes_md = wt_alpha.join("notes.md");
+    let diagram_svg = wt_alpha.join("diagram.svg");
+    let shot_png = wt_alpha.join("shot.png");
+    let spec_pdf = wt_alpha.join("spec.pdf");
+    fs::write(&report_html, "<title>Alpha Report</title><p>ok</p>").unwrap();
+    fs::write(&mock_html, "<title>Spec Preview</title><p>mock</p>").unwrap();
+    fs::write(&notes_md, "# Design Notes\n\nHello markdown hub preview.\n").unwrap();
+    fs::write(&diagram_svg, "<svg></svg>").unwrap();
+    fs::write(&shot_png, [0x89, b'P', b'N', b'G']).unwrap();
+    fs::write(&spec_pdf, b"%PDF-1.4\n").unwrap();
+    fs::write(wt_alpha.join("ignored.rs"), "fn main() {}").unwrap();
+    fs::write(wt_alpha.join("node_modules/pkg/bad.html"), "<p>skip</p>").unwrap();
+
+    let beta_preview = wt_beta.join("preview.html");
+    let beta_summary = wt_beta.join("summary.md");
+    fs::write(&beta_preview, "<title>Beta Preview</title>").unwrap();
+    fs::write(&beta_summary, "# Beta Summary\n").unwrap();
+
+    let scanned = scan_previewable_output_files(&wt_alpha);
+    assert!(scanned.iter().any(|f| f.path == mock_html));
+    assert!(scanned.iter().any(|f| f.path == report_html));
+    assert!(scanned.iter().any(|f| f.path == notes_md));
+    assert!(scanned.iter().any(|f| f.path == diagram_svg));
+    assert!(scanned.iter().any(|f| f.path == shot_png));
+    assert!(scanned.iter().any(|f| f.path == spec_pdf));
+    assert!(!scanned.iter().any(|f| f.path.ends_with("ignored.rs")));
+    assert!(!scanned.iter().any(|f| f.path.ends_with("bad.html")));
+
+    let mut app = test_app(root.join("store.json"));
+    app.tools.tmux = false;
+    let alpha = Project {
+        id: Uuid::new_v4(),
+        name: "alpha-proj".into(),
+        path: root.join("alpha-main"),
+        added_at: now(),
+    };
+    let beta = Project {
+        id: Uuid::new_v4(),
+        name: "beta-proj".into(),
+        path: root.join("beta-main"),
+        added_at: now(),
+    };
+    fs::create_dir_all(&alpha.path).unwrap();
+    fs::create_dir_all(&beta.path).unwrap();
+    app.store.projects.push(alpha.clone());
+    app.store.projects.push(beta.clone());
+
+    let s_alpha = Uuid::new_v4();
+    let s_beta = Uuid::new_v4();
+    for (id, project_id, name, wt, tmux) in [
+        (
+            s_alpha,
+            alpha.id,
+            "ui-polish",
+            wt_alpha.clone(),
+            "operon-alpha",
+        ),
+        (s_beta, beta.id, "api-docs", wt_beta.clone(), "operon-beta"),
+    ] {
+        app.store.sessions.push(Session {
+            id,
+            project_id,
+            name: name.into(),
+            goal: String::new(),
+            agent: "claude".into(),
+            tmux_name: tmux.into(),
+            created_at: now(),
+            launched_at: None,
+            status: SessionStatus::Active,
+            worktree_path: Some(wt),
+            branch: Some(format!("feature/{name}")),
+            agent_command: "claude".into(),
+            native_session_id: None,
+            native_session_path: None,
+            native_session_cwd: None,
+            origin: None,
+            depends_on: Vec::new(),
+            auto_named: false,
+        });
+    }
+
+    app.browser_hub_rt
+        .scanned_outputs
+        .insert(wt_alpha.clone(), scanned);
+    app.listening_ports.push(AttributedPort {
+        port: ListeningPort {
+            pid: 4242,
+            process: "vite".into(),
+            port: 3000,
+            host: "localhost".into(),
+        },
+        directory: Some(wt_alpha.clone()),
+        root: Some(Arc::new(PortRoot {
+            path: wt_alpha.clone(),
+            spellings: vec![wt_alpha.clone()],
+            project_id: alpha.id,
+            label: "wt-alpha".into(),
+        })),
+        process: Some(Arc::new(ListenerProcess {
+            parent_pid: None,
+            started_at: None,
+            started: None,
+            command: Some("vite".into()),
+            session_tag: SessionTag::Found("operon-alpha".into()),
+        })),
+    });
+    app.worktree_changes_cache.insert(
+        wt_beta.clone(),
+        (
+            Instant::now(),
+            Ok(GitChangesSnapshot {
+                status: String::new(),
+                files: vec![
+                    ChangedFile {
+                        status: "M ".into(),
+                        path: "preview.html".into(),
+                    },
+                    ChangedFile {
+                        status: "D ".into(),
+                        path: "deleted.html".into(),
+                    },
+                ],
+            }),
+        ),
+    );
+    app.session_output.insert(
+        s_beta,
+        "Server log\nPreview https://preview.example.dev/pr-42 and fallback http://localhost:4173/.\n"
+            .into(),
+    );
+    let mut path_cache = HashMap::new();
+    path_cache.insert("summary.md".to_owned(), Some(beta_summary.clone()));
+    app.terminal_path_caches.insert(s_beta, path_cache);
+
+    let all_items = |app: &OperonApp| -> Vec<SessionOutputItem> {
+        let (groups, _, _) = app.collect_session_outputs();
+        groups
+            .into_iter()
+            .flat_map(|g| g.sessions.into_iter())
+            .flat_map(|s| s.items.into_iter())
+            .collect()
+    };
+
+    let (groups, recent, total) = app.collect_session_outputs();
+    assert_eq!(groups.len(), 2, "both projects grouped");
+    assert!(!recent.is_empty());
+    let flat = all_items(&app);
+    assert_eq!(flat.len(), total);
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::LocalServer && i.url == "http://localhost:3000"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Html && i.title == "mock.html"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Html && i.title == "preview.html"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Url && i.url == "https://preview.example.dev/pr-42"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Markdown && i.title == "notes.md"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Markdown && i.title == "summary.md"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Svg && i.title == "diagram.svg"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Image && i.title == "shot.png"));
+    assert!(flat
+        .iter()
+        .any(|i| i.kind == SessionOutputKind::Pdf && i.title == "spec.pdf"));
+    assert!(!flat.iter().any(|i| i.title == "deleted.html"));
+
+    // Kind filters
+    app.browser_hub.outputs_kind_filter = SessionOutputKindFilter::Html;
+    let html_only = all_items(&app);
+    assert!(!html_only.is_empty());
+    assert!(html_only.iter().all(|i| i.kind == SessionOutputKind::Html));
+
+    app.browser_hub.outputs_kind_filter = SessionOutputKindFilter::LocalServer;
+    let server_only = all_items(&app);
+    assert_eq!(server_only.len(), 1);
+    assert_eq!(server_only[0].url, "http://localhost:3000");
+
+    app.browser_hub.outputs_kind_filter = SessionOutputKindFilter::Url;
+    let url_only = all_items(&app);
+    assert_eq!(
+        url_only.len(),
+        2,
+        "both https:// and http:// on the same line extracted"
+    );
+    assert!(url_only
+        .iter()
+        .any(|i| i.url == "https://preview.example.dev/pr-42"));
+    assert!(url_only.iter().any(|i| i.url == "http://localhost:4173/"));
+
+    app.browser_hub.outputs_kind_filter = SessionOutputKindFilter::MediaAndDocs;
+    let docs_only = all_items(&app);
+    assert!(docs_only.len() >= 5);
+    assert!(docs_only.iter().all(|i| i.kind.is_document_or_visual()));
+
+    // Project and text search filters
+    app.browser_hub.outputs_kind_filter = SessionOutputKindFilter::All;
+    app.browser_hub.outputs_project_filter = Some(beta.id);
+    let beta_only = all_items(&app);
+    assert_eq!(beta_only.len(), 4);
+    assert!(beta_only.iter().all(|i| i.project_id == Some(beta.id)));
+
+    // A stale project filter (pointing at a removed project) clears automatically on draw.
+    app.open_browser_hub();
+    app.browser_hub.outputs_project_filter = Some(Uuid::new_v4());
+    let ctx_reset = egui::Context::default();
+    configure_macos_fonts(&ctx_reset, TerminalFont::default());
+    let _ = browser_468_frame(
+        &mut app,
+        &ctx_reset,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 540.0)),
+        Vec::new(),
+    );
+    assert!(
+        app.browser_hub.outputs_project_filter.is_none(),
+        "stale project filter is cleared automatically"
+    );
+
+    app.browser_hub.outputs_project_filter = None;
+    app.browser_hub.outputs_filter = "mock".into();
+    let searched = all_items(&app);
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].title, "mock.html");
+    app.browser_hub.outputs_filter.clear();
+
+    // Markdown files preview inline in Browser Hub without creating a native WebView.
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    app.open_local_file_in_browser_hub(
+        &notes_md,
+        None,
+        Some(alpha.id),
+        Some(s_alpha),
+        false,
+        false,
+    );
+    let md_tab_id = app.browser_hub.active_id().unwrap();
+    let md_text = read_markdown_for_browser_hub(&notes_md);
+    app.finish_browser_hub_markdown_loaded(md_tab_id, notes_md.clone(), md_text);
+    let output = browser_468_frame(&mut app, &ctx, screen, Vec::new());
+    assert!(app.browser_hub.tab(md_tab_id).unwrap().is_local_markdown());
+    assert!(
+        app.frame_webview_requests.is_empty(),
+        "Markdown previews inline rather than overlaying a native WebView"
+    );
+    assert!(
+        !drawn_text_rects(&output, |text| text == tr("セッションの成果物")).is_empty(),
+        "Session Outputs sidebar heading is drawn"
+    );
+    assert!(
+        !drawn_text_rects(&output, |text| text.contains("Design Notes")).is_empty(),
+        "Markdown heading is rendered inline"
+    );
+
+    // Bidirectional handoff: Hub -> Workspace tab beside sessions, and Workspace -> Hub.
+    app.open_local_file_in_browser_hub(
+        &report_html,
+        None,
+        Some(alpha.id),
+        Some(s_alpha),
+        false,
+        true,
+    );
+    let html_hub_id = app.browser_hub.active_id().unwrap();
+    app.open_browser_hub_tab_beside_session(html_hub_id);
+    assert_eq!(app.page, Page::Sessions);
+    let ws_id = browser_465_front(&app);
+    assert_eq!(
+        app.browser
+            .tabs
+            .iter()
+            .find(|t| t.id == ws_id)
+            .and_then(|t| t.local_html_path.as_deref()),
+        Some(report_html.as_path())
+    );
+
+    app.open_url_in_operon_browser(Some(beta.id), "https://docs.example.com");
+    let ws_url_id = browser_465_front(&app);
+    app.handoff_workspace_browser_tab_to_hub(ws_url_id);
+    assert_eq!(app.page, Page::Browser);
+    assert_eq!(
+        app.browser_hub.active().map(|t| t.current_url.as_str()),
+        Some("https://docs.example.com")
     );
 
     fs::remove_dir_all(&root).ok();

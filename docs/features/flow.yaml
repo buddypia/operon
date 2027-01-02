@@ -236,13 +236,13 @@ screens:
     page: Settings
 
   - id: browser
-    title: Web ページのタブ
-    kind: panel
+    title: ブラウザ
+    kind: page
     screen: session
     features: files-editor terminal-pane
-    parent: sessions
+    page: Browser
     noshot: この写真一覧ではまだ撮っていません。
-    note: HTML や URL は、セッションと同じ列のタブとして開く。
+    note: 複数タブ・ブックマーク・2 分割比較とセッション成果物の集約パネルを備えた専用ブラウザハブ。セッションの横のタブとも行き来できる。
 
   - id: settings-appearance
     title: 外観
@@ -451,6 +451,7 @@ ways:
   - from: home
     to: browser
     key: page.browser
+    label: ブラウザ
 
   - from: home
     to: settings
@@ -483,6 +484,11 @@ ways:
     label: セッション
 
   - from: projects
+    to: browser
+    key: page.browser
+    label: ブラウザ
+
+  - from: projects
     to: settings
     key: page.settings
     label: 設定
@@ -511,6 +517,11 @@ ways:
     to: projects
     key: page.projects
     label: プロジェクトを開く
+
+  - from: sessions
+    to: browser
+    key: page.browser
+    label: ブラウザ
 
   - from: sessions
     to: settings
@@ -546,6 +557,11 @@ ways:
     to: sessions
     key: page.sessions
     label: セッション
+
+  - from: settings
+    to: browser
+    key: page.browser
+    label: ブラウザ
 
   - from: settings
     to: palette
@@ -573,9 +589,39 @@ ways:
     unseen: ターミナルに出た HTML のパスや URL をクリックしたときのメニューにだけ出ます。
 
   - from: browser
+    to: home
+    key: page.home
+    label: ホーム
+
+  - from: browser
+    to: projects
+    key: page.projects
+    label: プロジェクトを開く
+
+  - from: browser
+    to: sessions
+    key: page.sessions
+    label: セッション
+
+  - from: browser
+    to: settings
+    key: page.settings
+    label: 設定
+
+  - from: browser
+    to: palette
+    key: palette.open
+    label: 検索・操作
+
+  - from: browser
+    to: new-session
+    key: session.new
+    label: 新しいセッション
+
+  - from: browser
     to: terminal-group
-    click: 隣のセッションのタブ
-    note: 閉じたときは、開いた元のタブに戻る。
+    label: セッションの横にタブで開く
+    unseen: ブラウザハブで開いたタブや成果物をセッションの横のタブに渡す。
 
   - from: home
     to: history-library

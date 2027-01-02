@@ -494,7 +494,7 @@ impl OperonApp {
             PaletteKind::Action("Open Home") => self.page = Page::Home,
             PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
-            PaletteKind::Action("Open Browser") => self.open_blank_browser_tab(),
+            PaletteKind::Action("Open Browser") => self.open_browser_hub(),
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
             PaletteKind::Action("Add a project") => self.choose_project_folder(),
             PaletteKind::Action("Scan a workspace") => self.choose_workspace_folder(),
@@ -7139,6 +7139,44 @@ impl OperonApp {
                                                     self.begin_session_rename(&session);
                                                     self.rename_in_workspace_tab = true;
                                                 }
+                                            }
+                                        }
+                                        if let WorkspaceTab::Browser(id) = tab {
+                                            let mut open_in_hub = false;
+                                            let mut close_from_menu = false;
+                                            label.context_menu(|ui| {
+                                                if menu_item(
+                                                    ui,
+                                                    palette,
+                                                    ICON_BROWSER,
+                                                    tr("ブラウザハブで開く"),
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    open_in_hub = true;
+                                                    ui.close();
+                                                }
+                                                if menu_item(
+                                                    ui,
+                                                    palette,
+                                                    ICON_CLOSE,
+                                                    tr("タブを閉じる"),
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    close_from_menu = true;
+                                                    ui.close();
+                                                }
+                                            });
+                                            if open_in_hub {
+                                                self.handoff_workspace_browser_tab_to_hub(*id);
+                                            }
+                                            if close_from_menu
+                                                || label.clicked_by(egui::PointerButton::Middle)
+                                            {
+                                                close = Some(tab.clone());
                                             }
                                         }
                                         if label.clicked() {

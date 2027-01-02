@@ -674,14 +674,28 @@ impl OperonApp {
                 self.open_next_waiting_session();
             }
             if self.chord_pressed(ctx, "panel.toggle") {
-                self.show_session_inspector = !self.show_session_inspector;
+                if self.page == Page::Browser {
+                    self.browser_hub.sidebar_open = !self.browser_hub.sidebar_open;
+                } else {
+                    self.show_session_inspector = !self.show_session_inspector;
+                }
             }
-            // ⌘T is the strip's +, and like ⌘N it answers from any page.
+            // ⌘T is the strip's +, and like ⌘N it answers from any page. On the
+            // Browser Hub it opens a new browser tab instead of leaving the page.
             if self.chord_consumed(ctx, "tab.new") {
-                self.launch_workspace_terminal(self.workspace.focused);
+                if self.page == Page::Browser {
+                    self.browser_hub.new_blank_tab();
+                    self.browser_hub_rt.url_needs_focus = true;
+                } else {
+                    self.launch_workspace_terminal(self.workspace.focused);
+                }
             }
             if self.chord_consumed(ctx, "tab.reopen") {
-                self.reopen_closed_tab();
+                if self.page == Page::Browser {
+                    self.reopen_closed_browser_hub_tab();
+                } else {
+                    self.reopen_closed_tab();
+                }
             }
             // The rest act on the tabs on screen, so only where they are. They
             // are consumed here, before any pane draws, so a terminal never
@@ -701,6 +715,24 @@ impl OperonApp {
                 for forward in self.consume_fixed_control_tab(ctx) {
                     self.step_workspace_tab(forward);
                 }
+            } else if self.page == Page::Browser {
+                if self.chord_consumed(ctx, "tab.close") {
+                    if let Some(id) = self.browser_hub.focused_tab_id() {
+                        self.close_browser_hub_tab(id);
+                    }
+                }
+                if self.chord_consumed(ctx, "tab.previous") {
+                    self.browser_hub.step_tab(false);
+                }
+                if self.chord_consumed(ctx, "tab.next") {
+                    self.browser_hub.step_tab(true);
+                }
+                for forward in self.consume_fixed_control_tab(ctx) {
+                    self.browser_hub.step_tab(forward);
+                }
+                if let Some(one_based) = self.consume_browser_control_digit(ctx) {
+                    self.browser_hub.select_tab_by_one_based(one_based);
+                }
             }
             for (action, page) in [
                 ("page.home", Page::Home),
@@ -718,49 +750,115 @@ impl OperonApp {
                     }
                 }
             }
-            // It has no page of its own: it opens as a tab (change 465).
+            // Dedicated Browser Hub page (change 468); workspace browser tabs
+            // remain available beside sessions too.
             if self.chord_pressed(ctx, "page.browser") {
-                self.open_blank_browser_tab();
+                self.open_browser_hub();
             }
-            let front = (!self.dialog_is_open())
-                .then(|| self.focus_front_browser_tab())
-                .flatten();
-            if let Some(id) = front {
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
-                    self.browser_url_needs_focus = true;
-                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-                    self.browser.open_find();
-                    self.browser_find_needs_focus = true;
-                    let _ = sys::webview_ensure_and_sync(
-                        id,
-                        ctx,
-                        sys::WebViewCommand::SetFindOpen(true),
-                    );
-                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
-                    self.browser_reload(ctx);
-                }
-                if ctx
-                    .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket))
-                {
-                    self.browser_go_back(ctx);
-                }
-                if ctx
-                    .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket))
-                {
-                    self.browser_go_forward(ctx);
-                }
-                if self.browser.active().is_some_and(|t| t.find_open) && take_escape(ctx) {
-                    self.browser.close_find();
-                    let _ = sys::webview_ensure_and_sync(
-                        id,
-                        ctx,
-                        sys::WebViewCommand::SetFindOpen(false),
-                    );
-                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::ClearFind);
+            if !self.dialog_is_open() {
+                if self.page == Page::Browser {
+                    if let Some(id) = self.browser_hub.focused_tab_id() {
+                        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
+                        {
+                            self.browser_hub_rt.url_needs_focus = true;
+                            let _ = sys::webview_ensure_and_sync(
+                                id,
+                                ctx,
+                                sys::WebViewCommand::FocusHost,
+                            );
+                        }
+                        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+                        {
+                            self.browser_hub_open_find(ctx, id);
+                        }
+                        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R))
+                        {
+                            self.browser_hub_reload(ctx, id);
+                        }
+                        if ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket)
+                        }) {
+                            self.browser_hub_go_back(ctx, id);
+                        }
+                        if ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket)
+                        }) {
+                            self.browser_hub_go_forward(ctx, id);
+                        }
+                        if ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Plus)
+                                || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals)
+                        }) {
+                            self.browser_hub_zoom_in(ctx, id);
+                        }
+                        if ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Minus)
+                        }) {
+                            self.browser_hub_zoom_out(ctx, id);
+                        }
+                        if ctx
+                            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0))
+                        {
+                            self.browser_hub_zoom_reset(ctx, id);
+                        }
+                        if self.browser_hub.tab(id).is_some_and(|t| t.find_open) && take_escape(ctx)
+                        {
+                            self.browser_hub_close_find(ctx, id);
+                        }
+                    }
+                } else if let Some(id) = self.focus_front_browser_tab() {
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
+                        self.browser_url_needs_focus = true;
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
+                    }
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                        self.browser.open_find();
+                        self.browser_find_needs_focus = true;
+                        let _ = sys::webview_ensure_and_sync(
+                            id,
+                            ctx,
+                            sys::WebViewCommand::SetFindOpen(true),
+                        );
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
+                    }
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+                        self.browser_reload(ctx);
+                    }
+                    if ctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket)
+                    }) {
+                        self.browser_go_back(ctx);
+                    }
+                    if ctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::CloseBracket)
+                    }) {
+                        self.browser_go_forward(ctx);
+                    }
+                    if ctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Plus)
+                            || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals)
+                    }) {
+                        self.browser_zoom_in(ctx);
+                    }
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Minus))
+                    {
+                        self.browser_zoom_out(ctx);
+                    }
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0)) {
+                        self.browser_zoom_reset(ctx);
+                    }
+                    if self.browser.active().is_some_and(|t| t.find_open) && take_escape(ctx) {
+                        self.browser.close_find();
+                        let _ = sys::webview_ensure_and_sync(
+                            id,
+                            ctx,
+                            sys::WebViewCommand::SetFindOpen(false),
+                        );
+                        let _ =
+                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::ClearFind);
+                    }
                 }
             }
         }
@@ -815,6 +913,53 @@ impl OperonApp {
             });
         });
         steps
+    }
+
+    /// ⌃1–9 jumps directly to the 1-based Browser Hub tab (⌃9 selects the last
+    /// tab), leaving any chord claimed by the user's keymap untouched.
+    fn consume_browser_control_digit(&self, ctx: &egui::Context) -> Option<usize> {
+        let mut chosen = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                if chosen.is_some() {
+                    return true;
+                }
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if !modifiers.ctrl || modifiers.command || modifiers.alt || modifiers.shift {
+                    return true;
+                }
+                if self.keymap.action_for(*key, *modifiers).is_some() {
+                    return true;
+                }
+                let digit = match key {
+                    egui::Key::Num1 => Some(1),
+                    egui::Key::Num2 => Some(2),
+                    egui::Key::Num3 => Some(3),
+                    egui::Key::Num4 => Some(4),
+                    egui::Key::Num5 => Some(5),
+                    egui::Key::Num6 => Some(6),
+                    egui::Key::Num7 => Some(7),
+                    egui::Key::Num8 => Some(8),
+                    egui::Key::Num9 => Some(9),
+                    _ => None,
+                };
+                if let Some(n) = digit {
+                    chosen = Some(n);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        chosen
     }
 
     /// Whether one input event is a press of `action`'s chord — decided by

@@ -95,6 +95,9 @@ impl OperonApp {
                 self.notice_failed(error);
                 return;
             }
+            BackgroundKey::BrowserHubMarkdown(tab_id, path) => {
+                BackgroundResult::BrowserHubMarkdownLoaded(*tab_id, path.clone(), Err(error))
+            }
             _ => return,
         };
         let _ = self.background_sender.send(failure);

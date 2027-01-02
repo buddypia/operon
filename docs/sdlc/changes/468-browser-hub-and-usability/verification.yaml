@@ -1,0 +1,17 @@
+# The evidence for change 468: Browser Hub, session outputs aggregation, tab
+# close fixes, shortcuts, bookmarks, 2-pane split, and persistence.
+#
+# Parsed by `verification_check` in scripts/check-review.sh.
+# `digest` is written exclusively by `python3 scripts/change.py verify`.
+digest: "969b247707f4cfb5"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked browser_468_hub_tab_close_last_tab_middle_click_reopen_and_context_ops
+  - R2 empirical-test :: cargo test --locked browser_468_hub_shortcuts_smart_address_bookmarks_and_persistence
+  - R3 empirical-test :: cargo test --locked browser_468_hub_two_pane_split_and_narrow_window_layout
+  - R4 empirical-test :: cargo test --locked browser_468_session_outputs_hub_aggregates_filters_and_handoffs
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/468-browser-hub-and-usability/mutations.py
+  - I2 empirical-test :: cargo test --locked browser_465_
+  - I3 empirical-test :: cargo test --locked m5_browser_tab_palette_keymap_navigation_and_occlusion
+  - I4 empirical-test :: cargo test --locked overlap_430_the_toolbar_says_less_before_it_runs_over_the_tabs
+  - I5 empirical-test :: cargo test --locked screen_flow_reaches_every_page_and_every_way_resolves

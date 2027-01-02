@@ -786,7 +786,7 @@ impl OperonApp {
             .frame(frame)
             .show(root, |ui| {
                 let room = ui.available_width();
-                let width = if self.page.has_session_column() {
+                let width = if self.page.is_full_width() {
                     room
                 } else {
                     page_column_width(room)
