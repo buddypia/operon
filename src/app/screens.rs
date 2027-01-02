@@ -5089,28 +5089,6 @@ impl OperonApp {
         });
     }
 
-    /// Every chord the window answers to, in the face the palette draws them
-    /// in. The file is how they change; the page's header opens it.
-    fn ui_settings_keys(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        wide_card(ui, palette, |ui| {
-            egui::Grid::new("settings-keys")
-                .num_columns(2)
-                .spacing(egui::vec2(SPACE_XL, SPACE_SM))
-                .show(ui, |ui| {
-                    for action in KEYMAP_ACTIONS {
-                        ui.label(tr(action.label));
-                        let chord = self.keymap.label_for(action.id);
-                        if chord.is_empty() {
-                            ui.label(RichText::new(tr("なし")).color(palette.text_faint));
-                        } else {
-                            ui.label(RichText::new(chord).color(palette.text_strong));
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-    }
-
     pub(crate) fn ui_terminal_session_tabs(&mut self, ui: &mut egui::Ui) {
         let palette = self.store.theme.palette();
         let search_empty = self.search.trim().is_empty();

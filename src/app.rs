@@ -1164,6 +1164,21 @@ pub(crate) struct OperonApp {
     /// session can be removed and a project forgotten in between. In memory,
     /// at most `CLOSED_TAB_LIMIT`.
     pub(crate) closed_tabs: Vec<WorkspaceTab>,
+    /// The split group each closed tab belonged to, so ⇧⌘T restores it into
+    /// the same pane when that group still exists (change 467).
+    pub(crate) closed_tab_groups: HashMap<WorkspaceTab, Uuid>,
+    /// Idle plain terminals stopped automatically when their tab closed, so
+    /// ⇧⌘T revives them as a live shell instead of opening a dead pane (change 467).
+    pub(crate) auto_stopped_closed_terminals: HashSet<Uuid>,
+    /// Auto-stopped terminals whose tab was reopened while `SessionStop` was
+    /// still in flight: keep the tab open and relaunch once the stop lands.
+    pub(crate) reopen_after_stop: HashSet<Uuid>,
+    /// Action id currently recording a new shortcut in Settings → Keys.
+    pub(crate) keymap_recording: Option<&'static str>,
+    /// Validation feedback for the last rejected key press while editing shortcuts.
+    pub(crate) keymap_edit_error: Option<String>,
+    /// Inline conflict waiting for swap / replace / cancel in Settings → Keys.
+    pub(crate) keymap_conflict: Option<KeymapConflict>,
     pub(crate) workspace_initialized: bool,
     /// Runtime tab layouts and terminal context belong to the selected project.
     pub(crate) workspace_project: Option<Uuid>,
@@ -1444,7 +1459,7 @@ impl OperonApp {
         // Before anything is drawn, because the keys have to be settled by the
         // first frame. A file that cannot be read leaves the defaults running
         // and says so beside every other startup notice.
-        let (keymap, keymap_notice) = read_keymap();
+        let (keymap, keymap_notice) = read_keymap_at(&keymap_path_beside(&data_file));
         if let Some(warning) = keymap_notice {
             notice = Some(match notice {
                 Some(existing) => format!("{existing} {warning}"),
@@ -1831,6 +1846,12 @@ impl OperonApp {
             column_drag: None,
             workspace: WorkspaceTabs::default(),
             closed_tabs: Vec::new(),
+            closed_tab_groups: HashMap::new(),
+            auto_stopped_closed_terminals: HashSet::new(),
+            reopen_after_stop: HashSet::new(),
+            keymap_recording: None,
+            keymap_edit_error: None,
+            keymap_conflict: None,
             workspace_initialized: false,
             workspace_project: None,
             workspace_column_drag: None,
@@ -3020,11 +3041,7 @@ impl OperonApp {
                             );
                             self.record_session_ended_now(session_id, now());
                             self.save_auto_cleanup_if_dirty();
-                            if remove_requested {
-                                self.remove_session_record(session_id);
-                            } else {
-                                self.clear_cancelled_unread_and_close_tab(session_id);
-                            }
+                            self.finish_stopped_session_tab(session_id, remove_requested);
                         }
                         Err(error) => {
                             let already_cancelled = self
@@ -3052,13 +3069,10 @@ impl OperonApp {
                                 );
                                 self.record_session_ended_now(session_id, now());
                                 self.save_auto_cleanup_if_dirty();
-                                if remove_requested {
-                                    self.remove_session_record(session_id);
-                                } else {
-                                    self.clear_cancelled_unread_and_close_tab(session_id);
-                                }
+                                self.finish_stopped_session_tab(session_id, remove_requested);
                                 continue;
                             }
+                            self.reopen_after_stop.remove(&session_id);
                             // The 「停止」 this asks for must still finish a
                             // delete the person already confirmed, and the
                             // notice says so: a stop that deletes without
@@ -7395,6 +7409,9 @@ impl OperonApp {
             }
         }
         self.closed_tabs.retain(|candidate| *candidate != tab);
+        self.closed_tab_groups.remove(&tab);
+        self.auto_stopped_closed_terminals.remove(&session_id);
+        self.reopen_after_stop.remove(&session_id);
         self.workspace_seen_sessions.remove(&session_id);
         self.session_output.remove(&session_id);
         self.session_last_output.remove(&session_id);
@@ -7561,6 +7578,7 @@ impl eframe::App for OperonApp {
         let palette = self.store.theme.palette();
         // This pass's keys and drops, read once: only a shown frame has input
         // of its own, so they belong here rather than in `logic`.
+        self.handle_keymap_recording(ctx);
         self.handle_terminal_search_keys(ctx);
         self.handle_app_shortcuts(ctx);
         // Taken here, before a terminal draws: the popover does not hold the
@@ -8227,7 +8245,7 @@ impl SettingsSection {
             Self::Agents => tr("起動に必要なツールと、状態の検知方法"),
             Self::Notifications => tr("セッションの状態が変わったときの通知"),
             Self::Data => tr("この Mac に保存されるデータと、失われたターミナルの復旧"),
-            Self::Keys => tr("ファイルで変更できるショートカットの一覧"),
+            Self::Keys => tr("ショートカットの確認と変更"),
             Self::Remote => tr("モバイルからの安全な E2EE リモートアクセス"),
         }
     }
@@ -8410,8 +8428,8 @@ impl OperonApp {
     /// is one small file. It is still the only `fs` call reachable from a
     /// drawing path in this module, which is why it is named here.
     pub(crate) fn open_keymap_file(&mut self) {
-        let path = keymap_path();
-        match write_default_keymap() {
+        let path = self.keymap_file_path();
+        match write_default_keymap_at(&path) {
             Ok(created) => {
                 let done = if created {
                     tr("キー割り当てファイルを作成しました。")

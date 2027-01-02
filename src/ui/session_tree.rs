@@ -1211,7 +1211,7 @@ impl PaneLayout {
 }
 
 /// A view in the central workspace. Documents keep their exact worktree identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum WorkspaceTab {
     Session(Uuid),
     Document(DocumentId),

@@ -137,11 +137,509 @@ pub(crate) const KEYMAP_ACTIONS: &[KeymapAction] = &[
     },
 ];
 
+/// A conflict detected when assigning or resetting a shortcut in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeymapConflict {
+    pub(crate) target: &'static str,
+    pub(crate) other: &'static str,
+    pub(crate) chord: Chord,
+}
+
 /// The frame loop's half of the keyboard: which action this frame's key
 /// presses trigger, and what each does. Beside the map it reads so that the
 /// matching rule and the dispatch that depends on it are read together
 /// (change 272, lesson 112).
 impl OperonApp {
+    /// The keymap file beside this app instance's `data_file` (identical to
+    /// `keymap_path()` in production, isolated per temp dir in tests).
+    pub(crate) fn keymap_file_path(&self) -> PathBuf {
+        keymap_path_beside(&self.data_file)
+    }
+
+    pub(crate) fn cancel_keymap_recording(&mut self) {
+        self.keymap_recording = None;
+        self.keymap_edit_error = None;
+    }
+
+    fn apply_keymap_change(&mut self, next: Keymap, success_notice: String) -> bool {
+        let path = self.keymap_file_path();
+        match write_keymap_at(&path, &next) {
+            Ok(()) => {
+                self.keymap = next;
+                self.keymap_recording = None;
+                self.keymap_edit_error = None;
+                self.keymap_conflict = None;
+                self.notice_briefly(success_notice);
+                true
+            }
+            Err(error) => {
+                self.keymap_recording = None;
+                self.notice_failed(tf!(
+                    "キー割り当てを保存できませんでした: {error}",
+                    error = error
+                ));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn set_keymap_binding(&mut self, id: &'static str, chord: Option<Chord>) -> bool {
+        let chord = chord.map(normalize_chord);
+        if let Some(chord) = chord {
+            if let Some(other) = self.keymap.owner_of(chord, id) {
+                self.keymap_recording = None;
+                self.keymap_edit_error = None;
+                self.keymap_conflict = Some(KeymapConflict {
+                    target: id,
+                    other,
+                    chord,
+                });
+                return false;
+            }
+        }
+        if self.keymap.chord_for(id) == chord {
+            self.cancel_keymap_recording();
+            self.keymap_conflict = None;
+            return true;
+        }
+        let mut next = self.keymap.clone();
+        if !next.set_chord(id, chord) {
+            return false;
+        }
+        let notice = match chord {
+            Some(chord) => tf!(
+                "「{action}」を {chord} に変更しました。",
+                action = tr(action_label(id)),
+                chord = chord_label(chord)
+            ),
+            None => tf!(
+                "「{action}」のショートカットを解除しました。",
+                action = tr(action_label(id))
+            ),
+        };
+        self.apply_keymap_change(next, notice)
+    }
+
+    pub(crate) fn swap_keymap_conflict(&mut self) -> bool {
+        let Some(conflict) = self.keymap_conflict else {
+            return false;
+        };
+        let previous = self.keymap.chord_for(conflict.target);
+        let mut next = self.keymap.clone();
+        if !next.set_chord(conflict.target, Some(conflict.chord))
+            || !next.set_chord(conflict.other, previous)
+        {
+            return false;
+        }
+        let notice = if previous.is_some() {
+            tf!(
+                "「{action}」と「{other}」のショートカットを入れ替えました。",
+                action = tr(action_label(conflict.target)),
+                other = tr(action_label(conflict.other))
+            )
+        } else {
+            tf!(
+                "「{action}」を {chord} に変更しました。",
+                action = tr(action_label(conflict.target)),
+                chord = chord_label(conflict.chord)
+            )
+        };
+        self.apply_keymap_change(next, notice)
+    }
+
+    pub(crate) fn replace_keymap_conflict(&mut self) -> bool {
+        let Some(conflict) = self.keymap_conflict else {
+            return false;
+        };
+        let mut next = self.keymap.clone();
+        if !next.set_chord(conflict.other, None)
+            || !next.set_chord(conflict.target, Some(conflict.chord))
+        {
+            return false;
+        }
+        let notice = tf!(
+            "「{action}」を {chord} に変更しました。",
+            action = tr(action_label(conflict.target)),
+            chord = chord_label(conflict.chord)
+        );
+        self.apply_keymap_change(next, notice)
+    }
+
+    pub(crate) fn reset_keymap_action(&mut self, id: &'static str) -> bool {
+        let Some(action) = KEYMAP_ACTIONS.iter().find(|candidate| candidate.id == id) else {
+            return false;
+        };
+        let default_chord = parse_chord(action.default);
+        if self.keymap.chord_for(id) == default_chord {
+            self.cancel_keymap_recording();
+            self.keymap_conflict = None;
+            return true;
+        }
+        if let Some(chord) = default_chord {
+            if let Some(other) = self.keymap.owner_of(chord, id) {
+                self.keymap_recording = None;
+                self.keymap_edit_error = None;
+                self.keymap_conflict = Some(KeymapConflict {
+                    target: id,
+                    other,
+                    chord,
+                });
+                return false;
+            }
+        }
+        let mut next = self.keymap.clone();
+        if !next.set_chord(id, default_chord) {
+            return false;
+        }
+        self.apply_keymap_change(
+            next,
+            tf!(
+                "「{action}」を既定のショートカットに戻しました。",
+                action = tr(action.label)
+            ),
+        )
+    }
+
+    pub(crate) fn reset_all_keymaps(&mut self) -> bool {
+        if self.keymap.is_all_defaults() {
+            self.cancel_keymap_recording();
+            self.keymap_conflict = None;
+            return true;
+        }
+        self.apply_keymap_change(
+            Keymap::defaults(),
+            tr("すべてのショートカットを既定に戻しました。").into(),
+        )
+    }
+
+    /// Captures and consumes keyboard input while Settings → Keys is recording
+    /// a shortcut so no app-wide chord fires mid-capture (change 467).
+    pub(crate) fn handle_keymap_recording(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Settings
+            || self.settings_section != SettingsSection::Keys
+            || self.dialog_is_open()
+        {
+            self.keymap_recording = None;
+            self.keymap_edit_error = None;
+            self.keymap_conflict = None;
+            return;
+        }
+        let Some(target) = self.keymap_recording else {
+            return;
+        };
+        enum CapturedPress {
+            Key {
+                key: egui::Key,
+                modifiers: egui::Modifiers,
+            },
+            Clipboard,
+        }
+        let mut captured = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
+                    if captured.is_none() {
+                        captured = Some(CapturedPress::Clipboard);
+                    }
+                    false
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if captured.is_none() {
+                        captured = Some(CapturedPress::Key {
+                            key: *key,
+                            modifiers: *modifiers,
+                        });
+                    }
+                    false
+                }
+                egui::Event::Text(_) => false,
+                _ => true,
+            });
+        });
+        let Some(captured) = captured else {
+            return;
+        };
+        match captured {
+            CapturedPress::Clipboard => {
+                self.keymap_edit_error = Some(
+                    tr("システムのショートカットは割り当てられません。別のキーを押してください。")
+                        .into(),
+                );
+                self.keymap_conflict = None;
+            }
+            CapturedPress::Key { key, modifiers } => {
+                if !modifiers.any() && key == egui::Key::Escape {
+                    self.cancel_keymap_recording();
+                    return;
+                }
+                if !modifiers.any() && matches!(key, egui::Key::Backspace | egui::Key::Delete) {
+                    self.set_keymap_binding(target, None);
+                    return;
+                }
+                let Some(mapped) = recordable_key(key, modifiers.shift) else {
+                    self.keymap_edit_error = Some(
+                        tr("このキーはショートカットに割り当てられません。別のキーを押してください。")
+                            .into(),
+                    );
+                    self.keymap_conflict = None;
+                    return;
+                };
+                let chord = normalize_chord(Chord {
+                    modifiers,
+                    key: mapped,
+                });
+                if !(chord.modifiers.command || chord.modifiers.ctrl || chord.modifiers.alt) {
+                    self.keymap_edit_error =
+                        Some(tr("⌘・⌃・⌥ のいずれかを組み合わせて押してください。").into());
+                    self.keymap_conflict = None;
+                    return;
+                }
+                if is_reserved_chord(chord) {
+                    self.keymap_edit_error = Some(
+                        tr("システムのショートカットは割り当てられません。別のキーを押してください。")
+                            .into(),
+                    );
+                    self.keymap_conflict = None;
+                    return;
+                }
+                self.set_keymap_binding(target, Some(chord));
+            }
+        }
+    }
+
+    /// Settings → 「キー割り当て」: inspect, record, unbind, and reset every
+    /// remappable shortcut in place, saving immediately to `keybindings.json`
+    /// (change 467).
+    pub(crate) fn ui_settings_keys(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let mut toggle_record: Option<&'static str> = None;
+        let mut clear_action: Option<&'static str> = None;
+        let mut reset_action: Option<&'static str> = None;
+        let mut reset_all = false;
+        let mut cancel_recording = false;
+        let mut swap_conflict = false;
+        let mut replace_conflict = false;
+        let mut cancel_conflict = false;
+        let all_defaults = self.keymap.is_all_defaults();
+        let recording_id = self.keymap_recording;
+        let conflict = self.keymap_conflict;
+        let edit_error = self.keymap_edit_error.clone();
+
+        wide_card(ui, palette, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let reset_all_button = ui.add_enabled(
+                        !all_defaults,
+                        egui::Button::new(tr("すべて既定に戻す"))
+                            .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+                    );
+                    paint_button_focus(ui, &reset_all_button, palette);
+                    if reset_all_button.clicked() {
+                        reset_all = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr("ショートカット"))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(palette.text_strong),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+            ui.add_space(SPACE_XS);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr(
+                        "キーのボタンを押して新しいショートカットを入力できます。変更はすぐに反映されます。",
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted),
+                )
+                .wrap(),
+            );
+
+            if let Some(target) = recording_id {
+                ui.add_space(SPACE_SM);
+                let prompt = tf!(
+                    "「{action}」の新しいキーを押してください。Esc でキャンセル、Backspace で解除します。",
+                    action = tr(action_label(target))
+                );
+                banner_frame(ui, palette, palette.accent, |ui| {
+                    if notice_row(
+                        ui,
+                        palette,
+                        ICON_NOTICE,
+                        palette.accent,
+                        &prompt,
+                        true,
+                        Some(tr("キャンセル")),
+                    ) {
+                        cancel_recording = true;
+                    }
+                });
+            } else if let Some(conflict) = conflict {
+                ui.add_space(SPACE_SM);
+                let message = tf!(
+                    "{chord} は「{other}」で使われています。",
+                    chord = chord_label(conflict.chord),
+                    other = tr(action_label(conflict.other))
+                );
+                let target_has_chord = self.keymap.chord_for(conflict.target).is_some();
+                banner_frame(ui, palette, palette.warning, |ui| {
+                    notice_row(
+                        ui,
+                        palette,
+                        ICON_ATTENTION,
+                        palette.warning,
+                        &message,
+                        true,
+                        None,
+                    );
+                    ui.add_space(SPACE_XS);
+                    banner_actions(ui, |ui| {
+                        if target_has_chord {
+                            if secondary_button(ui, tr("入れ替える")).clicked() {
+                                swap_conflict = true;
+                            }
+                            if secondary_button(ui, tr("元の割り当てを外して変更")).clicked()
+                            {
+                                replace_conflict = true;
+                            }
+                        } else if secondary_button(ui, tr("上書きして割り当てる")).clicked()
+                        {
+                            replace_conflict = true;
+                        }
+                        if secondary_button(ui, tr("キャンセル")).clicked() {
+                            cancel_conflict = true;
+                        }
+                    });
+                });
+            }
+
+            if let Some(error) = &edit_error {
+                ui.add_space(SPACE_SM);
+                banner(ui, palette, ICON_ATTENTION, palette.warning, error);
+            }
+
+            ui.add_space(SPACE_SM);
+            for (index, action) in KEYMAP_ACTIONS.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(SPACE_XS);
+                }
+                let recording = recording_id == Some(action.id);
+                let chord = self.keymap.label_for(action.id);
+                let has_chord = !chord.is_empty();
+                let is_default = self.keymap.is_default_for(action.id);
+                let default_label = parse_chord(action.default)
+                    .map(chord_label)
+                    .unwrap_or_default();
+                let action_name = tr(action.label);
+
+                ui.push_id(action.id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = SPACE_XS;
+                            ui.add_enabled_ui(!is_default, |ui| {
+                                if small_icon_button(ui, palette, ICON_RESUME, tr("既定に戻す"))
+                                    .clicked()
+                                {
+                                    reset_action = Some(action.id);
+                                }
+                            });
+                            ui.add_enabled_ui(has_chord, |ui| {
+                                if small_icon_button(ui, palette, ICON_CLOSE, tr("割り当てを解除"))
+                                    .clicked()
+                                {
+                                    clear_action = Some(action.id);
+                                }
+                            });
+
+                            let button = if recording {
+                                egui::Button::new(
+                                    RichText::new(tr("キーを入力…")).color(palette.text_strong),
+                                )
+                                .fill(palette.row_selected)
+                                .stroke(egui::Stroke::new(1.5, palette.accent))
+                                .min_size(egui::vec2(104.0, CONTROL_HEIGHT))
+                            } else if has_chord {
+                                egui::Button::new(RichText::new(&chord).color(palette.text_strong))
+                                    .min_size(egui::vec2(104.0, CONTROL_HEIGHT))
+                            } else {
+                                egui::Button::new(
+                                    RichText::new(tr("なし")).color(palette.text_faint),
+                                )
+                                .min_size(egui::vec2(104.0, CONTROL_HEIGHT))
+                            };
+                            let tooltip = if recording {
+                                tr("クリックまたは Esc でキャンセル").to_owned()
+                            } else if !is_default && !default_label.is_empty() {
+                                tf!(
+                                    "クリックして変更（既定: {default}）",
+                                    default = default_label
+                                )
+                            } else {
+                                tr("クリックしてショートカットを変更").to_owned()
+                            };
+                            let response = ui.add(button).on_hover_text(tooltip);
+                            paint_button_focus(ui, &response, palette);
+                            if response.clicked() {
+                                toggle_record = Some(action.id);
+                            }
+
+                            ui.add_space(SPACE_SM);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(action_name).color(palette.text),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(action_name);
+                                },
+                            );
+                        });
+                    });
+                });
+            }
+        });
+
+        if cancel_recording {
+            self.cancel_keymap_recording();
+        }
+        if cancel_conflict {
+            self.keymap_conflict = None;
+        }
+        if swap_conflict {
+            self.swap_keymap_conflict();
+        } else if replace_conflict {
+            self.replace_keymap_conflict();
+        } else if reset_all {
+            self.reset_all_keymaps();
+        } else if let Some(id) = reset_action {
+            self.reset_keymap_action(id);
+        } else if let Some(id) = clear_action {
+            self.set_keymap_binding(id, None);
+        } else if let Some(id) = toggle_record {
+            if self.keymap_recording == Some(id) {
+                self.cancel_keymap_recording();
+            } else {
+                self.keymap_recording = Some(id);
+                self.keymap_edit_error = None;
+                self.keymap_conflict = None;
+            }
+        }
+    }
+
     /// The app-wide chords, read once per frame before anything draws.
     pub(crate) fn handle_app_shortcuts(&mut self, ctx: &egui::Context) {
         // The launch sheet holds a request being typed. ⌘K opens a palette
@@ -379,6 +877,33 @@ impl Keymap {
             .and_then(|(_, chord)| *chord)
     }
 
+    pub(crate) fn set_chord(&mut self, id: &str, chord: Option<Chord>) -> bool {
+        let Some(entry) = self.bindings.iter_mut().find(|(action, _)| *action == id) else {
+            return false;
+        };
+        entry.1 = chord.map(normalize_chord);
+        true
+    }
+
+    pub(crate) fn owner_of(&self, chord: Chord, excluding: &str) -> Option<&'static str> {
+        let chord = normalize_chord(chord);
+        self.bindings
+            .iter()
+            .find(|(id, candidate)| *id != excluding && *candidate == Some(chord))
+            .map(|(id, _)| *id)
+    }
+
+    pub(crate) fn is_default_for(&self, id: &str) -> bool {
+        let Some(action) = KEYMAP_ACTIONS.iter().find(|candidate| candidate.id == id) else {
+            return true;
+        };
+        self.chord_for(id) == parse_chord(action.default)
+    }
+
+    pub(crate) fn is_all_defaults(&self) -> bool {
+        *self == Self::defaults()
+    }
+
     /// What the palette draws at the right of a row: the chord in the macOS
     /// spelling, or nothing when the action has no key.
     pub(crate) fn label_for(&self, id: &str) -> String {
@@ -465,6 +990,75 @@ pub(crate) fn parse_chord(chord: &str) -> Option<Chord> {
     // should be. `parts.pop()` above has already refused them: neither name is
     // in the key table.
     Some(Chord { modifiers, key })
+}
+
+/// Normalizes a chord's modifiers to the canonical form `parse_chord` produces
+/// (`mac_cmd: false`, `command` set whenever `command || mac_cmd`) so chords
+/// captured from macOS events compare equal to parsed chords.
+pub(crate) fn normalize_chord(chord: Chord) -> Chord {
+    Chord {
+        modifiers: egui::Modifiers {
+            alt: chord.modifiers.alt,
+            ctrl: chord.modifiers.ctrl,
+            shift: chord.modifiers.shift,
+            mac_cmd: false,
+            command: chord.modifiers.command || chord.modifiers.mac_cmd,
+        },
+        key: chord.key,
+    }
+}
+
+/// Serializes a chord back into the file grammar (`Mod+Shift+T`, etc.) that
+/// `parse_chord` parses identically.
+pub(crate) fn format_chord(chord: Chord) -> String {
+    let chord = normalize_chord(chord);
+    let mut parts = Vec::with_capacity(5);
+    if chord.modifiers.command {
+        parts.push(NAME_MOD);
+    }
+    if chord.modifiers.ctrl {
+        parts.push(NAME_CONTROL);
+    }
+    if chord.modifiers.alt {
+        parts.push(NAME_ALT);
+    }
+    if chord.modifiers.shift {
+        parts.push(NAME_SHIFT);
+    }
+    parts.push(key_name(chord.key));
+    parts.join("+")
+}
+
+/// Maps a pressed key during Settings shortcut capture to a key supported by
+/// `key_table()` and `key_matches`, or `None` if it cannot be dispatched.
+fn recordable_key(key: egui::Key, shift: bool) -> Option<egui::Key> {
+    let normalized = if shift {
+        match key {
+            egui::Key::OpenCurlyBracket => egui::Key::OpenBracket,
+            egui::Key::CloseCurlyBracket => egui::Key::CloseBracket,
+            other => other,
+        }
+    } else {
+        key
+    };
+    key_table()
+        .iter()
+        .any(|(_, candidate)| *candidate == normalized)
+        .then_some(normalized)
+}
+
+/// System/clipboard chords that Settings refuses to bind so copy, paste, cut,
+/// quit, and hide keep working reliably on macOS.
+fn is_reserved_chord(chord: Chord) -> bool {
+    let chord = normalize_chord(chord);
+    chord.modifiers.command
+        && !chord.modifiers.ctrl
+        && !chord.modifiers.alt
+        && !chord.modifiers.shift
+        && matches!(
+            chord.key,
+            egui::Key::C | egui::Key::V | egui::Key::X | egui::Key::Q | egui::Key::H
+        )
 }
 
 /// The chord as macOS writes it: the glyphs in the menu bar's own order,
@@ -647,13 +1241,21 @@ pub(crate) fn keymap_path() -> PathBuf {
     app_data_directory().join(KEYMAP_FILE_NAME)
 }
 
+/// The keymap file sitting in the same directory as `data_file`.
+pub(crate) fn keymap_path_beside(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|dir| dir.join(KEYMAP_FILE_NAME))
+        .unwrap_or_else(keymap_path)
+}
+
 /// The keymap on disk, or the defaults plus the sentence that says why.
 ///
 /// An absent file is not a problem and gets no sentence: it is what a machine
 /// that has never been told otherwise looks like.
-pub(crate) fn read_keymap() -> (Keymap, Option<String>) {
-    let path = keymap_path();
-    let Ok(metadata) = fs::metadata(&path) else {
+pub(crate) fn read_keymap_at(path: &Path) -> (Keymap, Option<String>) {
+    let Ok(metadata) = fs::metadata(path) else {
         return (Keymap::defaults(), None);
     };
     if metadata.len() > KEYMAP_FILE_MAX_BYTES {
@@ -665,7 +1267,7 @@ pub(crate) fn read_keymap() -> (Keymap, Option<String>) {
             )),
         );
     }
-    let Ok(contents) = fs::read_to_string(&path) else {
+    let Ok(contents) = fs::read_to_string(path) else {
         return (
             Keymap::defaults(),
             Some(tr("キー割り当てファイルを読み込めませんでした: テキストとして読めません。既定のキーで起動しました。").into()),
@@ -690,40 +1292,43 @@ pub(crate) fn keymap_or_defaults(contents: &str) -> (Keymap, Option<String>) {
     }
 }
 
+fn serialize_keymap_json(keymap: &Keymap) -> std::result::Result<String, String> {
+    let mut bindings = serde_json::Map::new();
+    for action in KEYMAP_ACTIONS {
+        let value = match keymap.chord_for(action.id) {
+            Some(chord) => serde_json::Value::String(format_chord(chord)),
+            None => serde_json::Value::Null,
+        };
+        bindings.insert(action.id.to_owned(), value);
+    }
+    let document = serde_json::json!({
+        "version": 1,
+        "keybindings": serde_json::Value::Object(bindings),
+    });
+    serde_json::to_string_pretty(&document)
+        .map(|body| body + "\n")
+        .map_err(|error| error.to_string())
+}
+
+/// Atomically writes `keymap` to `path` so Settings edits persist immediately.
+pub(crate) fn write_keymap_at(path: &Path, keymap: &Keymap) -> std::result::Result<(), String> {
+    let body = serialize_keymap_json(keymap)?;
+    write_file_atomically(path, body.as_bytes())
+        .map_err(|error| error.to_string())?
+        .accept_best_effort_dir_sync();
+    Ok(())
+}
+
 /// The defaults as a file, written only when there is no file to lose.
 ///
 /// `Ok(false)` is "one was already there", which is the ordinary answer the
 /// second time somebody asks for it. The write goes through
 /// `write_file_atomically`, so a crash in the middle cannot leave half a keymap
 /// where a whole one is expected.
-pub(crate) fn write_default_keymap() -> std::result::Result<bool, String> {
-    write_default_keymap_at(&keymap_path())
-}
-
-/// The seam the test writes through, so that "never overwrites" is asserted
-/// against a real file rather than against a reading of this function.
 pub(crate) fn write_default_keymap_at(path: &Path) -> std::result::Result<bool, String> {
     if path.exists() {
         return Ok(false);
     }
-    let mut bindings = serde_json::Map::new();
-    for action in KEYMAP_ACTIONS {
-        bindings.insert(
-            action.id.to_owned(),
-            serde_json::Value::String(action.default.to_owned()),
-        );
-    }
-    let document = serde_json::json!({
-        "version": 1,
-        "keybindings": serde_json::Value::Object(bindings),
-    });
-    let body = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())? + "\n";
-    // The same write every other file this application owns gets: a temporary
-    // name, both the file and its directory synced, then the rename. This was
-    // written by hand at first, which was one atomic-write implementation too
-    // many for one repository to hold.
-    write_file_atomically(path, body.as_bytes())
-        .map_err(|error| error.to_string())?
-        .accept_best_effort_dir_sync();
+    write_keymap_at(path, &Keymap::defaults())?;
     Ok(true)
 }
