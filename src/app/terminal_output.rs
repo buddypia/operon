@@ -842,6 +842,10 @@ impl OperonApp {
                                 1u8.hash(&mut h);
                                 doc.hash(&mut h);
                             }
+                            WorkspaceTab::Browser(id) => {
+                                2u8.hash(&mut h);
+                                id.hash(&mut h);
+                            }
                         }
                     }
                 }
@@ -1569,16 +1573,15 @@ impl OperonApp {
             return;
         };
         if self.dialog_is_open()
-            || self.page == Page::Browser
             || self.page == Page::Settings
             || (self.page == Page::Sessions
                 && (self.session_library_open
                     || self
                         .workspace
                         .active()
-                        .is_some_and(|tab| matches!(tab, WorkspaceTab::Document(_)))))
+                        .is_some_and(|tab| !matches!(tab, WorkspaceTab::Session(_)))))
         {
-            // A dialog, non-terminal page, or active editor/compare tab owns
+            // A dialog, non-terminal page, or active editor/browser tab owns
             // the keyboard rather than the terminal find bar.
             return;
         }

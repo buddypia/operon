@@ -494,7 +494,7 @@ impl OperonApp {
             PaletteKind::Action("Open Home") => self.page = Page::Home,
             PaletteKind::Action("Open Projects") => self.open_chosen_project_detail(),
             PaletteKind::Action("Open Sessions") => self.page = Page::Sessions,
-            PaletteKind::Action("Open Browser") => self.page = Page::Browser,
+            PaletteKind::Action("Open Browser") => self.open_blank_browser_tab(),
             PaletteKind::Action("Open Settings") => self.page = Page::Settings,
             PaletteKind::Action("Add a project") => self.choose_project_folder(),
             PaletteKind::Action("Scan a workspace") => self.choose_workspace_folder(),
@@ -6710,9 +6710,11 @@ impl OperonApp {
         }
         let sessions = &self.store.sessions;
         let documents = &self.open_documents;
+        let pages = &self.browser.tabs;
         self.workspace.retain(|tab| match tab {
             WorkspaceTab::Session(id) => sessions.iter().any(|s| s.id == *id),
             WorkspaceTab::Document(id) => documents.iter().any(|d| d.id() == *id),
+            WorkspaceTab::Browser(id) => pages.iter().any(|page| page.id == *id),
         });
         self.workspace_editor_caches
             .retain(|id, _| self.workspace.groups.iter().any(|group| group.id == *id));
@@ -6943,6 +6945,7 @@ impl OperonApp {
         }
         // Each pane's tab row and its tabs, for the reorder drop below.
         let mut tab_strips: Vec<(Uuid, egui::Rect, Vec<egui::Rect>)> = Vec::new();
+        let mut in_front = None;
         for (group, rect) in &layout.panes {
             let mut pane = ui.new_child(
                 egui::UiBuilder::new()
@@ -7043,6 +7046,21 @@ impl OperonApp {
                                                     .on_hover_text(acc.menu_label());
                                                 }
                                             }
+                                        }
+                                        if let WorkspaceTab::Browser(id) = tab {
+                                            let loading = self.browser.tabs.iter().any(|page| page.id == *id && page.is_loading);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(if loading { ICON_PENDING } else { ICON_WEB })
+                                                        .size(12.0)
+                                                        .color(if active {
+                                                            palette.selected_secondary_ink()
+                                                        } else {
+                                                            palette.text_muted
+                                                        }),
+                                                )
+                                                .selectable(false),
+                                            );
                                         }
                                         let editing = matches!(tab, WorkspaceTab::Session(id)
                                             if self.renaming_session == Some(*id) && self.rename_in_workspace_tab);
@@ -7193,6 +7211,7 @@ impl OperonApp {
                     self.activate_workspace_tab(tab);
                 }
             }
+            let webviews_before = self.frame_webview_requests.len();
             match active {
                 Some(WorkspaceTab::Session(id)) => {
                     if let Some(session) = self.store.sessions.iter().find(|s| s.id == id).cloned()
@@ -7240,10 +7259,32 @@ impl OperonApp {
                         self.workspace_editor_views.insert(id, self.editor_view);
                     }
                 }
+                Some(WorkspaceTab::Browser(id)) => self.ui_browser_tab(&mut pane, id, palette),
                 None => {}
+            }
+            // egui's clip does not reach a native view: in a short pane its least
+            // height would lie over the tabs of the pane below.
+            for request in &mut self.frame_webview_requests[webviews_before..] {
+                request.rect = request.rect.intersect(*rect);
+            }
+            // A click inside a native view never reaches egui, so the press
+            // above misses it: the pane whose view has the keyboard is the one
+            // in front, or ⌘W there would close the tab of another pane.
+            if self.workspace.focused != Some(*group)
+                && self.frame_webview_requests[webviews_before..]
+                    .iter()
+                    .any(|request| sys::webview_has_keyboard(request.tab_id))
+            {
+                in_front = Some(*group);
             }
         }
         self.ui_dock_drop(ui, area, palette);
+        if let Some(group) = in_front {
+            self.workspace.focused = Some(group);
+            if let Some(tab) = self.workspace.active().cloned() {
+                self.activate_workspace_tab(&tab);
+            }
+        }
         if let Some(WorkspaceTab::Document(id)) = self.workspace.active().cloned() {
             self.active_document = Some(id);
         }
@@ -8121,7 +8162,7 @@ impl OperonApp {
         }
     }
 
-    fn workspace_tab_title(&self, tab: &WorkspaceTab) -> (String, Option<String>, bool) {
+    pub(crate) fn workspace_tab_title(&self, tab: &WorkspaceTab) -> (String, Option<String>, bool) {
         match tab {
             WorkspaceTab::Session(id) => {
                 let title = self
@@ -8146,6 +8187,24 @@ impl OperonApp {
                 }
                 let dirty = index.is_some_and(|i| self.open_documents[i].modified());
                 (name, Some(id.absolute_display()), dirty)
+            }
+            WorkspaceTab::Browser(id) => {
+                let Some(page) = self.browser.tabs.iter().find(|page| page.id == *id) else {
+                    return Default::default();
+                };
+                if page.current_url == "about:blank" {
+                    return (tr("新しいタブ").to_owned(), None, false);
+                }
+                let address = page.local_html_path.as_ref().map_or_else(
+                    || page.current_url.clone(),
+                    |path| path.display().to_string(),
+                );
+                let title = if page.title.is_empty() {
+                    page.current_url.clone()
+                } else {
+                    page.title.clone()
+                };
+                (title, Some(address), false)
             }
         }
     }

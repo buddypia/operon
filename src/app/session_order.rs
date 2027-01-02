@@ -190,6 +190,10 @@ fn hash_workspace_tabs(tabs: &WorkspaceTabs, h: &mut impl Hasher) {
                     1u8.hash(h);
                     doc.hash(h);
                 }
+                WorkspaceTab::Browser(id) => {
+                    2u8.hash(h);
+                    id.hash(h);
+                }
             }
         }
     }
@@ -736,7 +740,7 @@ impl OperonApp {
         for (tabs, _) in self.project_workspaces.values_mut() {
             tabs.retain(|tab| match tab {
                 WorkspaceTab::Session(id) => session_ids.contains(id),
-                WorkspaceTab::Document(_) => true,
+                WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => true,
             });
         }
         self.session_arrangement
@@ -1003,7 +1007,7 @@ impl OperonApp {
                     .iter()
                     .filter_map(|tab| match tab {
                         WorkspaceTab::Session(id) => Some(*id),
-                        WorkspaceTab::Document(_) => None,
+                        WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -1759,6 +1763,12 @@ impl OperonApp {
                 .find(|session| session.id == *id)
                 .map(|session| session.project_id),
             WorkspaceTab::Document(id) => Some(id.project),
+            WorkspaceTab::Browser(id) => self
+                .browser
+                .tabs
+                .iter()
+                .find(|page| page.id == *id)
+                .map(|page| page.project),
         }
     }
 
@@ -1910,7 +1920,7 @@ impl OperonApp {
                 .into_iter()
                 .filter_map(|tab| match tab {
                     WorkspaceTab::Session(id) => Some(id),
-                    WorkspaceTab::Document(_) => None,
+                    WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
                 })
                 .collect()
         } else {
@@ -1946,6 +1956,13 @@ impl OperonApp {
                 self.touch_document_lru(id);
                 self.evict_inactive_document_caches();
             }
+            WorkspaceTab::Browser(_) => {
+                if let Some(project) = self.workspace_tab_project(tab) {
+                    self.switch_workspace_project(project);
+                    self.workspace.open(tab.clone());
+                    self.terminal_focus_request = None;
+                }
+            }
         }
     }
 
@@ -1969,6 +1986,9 @@ impl OperonApp {
             self.close_document(id);
             self.workspace_editor_views.remove(id);
             self.workspace_editor_jumps.remove(id);
+        }
+        if let WorkspaceTab::Browser(id) = tab {
+            self.close_browser_tab(*id);
         }
         let group_id = self
             .workspace
@@ -2110,6 +2130,25 @@ impl OperonApp {
                     }
                     self.open_document_at(&project, id.root.clone(), id.path.clone());
                 }
+                WorkspaceTab::Browser(id) => {
+                    if !self.browser.reopen_tab(*id) {
+                        continue;
+                    }
+                    if let Some(project) = self.workspace_tab_project(&tab) {
+                        self.switch_workspace_project(project);
+                        if let Some(group_id) = remembered_group {
+                            if self
+                                .workspace
+                                .groups
+                                .iter()
+                                .any(|group| group.id == group_id)
+                            {
+                                self.workspace.focused = Some(group_id);
+                            }
+                        }
+                    }
+                    self.show_browser_tab(*id);
+                }
             }
             return;
         }
@@ -2144,7 +2183,7 @@ impl OperonApp {
     }
 
     /// Brings a session tab's row to the column's top once a person went to
-    /// the tab. A file's tab has no row.
+    /// the tab. The tab of a file or a web page has no row.
     pub(crate) fn reveal_tab_in_column(&mut self, tab: &WorkspaceTab) {
         if let WorkspaceTab::Session(id) = tab {
             self.reveal_session_in_column(*id);

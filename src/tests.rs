@@ -107904,10 +107904,12 @@ pub(crate) fn screen_flow_reaches_every_page_and_every_way_resolves() {
             // kept its id when change 329 made the page `Project`, because a
             // keymap file names the id, so a plural `s` is not a difference.
             if let Some(name) = key.strip_prefix("page.") {
+                // `page.browser` opens a tab, which has no `Page` of its own
+                // since change 465: its screen's id says where it lands.
                 let landed = screens
                     .iter()
                     .find(|screen| screen["id"] == to)
-                    .and_then(|screen| screen.get("page"))
+                    .map(|screen| screen.get("page").unwrap_or(&screen["id"]))
                     .map(|page| page.to_lowercase());
                 assert_eq!(
                     landed.as_deref().map(|page| page.trim_end_matches('s')),
@@ -168077,8 +168079,16 @@ pub(crate) fn m5_streaming_30mb_and_all_rich_viewers_render_headlessly() {
     fs::remove_dir_all(&root).ok();
 }
 
+/// Draws the browser tab in front of the workspace, as its pane would.
+fn draw_front_browser_tab(app: &mut OperonApp, ui: &mut egui::Ui) {
+    let Some(WorkspaceTab::Browser(id)) = app.workspace.active().cloned() else {
+        panic!("no browser tab in front: {:?}", app.workspace.active());
+    };
+    app.ui_browser_tab(ui, id, app.store.theme.palette());
+}
+
 #[test]
-pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
+pub(crate) fn m5_browser_tab_palette_keymap_navigation_and_occlusion() {
     let root = temporary_directory("m5-browser");
     let mut app = test_app(root.join("store.json"));
     let html_path = root.join("index.html");
@@ -168088,18 +168098,36 @@ pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
     )
     .unwrap();
 
-    // Command palette includes "Open Browser" -> Page::Browser
+    // A page is a tab of a project: with none there is nowhere to open one.
+    let home = app.page;
     app.activate_palette_entry(&PaletteKind::Action("Open Browser"));
-    assert_eq!(app.page, Page::Browser);
+    assert_eq!(app.page, home);
+    assert!(app.notice.is_some() && app.browser.tabs.is_empty());
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "m5".into(),
+        path: root.clone(),
+        added_at: now(),
+    };
+    app.store.projects.push(project.clone());
 
-    // Queued terminal link drains into BrowserState
-    app.open_url_in_operon_browser("example.com/docs");
-    assert_eq!(app.page, Page::Browser);
+    // Command palette's "Open Browser" opens one blank page in the tab row
+    for _ in 0..2 {
+        app.activate_palette_entry(&PaletteKind::Action("Open Browser"));
+        assert_eq!(app.page, Page::Sessions);
+        assert_eq!(app.browser.tabs.len(), 1, "a blank page is used again");
+        assert!(app.browser_url_needs_focus);
+    }
+
+    // A terminal link opens a tab of its own
+    app.open_url_in_operon_browser(None, "example.com/docs");
+    assert_eq!(app.page, Page::Sessions);
+    assert_eq!(app.browser.tabs.len(), 2);
     let ctx = egui::Context::default();
     configure_macos_fonts(&ctx, TerminalFont::default());
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
     });
     assert_eq!(
@@ -168108,8 +168136,11 @@ pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
     );
 
     // Local HTML + Find-in-page + Back/Forward
-    app.browser
-        .open_local_html(&html_path, &fs::read_to_string(&html_path).unwrap());
+    app.browser.open_local_html(
+        project.id,
+        &html_path,
+        &fs::read_to_string(&html_path).unwrap(),
+    );
     app.browser.set_find_query("target");
     assert_eq!(
         app.browser.active().and_then(|t| t.find_status),
@@ -168122,9 +168153,9 @@ pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
     // Occlusion hiding clears active native webview state
     app.open_command_palette();
     app.sync_native_overlays(&ctx);
-    assert!(!app.last_native_webview_active);
+    assert!(app.visible_webviews.is_empty());
 
-    // Keymap Mod+4 switches to Page::Browser
+    // Mod+4 is the chord of the same action
     app.close_command_palette();
     app.page = Page::Home;
     assert_eq!(
@@ -168134,6 +168165,383 @@ pub(crate) fn m5_browser_page_palette_keymap_navigation_and_occlusion() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+/// A project with two sessions and two HTML files, the first session in front.
+fn browser_465_app(tag: &str) -> (OperonApp, PathBuf, Uuid, [PathBuf; 2]) {
+    let root = temporary_directory(tag);
+    let (mut app, first, _) = app_with_two_sessions(&root);
+    app.tools.tmux = false;
+    app.show_session_inspector = false;
+    app.select_session(first);
+    let pages = ["report.html", "design.html"].map(|name| {
+        let path = root.join(name);
+        fs::write(&path, format!("<title>{name}</title><p>body</p>")).unwrap();
+        path
+    });
+    (app, root, first, pages)
+}
+
+fn browser_465_front(app: &OperonApp) -> BrowserTabId {
+    match app.workspace.active() {
+        Some(WorkspaceTab::Browser(id)) => *id,
+        other => panic!("no browser tab in front: {other:?}"),
+    }
+}
+
+/// Change 465 (R1): an HTML file opens as a tab in its session's row, over the
+/// session, once; × and ⌘W close it and return there, and ⇧⌘T brings it back.
+#[test]
+pub(crate) fn browser_465_html_opens_closes_and_reopens_as_a_session_tab() {
+    let (mut app, root, first, [report, _]) = browser_465_app("browser-465-tab");
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    shortcut_272_settle(&mut app, &ctx);
+    let sessions = shortcut_272_tabs(&app);
+
+    for page in [Page::Sessions, Page::Home] {
+        app.page = page;
+        app.apply_terminal_path_action(
+            &ctx,
+            first,
+            &report,
+            TerminalPathAction::OpenInOperonBrowser,
+        );
+        assert_eq!(app.page, Page::Sessions);
+    }
+    let id = browser_465_front(&app);
+    let tab = WorkspaceTab::Browser(id);
+    let mut row = sessions.clone();
+    row.push(tab.clone());
+    assert_eq!(shortcut_272_tabs(&app), row, "one tab, after the sessions");
+    assert_eq!(
+        app.selected_session,
+        Some(first),
+        "the session stays chosen"
+    );
+
+    // The row shows it with the × every other tab has.
+    let _ = sidebar_302_settled(&mut app, &ctx);
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let title = drawn_text_rects(&output, |text| text == "report.html")
+        .into_iter()
+        .filter(|rect| rect.left() > right)
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the tab has its title");
+    let same_row = |rect: &egui::Rect| (rect.center().y - title.center().y).abs() < 12.0;
+    let close = drawn_text_rects(&output, |text| text == ICON_CLOSE)
+        .into_iter()
+        .filter(|rect| rect.left() > title.right() && same_row(rect))
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the tab has its ×");
+    assert!(drawn_text_rects(&output, |text| text == ICON_PENDING)
+        .iter()
+        .any(|rect| rect.right() <= title.left() && same_row(rect)));
+    sidebar_302_click(&mut app, &ctx, close.center(), egui::PointerButton::Primary);
+    assert_eq!(shortcut_272_tabs(&app), sessions, "× closed it");
+    assert!(app.browser.tabs.is_empty());
+    assert_eq!(
+        app.workspace.active(),
+        Some(&WorkspaceTab::Session(first)),
+        "back to the session it was opened from"
+    );
+
+    // ⇧⌘T, then ⌘W.
+    shortcut_272_frame(
+        &mut app,
+        &ctx,
+        egui::Key::T,
+        shortcut_272_command(egui::Modifiers::SHIFT),
+    );
+    assert_eq!(app.workspace.active(), Some(&tab));
+    assert_eq!(
+        app.browser
+            .active()
+            .and_then(|page| page.local_html_path.as_deref()),
+        Some(report.as_path())
+    );
+    shortcut_272_frame(&mut app, &ctx, egui::Key::W, command);
+    assert_eq!(shortcut_272_tabs(&app), sessions);
+    assert_eq!(app.workspace.active(), Some(&WorkspaceTab::Session(first)));
+
+    // A page is not what a relaunch restores.
+    app.open_local_html_in_operon_browser(None, &report);
+    let project = app.store.projects[0].id;
+    let saved = app.workspace.to_saved(project, Some(first));
+    assert_eq!(
+        saved
+            .groups
+            .iter()
+            .map(|g| g.sessions.len())
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 465 (R2): a page's keys act on the tab in front and on nothing else:
+/// not while a session is in front, and not on a page beside it in a split.
+#[test]
+pub(crate) fn browser_465_keys_act_on_the_page_in_front() {
+    let (mut app, root, first, [report, design]) = browser_465_app("browser-465-keys");
+    let ctx = egui::Context::default();
+    configure_macos_fonts(&ctx, TerminalFont::default());
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    shortcut_272_settle(&mut app, &ctx);
+
+    shortcut_272_frame(&mut app, &ctx, egui::Key::Num4, command);
+    let blank = browser_465_front(&app);
+    assert_eq!(
+        app.workspace_tab_title(&WorkspaceTab::Browser(blank)).0,
+        tr("新しいタブ")
+    );
+    assert!(
+        !app.browser_url_needs_focus,
+        "the address bar took the keyboard"
+    );
+    assert!(
+        app.browser
+            .active()
+            .is_some_and(|page| page.url_input.is_empty()),
+        "what is typed is the whole address"
+    );
+    let output = sidebar_302_settled(&mut app, &ctx);
+    let right = column_right(&output);
+    let bar = |icon: &str| {
+        drawn_text_rects(&output, |text| text == icon)
+            .into_iter()
+            .find(|rect| rect.left() > right)
+            .expect("the navigation bar has the control")
+    };
+    assert!(
+        (bar(ICON_REFRESH).center().y - bar(ICON_OPEN_EXTERNAL).center().y).abs() < 4.0,
+        "a wide pane has its controls on one line"
+    );
+    app.close_workspace_tab(&WorkspaceTab::Browser(blank));
+
+    app.open_local_html_in_operon_browser(None, &report);
+    let left = browser_465_front(&app);
+    let right = app
+        .browser
+        .open_local_html_path(app.store.projects[0].id, &design);
+    assert!(app
+        .workspace
+        .open_in_right_split(WorkspaceTab::Browser(right), None));
+    let find_open = |app: &OperonApp, id: BrowserTabId| {
+        app.browser
+            .tabs
+            .iter()
+            .any(|page| page.id == id && page.find_open)
+    };
+
+    app.activate_workspace_tab(&WorkspaceTab::Browser(left));
+    shortcut_272_frame(&mut app, &ctx, egui::Key::F, command);
+    assert!(find_open(&app, left) && !find_open(&app, right));
+    assert!(
+        !app.browser_find_needs_focus,
+        "the page in front took the focus request"
+    );
+    assert_eq!(
+        app.frame_webview_requests
+            .iter()
+            .map(|request| (request.tab_id, request.find_open))
+            .collect::<Vec<_>>(),
+        vec![(left, true), (right, false)],
+        "both pages of a split are shown"
+    );
+    let rects = app
+        .frame_webview_requests
+        .iter()
+        .map(|request| request.rect)
+        .collect::<Vec<_>>();
+    assert!(
+        rects[0].right() <= rects[1].left(),
+        "each page keeps to its own pane: {rects:?}"
+    );
+
+    // ⌘L with a session in front is not the browser's.
+    app.activate_workspace_tab(&WorkspaceTab::Session(first));
+    shortcut_272_frame(&mut app, &ctx, egui::Key::L, command);
+    assert!(!app.browser_url_needs_focus);
+    assert!(app.focus_front_browser_tab().is_none());
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 465 (F1): at the smallest window, a page of a split and its find bar
+/// stay inside their own pane. The native view is not clipped by egui, so a
+/// page past the edge covers the tabs of the pane beside or below it.
+#[test]
+pub(crate) fn browser_465_a_small_pane_keeps_its_page_and_find_bar_inside() {
+    for drop in [PaneDrop::Right, PaneDrop::Bottom] {
+        // 760×540 less the top bar and a notice.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 380.0));
+        let (mut app, root, _, [report, design]) = browser_465_app("browser-465-small");
+        app.show_session_inspector = true;
+        let ctx = egui::Context::default();
+        configure_macos_fonts(&ctx, TerminalFont::default());
+        shortcut_272_settle(&mut app, &ctx);
+
+        app.open_local_html_in_operon_browser(None, &report);
+        let first = browser_465_front(&app);
+        let project = app.store.projects[0].id;
+        let second = app.browser.open_local_html_path(project, &design);
+        assert!(app
+            .workspace
+            .open_in_right_split(WorkspaceTab::Browser(second), None));
+        let panes = app.workspace.layout.sessions();
+        if drop == PaneDrop::Bottom {
+            app.workspace.layout = PaneLayout::default()
+                .placed(panes[1], panes[0], drop)
+                .unwrap();
+        }
+        for page in &mut app.browser.tabs {
+            page.find_open = true;
+        }
+
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            app.frame_webview_requests.clear();
+            output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root, |ui| app.ui_terminal_workspace(ui));
+                },
+            );
+        }
+
+        let page = |id: BrowserTabId| {
+            app.frame_webview_requests
+                .iter()
+                .find(|request| request.tab_id == id)
+                .map(|request| request.rect)
+                .expect("the page is on screen")
+        };
+        let (one, two) = (page(first), page(second));
+        let below = drawn_text_rects(&output, |text| text == "design.html")
+            .into_iter()
+            .map(|rect| rect.top())
+            .fold(f32::INFINITY, f32::min);
+        if drop == PaneDrop::Right {
+            assert!(one.right() <= two.left(), "{one:?} covers {two:?}");
+        } else {
+            assert!(one.bottom() <= below, "{one:?} covers the tabs at {below}");
+        }
+        assert!(screen.contains_rect(one) && screen.contains_rect(two));
+
+        // Every control of both find bars is drawn, and inside its pane.
+        let labels = drawn_text_rects(&output, |text| text == tr("ページ内検索:"));
+        assert_eq!(labels.len(), 2, "{drop:?}");
+        for (label, page) in labels.iter().zip([one, two]) {
+            for icon in [ICON_PREVIOUS, ICON_NEXT, ICON_CLOSE] {
+                assert!(
+                    drawn_text_rects(&output, |text| text == icon)
+                        .iter()
+                        .any(|rect| rect.top() > label.top() - 8.0
+                            && rect.bottom() <= page.top().max(label.bottom() + 8.0)
+                            && rect.left() >= page.left()
+                            && rect.right() <= page.right()),
+                    "{drop:?}: {icon} of the find bar at {label:?}, page {page:?}"
+                );
+            }
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+/// Change 465 (R3): a page belongs to one project's row, and goes with it.
+#[test]
+pub(crate) fn browser_465_a_page_stays_with_its_project() {
+    let (mut app, root, first, [report, _]) = browser_465_app("browser-465-project");
+    let owner = app.store.projects[0].id;
+    let other = Project {
+        id: Uuid::new_v4(),
+        name: "other".into(),
+        path: root.join("other"),
+        added_at: now(),
+    };
+    app.store.projects.push(other.clone());
+
+    app.select_workspace_project(other.id);
+    app.open_local_html_in_operon_browser(Some(owner), &report);
+    let page = browser_465_front(&app);
+    assert_eq!(app.workspace_project, Some(owner), "its project is shown");
+
+    // The same file in another project is another tab, in that one's row.
+    app.open_local_html_in_operon_browser(Some(other.id), &report);
+    let elsewhere = browser_465_front(&app);
+    assert_ne!(page, elsewhere);
+    assert_eq!(
+        shortcut_272_tabs(&app),
+        vec![WorkspaceTab::Browser(elsewhere)]
+    );
+    app.select_workspace_project(owner);
+    assert_eq!(browser_465_front(&app), page, "it is still in front there");
+
+    app.select_workspace_project(other.id);
+    app.close_workspace_tab(&WorkspaceTab::Browser(elsewhere));
+    app.remove_project(other.id);
+    assert!(app.browser.closed.is_empty());
+    app.select_session(first);
+    app.reopen_closed_tab();
+    assert_eq!(
+        app.notice.as_deref(),
+        Some(tr("開き直せるタブはありません。")),
+        "a removed project's page has no row to come back to"
+    );
+    assert_eq!(
+        app.browser
+            .tabs
+            .iter()
+            .map(|page| page.id)
+            .collect::<Vec<_>>(),
+        vec![page]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Change 465 (R4): the keys a page's native view hands back to Operon.
+#[test]
+pub(crate) fn browser_465_a_native_view_hands_back_the_tab_keys() {
+    let command = shortcut_272_command(egui::Modifiers::NONE);
+    let shifted = shortcut_272_command(egui::Modifiers::SHIFT);
+    let control = egui::Modifiers::CTRL;
+    for (key, modifiers) in [
+        (egui::Key::W, command),
+        (egui::Key::T, shifted),
+        (egui::Key::CloseBracket, shifted),
+        (egui::Key::CloseCurlyBracket, shifted),
+        (egui::Key::OpenCurlyBracket, shifted),
+        (egui::Key::Tab, control),
+        (egui::Key::Tab, control | egui::Modifiers::SHIFT),
+    ] {
+        assert!(
+            sys::overlay_key_is_operons(Some(key), modifiers, false),
+            "{key:?} {modifiers:?}"
+        );
+    }
+    for (key, modifiers) in [
+        (egui::Key::C, command),
+        (egui::Key::Tab, egui::Modifiers::NONE),
+        (egui::Key::A, control),
+        (egui::Key::Escape, egui::Modifiers::NONE),
+    ] {
+        assert!(
+            !sys::overlay_key_is_operons(Some(key), modifiers, false),
+            "{key:?} {modifiers:?} is the page's"
+        );
+    }
+    assert!(sys::overlay_key_is_operons(
+        Some(egui::Key::Escape),
+        egui::Modifiers::NONE,
+        true
+    ));
 }
 
 #[test]
@@ -169461,11 +169869,11 @@ pub(crate) fn acceptance_r3_browser_local_html_navigation_history_find_and_nativ
     });
     assert!(!out_doc.shapes.is_empty());
 
-    app.open_local_html_in_operon_browser(&html_file);
-    assert_eq!(app.page, Page::Browser);
+    app.open_local_html_in_operon_browser(Some(project.id), &html_file);
+    assert_eq!(app.page, Page::Sessions);
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
     });
     assert!(app
@@ -169473,7 +169881,9 @@ pub(crate) fn acceptance_r3_browser_local_html_navigation_history_find_and_nativ
         .active()
         .is_some_and(|t| t.current_url.starts_with("file:///")));
 
-    app.browser.open_local_html(&html_file, html_src);
+    app.browser
+        .open_local_html(project.id, &html_file, html_src);
+    assert_eq!(app.browser.tabs.len(), 1, "the file is open already");
     let tab = app.browser.active().unwrap();
     assert_eq!(tab.title, "Operon Local Page");
     assert_eq!(
@@ -169549,24 +169959,31 @@ pub(crate) fn acceptance_r3_browser_local_html_navigation_history_find_and_nativ
     app.browser.zoom_reset();
     assert!((app.browser.active().unwrap().zoom - 1.0).abs() < 0.01);
 
-    let tab2 = app.browser.new_tab(Some("example.com/tab2"));
-    assert_eq!(app.browser.tabs.len(), 2);
-    assert!(app.browser.select_tab(0).is_some());
-    app.browser.close_tab(tab2);
-    assert_eq!(app.browser.tabs.len(), 1);
     let only_id = app.browser.tabs[0].id;
+    let tab2 = app
+        .browser
+        .open_url_tab(project.id, "example.com/tab2")
+        .unwrap();
+    assert_eq!(app.browser.tabs.len(), 2);
+    assert!(app.browser.focus(only_id));
+    app.browser.close_tab(tab2);
+    assert_eq!(app.browser.active().map(|tab| tab.id), Some(only_id));
     app.browser.close_tab(only_id);
-    assert_eq!(app.browser.tabs.len(), 1);
-    assert_eq!(app.browser.tabs[0].current_url, "about:blank");
+    assert!(app.browser.tabs.is_empty());
+    assert!(app.browser.reopen_tab(tab2) && !app.browser.reopen_tab(tab2));
+    assert_eq!(
+        app.browser.active().map(|tab| tab.current_url.as_str()),
+        Some("https://example.com/tab2")
+    );
 
     // 4. Occlusion hiding on palette and usage popover
     app.open_command_palette();
     app.sync_native_overlays(&ctx);
-    assert!(!app.last_native_webview_active);
+    assert!(app.visible_webviews.is_empty());
     app.close_command_palette();
     app.usage_popover_open = true;
     app.sync_native_overlays(&ctx);
-    assert!(!app.last_native_webview_active);
+    assert!(app.visible_webviews.is_empty());
     app.usage_popover_open = false;
 
     // 5. macOS native bridge headless smoke checks (CoreGraphics/PDFKit, AVFoundation, WebKit safety)
@@ -170659,8 +171076,8 @@ pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
     // 2. open_local_html_in_operon_browser populates local_html_path immediately
     let html_file = root.join("local_page.html");
     fs::write(&html_file, "<title>Local</title><p>Body</p>").unwrap();
-    app.open_local_html_in_operon_browser(&html_file);
-    assert_eq!(app.page, Page::Browser);
+    app.open_local_html_in_operon_browser(None, &html_file);
+    assert_eq!(app.page, Page::Sessions);
     assert_eq!(
         app.browser
             .active()
@@ -170684,13 +171101,14 @@ pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
             estimated_progress: 1.0,
             find_matches: None,
             error: None,
+            has_keyboard: false,
         },
     );
     assert!(app.browser.can_go_back());
     assert!(!app.browser.can_go_forward());
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
     });
     // Native back to root: native_can_go_back=false, native_can_go_forward=true
@@ -170705,13 +171123,14 @@ pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
             estimated_progress: 1.0,
             find_matches: None,
             error: None,
+            has_keyboard: false,
         },
     );
     assert!(!app.browser.can_go_back());
     assert!(app.browser.can_go_forward());
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
     });
     app.sync_native_overlays(&ctx);
@@ -170720,10 +171139,9 @@ pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
         Some("url:https://example.com/a")
     );
 
-    // 4. Cmd+F on Page::Browser is NOT swallowed by handle_terminal_search_keys when selected_session.is_some()
+    // 4. Cmd+F on a browser tab is NOT swallowed by handle_terminal_search_keys when selected_session.is_some()
     let sid = Uuid::new_v4();
     app.selected_session = Some(sid);
-    app.page = Page::Browser;
     let raw_cmd_f = egui::RawInput {
         events: vec![egui::Event::Key {
             key: egui::Key::F,
@@ -170740,11 +171158,11 @@ pub(crate) fn regression_gate2_r3_browser_history_shortcuts_media_and_slots() {
     });
     assert!(
         app.browser.active().is_some_and(|t| t.find_open),
-        "Cmd+F on Page::Browser must open browser find bar"
+        "Cmd+F on a browser tab must open browser find bar"
     );
     assert!(
         !app.terminal_search.get(&sid).is_some_and(|s| s.open),
-        "Cmd+F on Page::Browser must not open terminal search"
+        "Cmd+F on a browser tab must not open terminal search"
     );
 
     // 5. Reload/Close cleans up previous Html slots and active_media_tabs
@@ -170904,14 +171322,19 @@ pub(crate) fn regression_gate2_targz_trailing_entry_past_8mb_and_bomb_cap() {
 pub(crate) fn regression_gate2_browser_focus_host_edge_triggered_only() {
     let root = temporary_directory("gate2-browser-focus-edge");
     let mut app = test_app(root.join("store.json"));
-    app.page = Page::Browser;
-    assert!(app.browser.navigate_to("https://example.com").is_ok());
+    app.store.projects.push(Project {
+        id: Uuid::new_v4(),
+        name: "focus-edge".into(),
+        path: root.clone(),
+        added_at: now(),
+    });
+    app.open_url_in_operon_browser(None, "https://example.com");
 
     let ctx = egui::Context::default();
     configure_macos_fonts(&ctx, TerminalFont::default());
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
 
-    // 1. Cmd+L edge-triggers browser_url_needs_focus -> ui_browser_page focuses TextEdit & clears flag
+    // 1. Cmd+L edge-triggers browser_url_needs_focus -> ui_browser_tab focuses TextEdit & clears flag
     let cmd_l = egui::RawInput {
         screen_rect: Some(screen),
         events: vec![egui::Event::Key {
@@ -170930,13 +171353,13 @@ pub(crate) fn regression_gate2_browser_focus_host_edge_triggered_only() {
             "Cmd+L must edge-trigger browser_url_needs_focus"
         );
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
         app.sync_native_overlays(ctx);
     });
     assert!(
         !app.browser_url_needs_focus && !app.browser_find_needs_focus,
-        "ui_browser_page must consume focus trigger on the same frame"
+        "ui_browser_tab must consume focus trigger on the same frame"
     );
 
     // 2. Steady frames while URL TextEdit holds focus (ctx.egui_wants_keyboard_input() == true):
@@ -170957,15 +171380,15 @@ pub(crate) fn regression_gate2_browser_focus_host_edge_triggered_only() {
                     "steady frames must not re-arm FocusHost triggers"
                 );
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    app.ui_browser_page(ui, app.store.theme.palette());
+                    draw_front_browser_tab(&mut app, ui);
                 });
                 app.sync_native_overlays(ctx);
-                assert!(!app.last_native_webview_active);
+                assert!(app.visible_webviews.is_empty());
             },
         );
     }
 
-    // 3. Cmd+F edge-triggers browser_find_needs_focus -> ui_browser_page focuses find input & clears flag
+    // 3. Cmd+F edge-triggers browser_find_needs_focus -> ui_browser_tab focuses find input & clears flag
     let cmd_f = egui::RawInput {
         screen_rect: Some(screen),
         events: vec![egui::Event::Key {
@@ -170984,7 +171407,7 @@ pub(crate) fn regression_gate2_browser_focus_host_edge_triggered_only() {
             "Cmd+F must edge-trigger browser_find_needs_focus"
         );
         egui::CentralPanel::default().show(ctx, |ui| {
-            app.ui_browser_page(ui, app.store.theme.palette());
+            draw_front_browser_tab(&mut app, ui);
         });
         app.sync_native_overlays(ctx);
     });

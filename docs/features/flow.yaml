@@ -236,12 +236,13 @@ screens:
     page: Settings
 
   - id: browser
-    title: ブラウザ
-    kind: page
-    screen: projects
-    features: files-editor
-    page: Browser
+    title: Web ページのタブ
+    kind: panel
+    screen: session
+    features: files-editor terminal-pane
+    parent: sessions
     noshot: この写真一覧ではまだ撮っていません。
+    note: HTML や URL は、セッションと同じ列のタブとして開く。
 
   - id: settings-appearance
     title: 外観
@@ -450,7 +451,6 @@ ways:
   - from: home
     to: browser
     key: page.browser
-    label: ブラウザ
 
   - from: home
     to: settings
@@ -562,20 +562,20 @@ ways:
     key: attention.next
     label: 要対応
 
-  - from: browser
-    to: home
-    key: page.home
-    label: ホーム
+  - from: palette
+    to: browser
+    label: ブラウザを開く
+    unseen: この写真にはその項目が写っていません。
+
+  - from: terminal-group
+    to: browser
+    label: Operon ブラウザで開く
+    unseen: ターミナルに出た HTML のパスや URL をクリックしたときのメニューにだけ出ます。
 
   - from: browser
-    to: sessions
-    key: page.sessions
-    label: セッション
-
-  - from: browser
-    to: settings
-    key: page.settings
-    label: 設定
+    to: terminal-group
+    click: 隣のセッションのタブ
+    note: 閉じたときは、開いた元のタブに戻る。
 
   - from: home
     to: history-library

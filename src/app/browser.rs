@@ -20,6 +20,7 @@ pub(crate) struct FrameWebViewRequest {
     pub(crate) target: WebViewTarget,
     pub(crate) zoom: f64,
     pub(crate) local_preview: bool,
+    pub(crate) find_open: bool,
 }
 
 fn decode_file_url_path(url: &str) -> Option<PathBuf> {
@@ -62,56 +63,152 @@ fn webview_target_signature(target: &WebViewTarget) -> String {
 }
 
 impl OperonApp {
-    pub(crate) fn ui_browser_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        if self.browser.tabs.is_empty() {
-            self.browser = BrowserState::new();
+    /// Whose tab row a page opens in when nothing else says: the one
+    /// 「空のターミナルを開く」 uses, else the first project there is.
+    fn browser_project(&self) -> Option<Uuid> {
+        self.workspace_pane_place(None)
+            .map(|(project, _)| project.id)
+            .or_else(|| {
+                registered_projects(&self.store.projects)
+                    .next()
+                    .map(|project| project.id)
+            })
+    }
+
+    /// Shows an open page as a tab beside the sessions and files of its
+    /// project. Closing it returns to the tab it was opened over.
+    pub(crate) fn show_browser_tab(&mut self, id: BrowserTabId) {
+        let tab = WorkspaceTab::Browser(id);
+        let Some(project) = self.workspace_tab_project(&tab) else {
+            return;
+        };
+        self.page = Page::Sessions;
+        self.session_library_open = false;
+        self.switch_workspace_project(project);
+        self.workspace.open_over(tab.clone());
+        self.activate_workspace_tab(&tab);
+        self.notice = None;
+    }
+
+    /// 「ブラウザを開く」: a page with no address yet, ready for one.
+    pub(crate) fn open_blank_browser_tab(&mut self) {
+        let Some(project) = self.browser_project() else {
+            self.notice = Some(tr("先にプロジェクトを選んでください。").into());
+            return;
+        };
+        let id = self.browser.blank_tab(project);
+        self.show_browser_tab(id);
+        self.browser_url_needs_focus = true;
+    }
+
+    /// Opens `raw_url` as a tab of `project`, or of the workspace on screen.
+    pub(crate) fn open_url_in_operon_browser(&mut self, project: Option<Uuid>, raw_url: &str) {
+        let Some(project) = project.or_else(|| self.browser_project()) else {
+            self.notice = Some(tr("先にプロジェクトを選んでください。").into());
+            return;
+        };
+        match self.browser.open_url_tab(project, raw_url) {
+            Ok(id) => self.show_browser_tab(id),
+            Err(err) => self.notice_failed(err),
         }
-        if let Some(tab_id) = self.browser.active().map(|t| t.id) {
-            if let Some(snap) = sys::webview_poll_snapshot(tab_id) {
-                let prev_url = self
-                    .browser
-                    .active()
-                    .map(|t| t.current_url.clone())
-                    .unwrap_or_default();
-                self.browser.sync_from_native(tab_id, &snap);
-                if let Some(tab) = self.browser.tabs.iter().find(|t| t.id == tab_id) {
-                    if !snap.current_url.is_empty() && tab.current_url != prev_url {
-                        let sig = if let Some(path) = &tab.local_html_path {
-                            webview_target_signature(&WebViewTarget::File(path.clone()))
-                        } else {
-                            webview_target_signature(&WebViewTarget::Url(tab.current_url.clone()))
-                        };
-                        self.webview_loaded_targets.insert(tab_id, sig);
-                    }
+    }
+
+    /// Opens a local HTML file as a tab of `project`, or of the workspace on
+    /// screen.
+    pub(crate) fn open_local_html_in_operon_browser(&mut self, project: Option<Uuid>, path: &Path) {
+        let Some(project) = project.or_else(|| self.browser_project()) else {
+            self.notice = Some(tr("先にプロジェクトを選んでください。").into());
+            return;
+        };
+        let id = self.browser.open_local_html_path(project, path);
+        self.show_browser_tab(id);
+    }
+
+    /// Ends a page whose tab is closing: its native view and what was loaded.
+    pub(crate) fn close_browser_tab(&mut self, id: BrowserTabId) {
+        self.browser.close_tab(id);
+        self.forget_webview(id);
+    }
+
+    pub(crate) fn forget_webview(&mut self, tab_id: Uuid) {
+        self.webview_loaded_targets.remove(&tab_id);
+        self.visible_webviews.remove(&tab_id);
+        sys::webview_destroy(tab_id);
+    }
+
+    /// The browser tab in front of the workspace on screen, made the one the
+    /// browser's keys act on.
+    pub(crate) fn focus_front_browser_tab(&mut self) -> Option<BrowserTabId> {
+        if self.page != Page::Sessions || self.session_library_open {
+            return None;
+        }
+        match self.workspace.active() {
+            Some(WorkspaceTab::Browser(id)) => {
+                let id = *id;
+                self.browser.focus(id).then_some(id)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ui_browser_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: BrowserTabId,
+        palette: &Palette,
+    ) {
+        if !self.browser.focus(id) {
+            return;
+        }
+        if let Some(snap) = sys::webview_poll_snapshot(id) {
+            let prev_url = self
+                .browser
+                .active()
+                .map(|t| t.current_url.clone())
+                .unwrap_or_default();
+            self.browser.sync_from_native(id, &snap);
+            if let Some(tab) = self.browser.active() {
+                if !snap.current_url.is_empty() && tab.current_url != prev_url {
+                    let sig = if let Some(path) = &tab.local_html_path {
+                        webview_target_signature(&WebViewTarget::File(path.clone()))
+                    } else {
+                        webview_target_signature(&WebViewTarget::Url(tab.current_url.clone()))
+                    };
+                    self.webview_loaded_targets.insert(id, sig);
                 }
             }
         }
-        let native_visible = self.last_native_webview_active;
+        // ⌘L and ⌘F are for the tab in front, not for one beside it in a split.
+        let front = self.workspace.active() == Some(&WorkspaceTab::Browser(id));
+        let mut url_focus = front && std::mem::take(&mut self.browser_url_needs_focus);
+        let mut find_focus = front && std::mem::take(&mut self.browser_find_needs_focus);
+        let native_visible = self.visible_webviews.contains(&id);
         let output = ui_browser_view(
             ui,
             &mut self.browser,
             palette,
             native_visible,
-            &mut self.browser_url_needs_focus,
-            &mut self.browser_find_needs_focus,
+            &mut url_focus,
+            &mut find_focus,
         );
+        self.browser_url_needs_focus |= url_focus;
+        self.browser_find_needs_focus |= find_focus;
         self.apply_browser_view_actions(ui.ctx(), output.actions);
-        if let (Some(tab_id), Some(rect)) = (output.active_tab_id, output.viewport_rect) {
-            if let Some(tab) = self.browser.active() {
-                if tab.current_url != "about:blank" {
-                    let target = if let Some(path) = &tab.local_html_path {
-                        WebViewTarget::File(path.clone())
-                    } else {
-                        WebViewTarget::Url(tab.current_url.clone())
-                    };
-                    self.frame_webview_request = Some(FrameWebViewRequest {
-                        tab_id,
-                        rect,
-                        target,
-                        zoom: f64::from(tab.zoom),
-                        local_preview: false,
-                    });
-                }
+        if let (Some(tab), Some(rect)) = (self.browser.active(), output.viewport_rect) {
+            if tab.current_url != "about:blank" {
+                let target = if let Some(path) = &tab.local_html_path {
+                    WebViewTarget::File(path.clone())
+                } else {
+                    WebViewTarget::Url(tab.current_url.clone())
+                };
+                self.frame_webview_requests.push(FrameWebViewRequest {
+                    tab_id: id,
+                    rect,
+                    target,
+                    zoom: f64::from(tab.zoom),
+                    local_preview: false,
+                    find_open: tab.find_open,
+                });
             }
         }
     }
@@ -123,29 +220,6 @@ impl OperonApp {
     ) {
         for action in actions {
             match action {
-                BrowserViewAction::SelectTab(idx) => {
-                    if let Some(old_id) = self.browser.active().map(|t| t.id) {
-                        if self
-                            .browser
-                            .select_tab(idx)
-                            .is_some_and(|new_id| new_id != old_id)
-                        {
-                            sys::webview_hide_all();
-                        }
-                    } else {
-                        let _ = self.browser.select_tab(idx);
-                    }
-                }
-                BrowserViewAction::NewTab => {
-                    sys::webview_hide_all();
-                    let _ = self.browser.new_tab(None);
-                    self.browser_url_needs_focus = true;
-                }
-                BrowserViewAction::CloseTab(id) => {
-                    self.browser.close_tab(id);
-                    self.webview_loaded_targets.remove(&id);
-                    sys::webview_destroy(id);
-                }
                 BrowserViewAction::Navigate(raw) => {
                     self.browser_navigate_to(ctx, &raw);
                 }
@@ -404,7 +478,8 @@ impl OperonApp {
                 let _ = sys::webview_ensure_and_sync(tab_id, ui.ctx(), sys::WebViewCommand::Reload);
             }
             if secondary_button(ui, tr("ブラウザで表示")).clicked() {
-                self.open_local_html_in_operon_browser(path);
+                let project = self.open_documents[index].project;
+                self.open_local_html_in_operon_browser(Some(project), path);
             }
             if secondary_button(ui, tr("既定のブラウザで開く")).clicked() {
                 let owned = path.to_path_buf();
@@ -441,15 +516,21 @@ impl OperonApp {
             WebViewTarget::Html { hash, .. } => *hash,
             _ => super::file_viewer::hash_text_content(source),
         };
-        self.frame_webview_request = Some(FrameWebViewRequest {
-            tab_id,
-            rect,
-            target,
-            zoom: 1.0,
-            local_preview: true,
-        });
+        // A native view is a child of the main window; a file's own window
+        // shows the text instead of laying the view over the main one.
+        let in_main_window = ui.ctx().viewport_id() == egui::ViewportId::ROOT;
+        if in_main_window {
+            self.frame_webview_requests.push(FrameWebViewRequest {
+                tab_id,
+                rect,
+                target,
+                zoom: 1.0,
+                local_preview: true,
+                find_open: false,
+            });
+        }
 
-        if !self.last_native_webview_active {
+        if !in_main_window || !self.visible_webviews.contains(&tab_id) {
             type HtmlSummary = (Option<String>, String, Vec<(String, String)>);
             thread_local! {
                 static HTML_SUMMARY_CACHE: std::cell::RefCell<HashMap<Uuid, (u64, HtmlSummary)>> =
@@ -514,7 +595,8 @@ impl OperonApp {
                                 }
                             }
                             if let Some(href) = open_url_target {
-                                self.open_url_in_operon_browser(&href);
+                                let project = self.open_documents[index].project;
+                                self.open_url_in_operon_browser(Some(project), &href);
                             }
                         }
                     });
@@ -554,92 +636,71 @@ impl OperonApp {
                 || (toast_visible && rect.intersects(toast_area))
         };
 
-        // 1. WebView overlay lifecycle
-        if let Some(req) = self.frame_webview_request.take() {
-            if rect_occluded(req.rect) {
-                sys::webview_hide_all();
-                self.last_native_webview_active = false;
-            } else {
-                if self.last_visible_webview_tab != Some(req.tab_id) {
-                    sys::webview_hide_all();
-                }
-                sys::webview_set_local_preview(req.tab_id, req.local_preview);
-                let target_sig = webview_target_signature(&req.target);
-                let needs_load = self
-                    .webview_loaded_targets
-                    .get(&req.tab_id)
-                    .is_none_or(|prev| prev != &target_sig);
-                if needs_load {
-                    match &req.target {
-                        WebViewTarget::Url(u) => {
-                            let _ = sys::webview_ensure_and_sync(
-                                req.tab_id,
-                                ctx,
-                                sys::WebViewCommand::LoadUrl(u),
-                            );
-                        }
-                        WebViewTarget::File(p) => {
-                            let _ = sys::webview_ensure_and_sync(
-                                req.tab_id,
-                                ctx,
-                                sys::WebViewCommand::LoadFile(p),
-                            );
-                        }
-                        WebViewTarget::Html {
-                            source, base_url, ..
-                        } => {
-                            let _ = sys::webview_ensure_and_sync(
-                                req.tab_id,
-                                ctx,
-                                sys::WebViewCommand::LoadHtml {
-                                    html: source,
-                                    base_url: base_url.as_deref(),
-                                },
-                            );
-                        }
-                    }
-                    self.webview_loaded_targets.insert(req.tab_id, target_sig);
-                }
-                let find_open = self.page == Page::Browser
-                    && self
-                        .browser
-                        .active()
-                        .is_some_and(|t| t.id == req.tab_id && t.find_open);
-                let _ = sys::webview_ensure_and_sync(
-                    req.tab_id,
-                    ctx,
-                    sys::WebViewCommand::SetFindOpen(find_open),
-                );
-                let _ = sys::webview_ensure_and_sync(
-                    req.tab_id,
-                    ctx,
-                    sys::WebViewCommand::SetZoom(req.zoom),
-                );
-                let snap = sys::webview_ensure_and_sync(
-                    req.tab_id,
-                    ctx,
-                    sys::WebViewCommand::SyncViewport {
-                        visible: true,
-                        rect: req.rect,
+        // 1. WebView overlay lifecycle: one native view per page on screen,
+        // as a split can show several.
+        let mut requests = std::mem::take(&mut self.frame_webview_requests);
+        requests.retain(|req| !rect_occluded(req.rect));
+        let hidden = self
+            .visible_webviews
+            .iter()
+            .filter(|id| requests.iter().all(|req| req.tab_id != **id))
+            .copied()
+            .collect::<Vec<_>>();
+        for tab_id in hidden {
+            self.visible_webviews.remove(&tab_id);
+            sys::webview_hide(tab_id, ctx);
+        }
+        for req in requests {
+            sys::webview_set_local_preview(req.tab_id, req.local_preview);
+            let target_sig = webview_target_signature(&req.target);
+            let needs_load = self
+                .webview_loaded_targets
+                .get(&req.tab_id)
+                .is_none_or(|prev| prev != &target_sig);
+            if needs_load {
+                let load = match &req.target {
+                    WebViewTarget::Url(u) => sys::WebViewCommand::LoadUrl(u),
+                    WebViewTarget::File(p) => sys::WebViewCommand::LoadFile(p),
+                    WebViewTarget::Html {
+                        source, base_url, ..
+                    } => sys::WebViewCommand::LoadHtml {
+                        html: source,
+                        base_url: base_url.as_deref(),
                     },
-                );
-                if snap.is_some() && (self.browser_url_needs_focus || self.browser_find_needs_focus)
-                {
+                };
+                let _ = sys::webview_ensure_and_sync(req.tab_id, ctx, load);
+                self.webview_loaded_targets.insert(req.tab_id, target_sig);
+            }
+            let _ = sys::webview_ensure_and_sync(
+                req.tab_id,
+                ctx,
+                sys::WebViewCommand::SetFindOpen(req.find_open),
+            );
+            let _ = sys::webview_ensure_and_sync(
+                req.tab_id,
+                ctx,
+                sys::WebViewCommand::SetZoom(req.zoom),
+            );
+            let snap = sys::webview_ensure_and_sync(
+                req.tab_id,
+                ctx,
+                sys::WebViewCommand::SyncViewport {
+                    visible: true,
+                    rect: req.rect,
+                },
+            );
+            if snap.is_some() {
+                self.visible_webviews.insert(req.tab_id);
+                if self.browser_url_needs_focus || self.browser_find_needs_focus {
                     let _ = sys::webview_ensure_and_sync(
                         req.tab_id,
                         ctx,
                         sys::WebViewCommand::FocusHost,
                     );
                 }
-                self.last_native_webview_active = snap.is_some();
-                self.last_visible_webview_tab = Some(req.tab_id);
+            } else {
+                self.visible_webviews.remove(&req.tab_id);
             }
-        } else {
-            if self.last_visible_webview_tab.is_some() || self.last_native_webview_active {
-                sys::webview_hide_all();
-            }
-            self.last_native_webview_active = false;
-            self.last_visible_webview_tab = None;
         }
 
         // 2. Media player overlay & active playback lifecycle

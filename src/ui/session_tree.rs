@@ -1215,6 +1215,9 @@ impl PaneLayout {
 pub(crate) enum WorkspaceTab {
     Session(Uuid),
     Document(DocumentId),
+    /// An HTML file or web page (change 465). It was a page of its own, away
+    /// from the session that wrote it.
+    Browser(BrowserTabId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1376,18 +1379,18 @@ impl WorkspaceTabs {
             .flat_map(|group| group.tabs.iter())
             .filter_map(|tab| match tab {
                 WorkspaceTab::Session(id) => Some(*id),
-                WorkspaceTab::Document(_) => None,
+                WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
             })
     }
 
     /// Puts each group's session tabs in `key`'s order among the slots
-    /// session tabs already hold, so a document tab stays where it is and the
+    /// session tabs already hold, so any other tab stays where it is and the
     /// front tab stays in front (change 285). An insertion sort over those
     /// slots: it allocates nothing, and a group holds tens of tabs at most.
     pub(crate) fn arrange<K: Ord>(&mut self, key: impl Fn(Uuid) -> K) {
         let session = |tab: &WorkspaceTab| match tab {
             WorkspaceTab::Session(id) => Some(*id),
-            WorkspaceTab::Document(_) => None,
+            WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
         };
         for group in &mut self.groups {
             let front = group.tabs.get(group.active).cloned();
@@ -1604,8 +1607,8 @@ impl WorkspaceTabs {
 
     /// This project's tabs as a relaunch keeps them.
     /// A group's front tab is kept as its place among the group's sessions; a
-    /// group that holds only documents is left out, and its pane with it, the
-    /// way closing its last tab would.
+    /// group that holds no session is left out, and its pane with it, the way
+    /// closing its last tab would.
     pub(crate) fn to_saved(&self, project: Uuid, selected: Option<Uuid>) -> SavedWorkspace {
         let groups = self
             .groups
@@ -1616,7 +1619,7 @@ impl WorkspaceTabs {
                     .iter()
                     .filter_map(|tab| match tab {
                         WorkspaceTab::Session(id) => Some(*id),
-                        WorkspaceTab::Document(_) => None,
+                        WorkspaceTab::Document(_) | WorkspaceTab::Browser(_) => None,
                     })
                     .collect::<Vec<_>>();
                 let active = match group.tabs.get(group.active) {

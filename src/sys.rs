@@ -1342,6 +1342,7 @@ pub(crate) struct WebViewSnapshot {
     pub(crate) estimated_progress: f64,
     pub(crate) find_matches: Option<(usize, usize)>,
     pub(crate) error: Option<String>,
+    pub(crate) has_keyboard: bool,
 }
 
 #[allow(dead_code)]
@@ -1480,6 +1481,23 @@ pub(crate) fn webview_poll_snapshot(tab_id: Uuid) -> Option<WebViewSnapshot> {
         },
     ));
     out
+}
+
+/// Takes one page's native view off the window; the others stay.
+pub(crate) fn webview_hide(tab_id: Uuid, ctx: &egui::Context) {
+    let _ = webview_ensure_and_sync(
+        tab_id,
+        ctx,
+        WebViewCommand::SyncViewport {
+            visible: false,
+            rect: egui::Rect::NOTHING,
+        },
+    );
+}
+
+/// Whether the keyboard is in this page's native view.
+pub(crate) fn webview_has_keyboard(tab_id: Uuid) -> bool {
+    webview_poll_snapshot(tab_id).is_some_and(|snapshot| snapshot.has_keyboard)
 }
 
 #[allow(dead_code)]
@@ -2057,19 +2075,17 @@ unsafe extern "C" fn overlay_can_become_key(_self: *mut c_void, _sel: *mut c_voi
     true
 }
 
-unsafe extern "C" fn overlay_perform_key_equivalent(
-    _self: *mut c_void,
-    _sel: *mut c_void,
-    event: *mut c_void,
+/// Whether a press inside a native view is Operon's rather than the page's:
+/// the chords of `handle_app_shortcuts` that matter beside a page, and Esc
+/// while its find bar is open.
+pub(crate) fn overlay_key_is_operons(
+    key: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+    find_open: bool,
 ) -> bool {
-    if event.is_null() {
-        return false;
-    }
-    let stroke = key_stroke_of(event);
-    let mods = stroke.modifiers;
-    let is_operon_shortcut = (mods.command
-        && matches!(
-            stroke.key,
+    if modifiers.command {
+        return matches!(
+            key,
             Some(
                 egui::Key::K
                     | egui::Key::L
@@ -2079,19 +2095,42 @@ unsafe extern "C" fn overlay_perform_key_equivalent(
                     | egui::Key::T
                     | egui::Key::OpenBracket
                     | egui::Key::CloseBracket
+                    | egui::Key::OpenCurlyBracket
+                    | egui::Key::CloseCurlyBracket
                     | egui::Key::Comma
                     | egui::Key::Num1
                     | egui::Key::Num2
                     | egui::Key::Num3
                     | egui::Key::Num4
             )
-        ))
-        || (!mods.command
-            && !mods.ctrl
-            && !mods.alt
-            && stroke.key == Some(egui::Key::Escape)
-            && WEB_FIND_OPEN.load(Ordering::Relaxed));
-    if is_operon_shortcut {
+        );
+    }
+    if modifiers.ctrl {
+        // ⌃Tab and ⌃⇧Tab step through the row the page is a tab of.
+        return !modifiers.alt && key == Some(egui::Key::Tab);
+    }
+    !modifiers.alt && find_open && key == Some(egui::Key::Escape)
+}
+
+unsafe extern "C" fn overlay_perform_key_equivalent(
+    this: *mut c_void,
+    _sel: *mut c_void,
+    event: *mut c_void,
+) -> bool {
+    if event.is_null() {
+        return false;
+    }
+    let stroke = key_stroke_of(event);
+    let find_open = WEBVIEW_SLOTS
+        .try_with(|cell| {
+            cell.try_borrow().is_ok_and(|slots| {
+                slots
+                    .values()
+                    .any(|slot| slot.overlay_window == this && slot.find_open)
+            })
+        })
+        .unwrap_or(false);
+    if overlay_key_is_operons(stroke.key, stroke.modifiers, find_open) {
         if let Some((parent_win, parent_content)) = find_parent_winit_window() {
             let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
             let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
@@ -2205,7 +2244,6 @@ std::thread_local! {
         std::cell::RefCell::new(HashMap::new());
 }
 
-static WEB_FIND_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WEB_FIND_STATE: std::sync::Mutex<Option<(Uuid, bool)>> = std::sync::Mutex::new(None);
 static WEB_FIND_CTX: std::sync::Mutex<Option<egui::Context>> = std::sync::Mutex::new(None);
 
@@ -2672,7 +2710,6 @@ unsafe fn hide_webview_slot(
         return;
     }
     slot.visible = false;
-    WEB_FIND_OPEN.store(false, Ordering::Relaxed);
     let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
     let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
     if let Some((parent_win, parent_content)) = parent_info {
@@ -2760,7 +2797,6 @@ unsafe fn webview_sync_impl(
                                 );
                                 slot.visible = true;
                             }
-                            WEB_FIND_OPEN.store(slot.find_open, Ordering::Relaxed);
                         }
                     }
                     WebViewCommand::LoadUrl(url) => {
@@ -2891,9 +2927,6 @@ unsafe fn webview_sync_impl(
                     }
                     WebViewCommand::SetFindOpen(open) => {
                         slot.find_open = open;
-                        if slot.visible {
-                            WEB_FIND_OPEN.store(open, Ordering::Relaxed);
-                        }
                     }
                     WebViewCommand::FocusHost => {
                         if let Some((parent_win, parent_content)) = parent_info {
@@ -2941,6 +2974,12 @@ unsafe fn webview_poll_impl(tab_id: Uuid) -> Option<WebViewSnapshot> {
                         }
                     }
                 }
+                let is_key: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
+                slot.snapshot.has_keyboard = slot.visible
+                    && is_key(
+                        slot.overlay_window,
+                        sel_registerName(c"isKeyWindow".as_ptr()),
+                    );
                 out = Some(slot.snapshot.clone());
             }
         }

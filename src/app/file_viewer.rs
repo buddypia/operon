@@ -254,8 +254,7 @@ impl OperonApp {
             _ => None,
         };
         if let Some(tab_id) = prev_html_tab_id {
-            self.webview_loaded_targets.remove(&tab_id);
-            sys::webview_destroy(tab_id);
+            self.forget_webview(tab_id);
         }
         if let Some(RichViewerUiState::Media(m)) = self.rich_viewer_states.remove(&doc_id) {
             sys::media_player_stop(m.controller.tab_id);
@@ -518,8 +517,7 @@ impl OperonApp {
     pub(crate) fn on_document_closed_cleanup(&mut self, document: &DocumentId) {
         if let Some(idx) = self.document_index(document) {
             if let Some(RichDocumentState::Html { tab_id, .. }) = &self.open_documents[idx].rich {
-                self.webview_loaded_targets.remove(tab_id);
-                sys::webview_destroy(*tab_id);
+                self.forget_webview(*tab_id);
             }
         }
         if let Some(RichViewerUiState::Media(m)) = self.rich_viewer_states.remove(document) {
@@ -880,7 +878,8 @@ impl OperonApp {
                 };
                 if let Some(SvgViewerAction::OpenInOperonBrowser) = action {
                     let full = self.open_documents[index].absolute();
-                    self.open_local_html_in_operon_browser(&full);
+                    let project = self.open_documents[index].project;
+                    self.open_local_html_in_operon_browser(Some(project), &full);
                 }
             }
             RichDocumentState::Html { path, tab_id } => {

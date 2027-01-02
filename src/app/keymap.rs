@@ -706,7 +706,6 @@ impl OperonApp {
                 ("page.home", Page::Home),
                 ("page.projects", Page::Project),
                 ("page.sessions", Page::Sessions),
-                ("page.browser", Page::Browser),
                 ("page.settings", Page::Settings),
             ] {
                 if self.chord_pressed(ctx, action) {
@@ -719,26 +718,27 @@ impl OperonApp {
                     }
                 }
             }
-            if self.page == Page::Browser && !self.dialog_is_open() {
+            // It has no page of its own: it opens as a tab (change 465).
+            if self.chord_pressed(ctx, "page.browser") {
+                self.open_blank_browser_tab();
+            }
+            let front = (!self.dialog_is_open())
+                .then(|| self.focus_front_browser_tab())
+                .flatten();
+            if let Some(id) = front {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
                     self.browser_url_needs_focus = true;
-                    if let Some(id) = self.browser.active().map(|t| t.id) {
-                        let _ =
-                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
-                    }
+                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
                 }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
                     self.browser.open_find();
                     self.browser_find_needs_focus = true;
-                    if let Some(id) = self.browser.active().map(|t| t.id) {
-                        let _ = sys::webview_ensure_and_sync(
-                            id,
-                            ctx,
-                            sys::WebViewCommand::SetFindOpen(true),
-                        );
-                        let _ =
-                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
-                    }
+                    let _ = sys::webview_ensure_and_sync(
+                        id,
+                        ctx,
+                        sys::WebViewCommand::SetFindOpen(true),
+                    );
+                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::FocusHost);
                 }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
                     self.browser_reload(ctx);
@@ -755,15 +755,12 @@ impl OperonApp {
                 }
                 if self.browser.active().is_some_and(|t| t.find_open) && take_escape(ctx) {
                     self.browser.close_find();
-                    if let Some(id) = self.browser.active().map(|t| t.id) {
-                        let _ = sys::webview_ensure_and_sync(
-                            id,
-                            ctx,
-                            sys::WebViewCommand::SetFindOpen(false),
-                        );
-                        let _ =
-                            sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::ClearFind);
-                    }
+                    let _ = sys::webview_ensure_and_sync(
+                        id,
+                        ctx,
+                        sys::WebViewCommand::SetFindOpen(false),
+                    );
+                    let _ = sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::ClearFind);
                 }
             }
         }

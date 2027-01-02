@@ -914,7 +914,7 @@ reads it too) or `.operon/prompts/<slug>.md`.
 | ⌘N | **New session** | |
 | ⌘J | Next session that needs you | Longest wait first; the keyboard goes to its terminal. The toolbar's **Needs you N** does the same |
 | ⌥⌘B | Show or hide the side panel | |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 | **Home** / **Open project** / **Sessions** / **Browser** | ⌘2 opens the chosen project's detail in the middle of the Sessions page |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | **Home** / **Open project** / **Sessions** / **Browser** | ⌘2 opens the chosen project's detail in the middle of the Sessions page. ⌘4 opens an empty web page as a tab beside the sessions |
 | ⌘, | **Settings** | |
 | ⌘O | Choose a project folder | |
 | ⌘F | Find in the terminal | Enter = next, ⇧Enter = previous, Esc closes. Nothing typed reaches the agent |
