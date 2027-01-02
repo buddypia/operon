@@ -1,5 +1,5 @@
 # Evidence for change 469: visual UI element/region selection & agent code-editing.
-digest: "f2c5de8bdfdece10"
+digest: "c450b4594c51e1bc"
 
 obligations:
   - R1 empirical-test :: cargo test --locked visual_469_browser_inspector_parses_react18_react19_and_region_payloads

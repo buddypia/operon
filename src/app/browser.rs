@@ -138,7 +138,7 @@ fn join_root_relative(root: &Path, relative: &str) -> PathBuf {
 impl OperonApp {
     /// Whose tab row a page opens in when nothing else says: the one
     /// 「空のターミナルを開く」 uses, else the first project there is.
-    fn browser_project(&self) -> Option<Uuid> {
+    pub(crate) fn browser_project(&self) -> Option<Uuid> {
         self.workspace_pane_place(None)
             .map(|(project, _)| project.id)
             .or_else(|| {
@@ -2742,7 +2742,7 @@ impl OperonApp {
             || self.command_palette_open
             || self.usage_popover_open
             || self.is_any_drag_active()
-            || self.terminal_path_menu.is_some()
+            || self.terminal_link_menu_open()
             || self.terminal_context_menu.is_some()
             || egui::Popup::is_any_open(ctx)
             || pointer_dragging

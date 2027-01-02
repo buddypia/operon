@@ -1123,8 +1123,7 @@ fn report_mouse(
                     || tracker
                         .window_focused_at
                         .is_some_and(|at| now - at < WINDOW_CLICK_SECONDS);
-                let on_path_link =
-                    matches!(paint.hovered_target, Some(TerminalTargetKind::Path { .. }));
+                let on_link = paint.hovered_target.is_some();
                 let press = if !takes_press
                     || modifiers.alt
                     || modifiers.command
@@ -1132,7 +1131,7 @@ fn report_mouse(
                     || (shift && engine.has_selection())
                 {
                     Press::Pane { shift }
-                } else if shift || only_focuses || on_path_link {
+                } else if shift || only_focuses || on_link {
                     Press::Undecided { shift, cell: at }
                 } else {
                     engine.clear_selection();
@@ -1408,7 +1407,7 @@ pub(crate) fn handle_terminal_grid_interaction(
             }
             let plain_click = !has_open_modifier && !shift && !modifiers.ctrl && !modifiers.alt;
             if plain_click {
-                if let Some(kind @ TerminalTargetKind::Path { .. }) = paint.hovered_target.clone() {
+                if let Some(kind) = paint.hovered_target.clone() {
                     let streak = click_tracker.advance_streak(pos, Instant::now());
                     let is_single = streak == 1
                         && !terminal_response.double_clicked()

@@ -1130,8 +1130,10 @@ pub(crate) struct OperonApp {
     pub(crate) editor_focus_line: Option<usize>,
     /// Files per project that have had individual hunks staged via the diff pane.
     pub(crate) hunk_staged_files: HashMap<Uuid, HashSet<String>>,
-    /// A right-click on a resolved path, and which session it came from.
+    /// A click or right-click on a resolved path, and which session it came from.
     pub(crate) terminal_path_menu: Option<(Uuid, PathBuf)>,
+    /// A click or right-click on a URL link, and which session it came from.
+    pub(crate) terminal_url_menu: Option<(Uuid, String)>,
     /// Where the pointer was when `terminal_path_menu` was opened: the menu is
     /// drawn there, beside the path it is about.
     pub(crate) terminal_path_menu_at: Option<egui::Pos2>,
@@ -1844,6 +1846,7 @@ impl OperonApp {
             editor_focus_line: None,
             hunk_staged_files: HashMap::new(),
             terminal_path_menu: None,
+            terminal_url_menu: None,
             terminal_path_menu_at: None,
             terminal_path_menu_line: None,
             terminal_path_menu_just_opened: false,
@@ -7505,7 +7508,9 @@ impl OperonApp {
             self.unresolved_paths.clear();
             self.resolved_paths_session = None;
         }
-        if self.terminal_path_menu.as_ref().map(|(id, _)| *id) == Some(session_id) {
+        if self.terminal_path_menu.as_ref().map(|(id, _)| *id) == Some(session_id)
+            || self.terminal_url_menu.as_ref().map(|(id, _)| *id) == Some(session_id)
+        {
             self.clear_terminal_path_menu();
         }
     }
