@@ -206,6 +206,7 @@ impl OperonApp {
     pub(crate) fn forget_webview(&mut self, tab_id: Uuid) {
         self.webview_loaded_targets.remove(&tab_id);
         self.visible_webviews.remove(&tab_id);
+        crate::viewer::browser_inspector::clear_snapshot_writes(tab_id);
         sys::webview_destroy(tab_id);
     }
 
@@ -1298,6 +1299,7 @@ impl OperonApp {
             ports,
             bookmarks: &bookmarks_snapshot,
             recent_outputs,
+            ..BrowserTabViewContext::default()
         };
 
         let mut pane_ui = parent.new_child(
@@ -1697,6 +1699,15 @@ impl OperonApp {
                         }
                     }
                 }
+                BrowserViewAction::SetVisualMode(_)
+                | BrowserViewAction::ToggleMotionFreeze
+                | BrowserViewAction::ToggleAttachScreenshot
+                | BrowserViewAction::RemoveVisualItem(_)
+                | BrowserViewAction::ClearVisualQueue
+                | BrowserViewAction::UpdateVisualInstruction(_)
+                | BrowserViewAction::SelectVisualTargetAgent(_)
+                | BrowserViewAction::CopyVisualPrompt
+                | BrowserViewAction::SendVisualPrompt => {}
             }
         }
     }
@@ -1918,6 +1929,20 @@ impl OperonApp {
         }
         // ⌘L and ⌘F are for the tab in front, not for one beside it in a split.
         let front = self.workspace.active() == Some(&WorkspaceTab::Browser(id));
+        self.poll_browser_visual_events(ui.ctx(), id, front);
+        let agent_options: Vec<(Uuid, String)> = self
+            .browser
+            .active()
+            .map(|tab| tab.project)
+            .map(|pid| {
+                self.store
+                    .sessions
+                    .iter()
+                    .filter(|s| s.project_id == pid && self.has_an_agent(s))
+                    .map(|s| (s.id, session_title(s)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut url_focus = front && std::mem::take(&mut self.browser_url_needs_focus);
         let mut find_focus = front && std::mem::take(&mut self.browser_find_needs_focus);
         let native_visible = self.visible_webviews.contains(&id);
@@ -1925,6 +1950,7 @@ impl OperonApp {
         let view_ctx = BrowserTabViewContext {
             is_hub: false,
             ports: &ports,
+            agent_options: &agent_options,
             ..BrowserTabViewContext::default()
         };
         let output = {
@@ -2082,6 +2108,76 @@ impl OperonApp {
                 | BrowserViewAction::OpenBesideSession
                 | BrowserViewAction::OpenLocalInEditor(_)
                 | BrowserViewAction::OpenStartOutput(_) => {}
+                BrowserViewAction::SetVisualMode(mode) => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        let id = tab.id;
+                        tab.visual.mode = mode;
+                        if mode == crate::viewer::browser_inspector::VisualSelectionMode::Off {
+                            tab.visual.hovered = None;
+                        }
+                        self.sync_browser_visual_js(ctx, id);
+                    }
+                }
+                BrowserViewAction::ToggleMotionFreeze => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        let id = tab.id;
+                        tab.visual.motion_frozen = !tab.visual.motion_frozen;
+                        self.sync_browser_visual_js(ctx, id);
+                    }
+                }
+                BrowserViewAction::ToggleAttachScreenshot => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        tab.visual.attach_screenshot = !tab.visual.attach_screenshot;
+                    }
+                }
+                BrowserViewAction::RemoveVisualItem(idx) => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        if idx < tab.visual.queue.len() {
+                            let removed = tab.visual.queue.remove(idx);
+                            tab.visual.pending_snapshots.remove(&removed.item_id);
+                            if tab.visual.queue.is_empty() {
+                                tab.visual.pending_send_after_snapshot = false;
+                            }
+                        }
+                    }
+                }
+                BrowserViewAction::ClearVisualQueue => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        tab.visual.clear_queue();
+                        tab.visual.instruction.clear();
+                    }
+                }
+                BrowserViewAction::UpdateVisualInstruction(text) => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        tab.visual.instruction = text;
+                    }
+                }
+                BrowserViewAction::SelectVisualTargetAgent(session_id) => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        tab.visual.target_session = session_id;
+                    }
+                }
+                BrowserViewAction::CopyVisualPrompt => {
+                    if let Some(tab) = self.browser.active() {
+                        let prompt = self.browser_visual_prompt_text(tab);
+                        ctx.copy_text(prompt);
+                        self.notice_briefly(tr("UI コンテキストをコピーしました。"));
+                    }
+                }
+                BrowserViewAction::SendVisualPrompt => {
+                    if let Some(tab) = self.browser.active_mut() {
+                        let id = tab.id;
+                        if tab.visual.queue.is_empty() || tab.visual.instruction.trim().is_empty() {
+                            continue;
+                        }
+                        if tab.visual.attach_screenshot && !tab.visual.pending_snapshots.is_empty()
+                        {
+                            tab.visual.pending_send_after_snapshot = true;
+                        } else {
+                            self.dispatch_browser_visual_prompt(id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2112,6 +2208,276 @@ impl OperonApp {
         self.browser.zoom_reset();
         if let Some(tab) = self.browser.active() {
             let _ = sys::webview_ensure_and_sync(tab.id, ctx, sys::WebViewCommand::SetZoom(1.0));
+        }
+    }
+
+    fn sync_browser_visual_js(&mut self, ctx: &egui::Context, id: BrowserTabId) {
+        let Some((current_url, mode, motion_frozen)) = self
+            .browser
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.current_url.clone(), t.visual.mode, t.visual.motion_frozen))
+        else {
+            return;
+        };
+        if current_url == "about:blank" {
+            return;
+        }
+        let mode_str = match mode {
+            crate::viewer::browser_inspector::VisualSelectionMode::Off => "off",
+            crate::viewer::browser_inspector::VisualSelectionMode::Element => "element",
+            crate::viewer::browser_inspector::VisualSelectionMode::Region => "region",
+        };
+        let freeze_str = if motion_frozen { "true" } else { "false" };
+        let script = format!(
+            "{}\nwindow.__operonVisualSetMode && window.__operonVisualSetMode(\"{mode_str}\");\nwindow.__operonVisualSetFreeze && window.__operonVisualSetFreeze({freeze_str});",
+            crate::viewer::browser_inspector::BROWSER_INSPECTOR_JS
+        );
+        if sys::webview_ensure_and_sync(id, ctx, sys::WebViewCommand::EvaluateJs(&script)).is_some()
+        {
+            if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                tab.visual.last_injected_url = Some(current_url);
+            }
+        }
+    }
+
+    pub(crate) fn poll_browser_visual_events(
+        &mut self,
+        ctx: &egui::Context,
+        id: BrowserTabId,
+        front: bool,
+    ) {
+        let reinject_needed = self
+            .browser
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .is_some_and(|tab| {
+                let load_finished = tab.visual.was_loading && !tab.is_loading;
+                tab.visual.was_loading = tab.is_loading;
+                let active_visual = tab.visual.mode
+                    != crate::viewer::browser_inspector::VisualSelectionMode::Off
+                    || tab.visual.motion_frozen;
+                let url_changed = tab.current_url != "about:blank"
+                    && tab.visual.last_injected_url.as_deref() != Some(tab.current_url.as_str());
+                active_visual
+                    && tab.current_url != "about:blank"
+                    && !tab.is_loading
+                    && (load_finished || url_changed)
+            });
+        if reinject_needed {
+            self.sync_browser_visual_js(ctx, id);
+        }
+
+        let mut needs_js_sync = false;
+        for raw in sys::webview_take_visual_messages(id) {
+            let Some(event) = crate::viewer::browser_inspector::parse_browser_inspector_event(&raw)
+            else {
+                continue;
+            };
+            match event {
+                crate::viewer::browser_inspector::BrowserInspectorEvent::Ready => {
+                    needs_js_sync = true;
+                }
+                crate::viewer::browser_inspector::BrowserInspectorEvent::Hover(payload) => {
+                    if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.visual.hovered = Some(payload);
+                    }
+                }
+                crate::viewer::browser_inspector::BrowserInspectorEvent::Select(payload)
+                | crate::viewer::browser_inspector::BrowserInspectorEvent::Region(payload) => {
+                    let pushed = self
+                        .browser
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == id)
+                        .map(|tab| {
+                            let item_id = tab.visual.push_payload(payload.clone());
+                            (item_id, tab.visual.attach_screenshot, tab.zoom)
+                        });
+                    match pushed {
+                        Some((Some(item_id), true, zoom)) => {
+                            let z = zoom.max(0.1);
+                            let min_x = payload.rect.x * z;
+                            let min_y = payload.rect.y * z;
+                            let max_x = (payload.rect.x + payload.rect.width) * z;
+                            let max_y = (payload.rect.y + payload.rect.height) * z;
+                            let x0 = min_x.max(0.0);
+                            let y0 = min_y.max(0.0);
+                            let w = (max_x - x0).max(1.0);
+                            let h = (max_y - y0).max(1.0);
+                            let snap_rect =
+                                egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(w, h));
+                            if sys::webview_ensure_and_sync(
+                                id,
+                                ctx,
+                                sys::WebViewCommand::CaptureSnapshot {
+                                    request_id: item_id,
+                                    rect: Some(snap_rect),
+                                },
+                            )
+                            .is_some()
+                            {
+                                if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id)
+                                {
+                                    tab.visual.pending_snapshots.insert(item_id, Instant::now());
+                                }
+                            }
+                        }
+                        Some((None, _, _)) => {
+                            self.notice_briefly(tf!(
+                                "選択できる項目は最大 {max} 件までです。",
+                                max = crate::viewer::browser_inspector::MAX_VISUAL_QUEUE_ITEMS
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                crate::viewer::browser_inspector::BrowserInspectorEvent::Escape => {
+                    if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.visual.mode =
+                            crate::viewer::browser_inspector::VisualSelectionMode::Off;
+                        tab.visual.hovered = None;
+                    }
+                    needs_js_sync = true;
+                }
+            }
+        }
+        if needs_js_sync {
+            self.sync_browser_visual_js(ctx, id);
+        }
+
+        let visual_active = self
+            .browser
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| {
+                !t.find_open
+                    && t.visual.mode != crate::viewer::browser_inspector::VisualSelectionMode::Off
+            });
+        if front
+            && visual_active
+            && !self.dialog_is_open()
+            && !self.command_palette_open
+            && !self.usage_popover_open
+            && take_escape(ctx)
+        {
+            if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                tab.visual.mode = crate::viewer::browser_inspector::VisualSelectionMode::Off;
+                tab.visual.hovered = None;
+            }
+            self.sync_browser_visual_js(ctx, id);
+        }
+
+        for (item_id, res) in sys::webview_take_snapshot_results(id) {
+            match res {
+                Ok(png_bytes) => {
+                    crate::viewer::browser_inspector::queue_snapshot_write(
+                        id,
+                        item_id,
+                        png_bytes,
+                        Some(ctx),
+                    );
+                }
+                Err(_) => {
+                    if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.visual.attach_snapshot_path(item_id, None);
+                    }
+                }
+            }
+        }
+        for (item_id, res) in crate::viewer::browser_inspector::poll_snapshot_writes(id) {
+            if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                tab.visual.attach_snapshot_path(item_id, res.ok());
+            }
+        }
+
+        let ready_to_send = self
+            .browser
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .is_some_and(|tab| {
+                tab.visual.prune_timed_out_snapshots(Instant::now());
+                if tab.visual.pending_send_after_snapshot
+                    && !tab.visual.pending_snapshots.is_empty()
+                {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                if tab.visual.pending_send_after_snapshot && tab.visual.pending_snapshots.is_empty()
+                {
+                    tab.visual.pending_send_after_snapshot = false;
+                    true
+                } else {
+                    false
+                }
+            });
+        if ready_to_send {
+            self.dispatch_browser_visual_prompt(id);
+        }
+    }
+
+    fn browser_visual_prompt_text(&self, tab: &crate::viewer::browser::BrowserTab) -> String {
+        let target_title = if tab.current_url.is_empty() || tab.current_url == "about:blank" {
+            if tab.title.is_empty() {
+                "Browser"
+            } else {
+                tab.title.as_str()
+            }
+        } else {
+            tab.current_url.as_str()
+        };
+        crate::viewer::browser_inspector::format_visual_context_for_agent(
+            target_title,
+            &tab.visual.queue,
+            &tab.visual.instruction,
+        )
+    }
+
+    pub(crate) fn dispatch_browser_visual_prompt(&mut self, id: BrowserTabId) {
+        let Some(tab) = self.browser.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if tab.visual.queue.is_empty() || tab.visual.instruction.trim().is_empty() {
+            return;
+        }
+        let project_id = tab.project;
+        let selected_session = tab.visual.target_session;
+        let count = tab.visual.queue.len();
+        let msg = self.browser_visual_prompt_text(tab);
+
+        let target = selected_session
+            .and_then(|sid| {
+                self.store
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == sid && s.project_id == project_id && self.has_an_agent(s))
+            })
+            .or_else(|| self.diff_comment_target(project_id));
+
+        if let Some(target) = target {
+            let tid = target.id;
+            if let Some(refusal) = self.agent_send_refusal(tid) {
+                self.notice = Some(refusal.into());
+                return;
+            }
+            if let Some(tab) = self.browser.tabs.iter_mut().find(|t| t.id == id) {
+                tab.visual.clear_queue();
+                tab.visual.instruction.clear();
+            }
+            self.send_to_agent(tid, AgentSend::VisualContext { count }, move || msg);
+        } else {
+            self.open_project_session_setup(project_id);
+            self.goal_input = if self.goal_input.trim().is_empty() {
+                msg
+            } else {
+                format!("{}\n\n{msg}", self.goal_input)
+            };
+            self.notice = Some(
+                tr("このプロジェクトで動いているエージェントのセッションがありません。").into(),
+            );
         }
     }
 

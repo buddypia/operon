@@ -238,6 +238,10 @@ enum ViewerNativeAction<'a> {
         query: &'a str,
         out: &'a mut Option<Result<Vec<usize>>>,
     },
+    IosSimulatorAxTree {
+        device_name: &'a str,
+        out: &'a mut Option<Result<AxTreeResult>>,
+    },
     WebViewSync {
         tab_id: Uuid,
         ctx: &'a egui::Context,
@@ -1370,6 +1374,29 @@ pub(crate) enum WebViewCommand<'a> {
     SetFindOpen(bool),
     FocusHost,
     EvaluateJs(&'a str),
+    CaptureSnapshot {
+        request_id: u64,
+        rect: Option<egui::Rect>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct AxNodeRaw {
+    pub(crate) role: String,
+    pub(crate) title: Option<String>,
+    pub(crate) identifier: Option<String>,
+    pub(crate) value: Option<String>,
+    pub(crate) frame: [f32; 4],
+    pub(crate) children: Vec<AxNodeRaw>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct AxTreeResult {
+    pub(crate) trusted: bool,
+    pub(crate) content_bounds: Option<[f32; 4]>,
+    pub(crate) nodes: Vec<AxNodeRaw>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1515,6 +1542,38 @@ pub(crate) fn webview_destroy(tab_id: Uuid) {
 }
 
 #[allow(dead_code)]
+pub(crate) fn webview_take_visual_messages(tab_id: Uuid) -> Vec<String> {
+    VISUAL_JS_MESSAGES
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&tab_id))
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn webview_take_snapshot_results(
+    tab_id: Uuid,
+) -> Vec<(u64, std::result::Result<Vec<u8>, String>)> {
+    WEB_SNAPSHOT_RESULTS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&tab_id))
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn ios_simulator_ax_tree(device_name: &str) -> Result<AxTreeResult> {
+    let mut out = None;
+    let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
+        ViewerNativeAction::IosSimulatorAxTree {
+            device_name,
+            out: &mut out,
+        },
+    ))?;
+    out.unwrap_or_else(|| Err(anyhow!("ApplicationServices AX bridge unavailable")))
+}
+
+#[allow(dead_code)]
 pub(crate) fn media_probe_file(path: &Path) -> Result<MediaMetadata> {
     let mut out = None;
     let _ = dispatch_macos_notification_native(NativeNotificationAction::Viewer(
@@ -1632,6 +1691,11 @@ type MsgSendInitWithFrameConfig =
 type MsgSendInitWithContentRect =
     unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, usize, usize, bool) -> *mut c_void;
 type MsgSendSetFrameDisplay = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, bool);
+type MsgSendSetRect = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect);
+type MsgSendUsizePtr =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_void) -> *mut c_void;
+type MsgSendPtr = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const c_void;
+type MsgSendPidRet = unsafe extern "C" fn(*mut c_void, *mut c_void) -> libc::pid_t;
 type MsgSendAddChildWindow = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, isize);
 type MsgSendFindWithOpts =
     unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, usize) -> *mut c_void;
@@ -2247,6 +2311,333 @@ std::thread_local! {
 static WEB_FIND_STATE: std::sync::Mutex<Option<(Uuid, bool)>> = std::sync::Mutex::new(None);
 static WEB_FIND_CTX: std::sync::Mutex<Option<egui::Context>> = std::sync::Mutex::new(None);
 
+const VISUAL_HANDLER_NAME: &str = "operonVisual";
+const MAX_VISUAL_MESSAGES_PER_TAB: usize = 64;
+const MAX_SNAPSHOT_QUEUE: usize = 32;
+
+static VISUAL_JS_MESSAGES: std::sync::LazyLock<std::sync::Mutex<HashMap<Uuid, Vec<String>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+type SnapshotQueueItem = (Uuid, u64, Option<egui::Rect>, egui::Context);
+type SnapshotOutcome = (u64, std::result::Result<Vec<u8>, String>);
+
+struct WebSnapshotActive {
+    tab_id: Uuid,
+    request_id: u64,
+    ctx: egui::Context,
+    orphaned: bool,
+}
+
+static WEB_SNAPSHOT_QUEUE: std::sync::LazyLock<std::sync::Mutex<VecDeque<SnapshotQueueItem>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(VecDeque::new()));
+static WEB_SNAPSHOT_ACTIVE: std::sync::LazyLock<std::sync::Mutex<Option<WebSnapshotActive>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static WEB_SNAPSHOT_RESULTS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<Uuid, Vec<SnapshotOutcome>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[repr(C)]
+struct WebSnapshotBlock {
+    isa: *const c_void,
+    flags: libc::c_int,
+    reserved: libc::c_int,
+    invoke: unsafe extern "C" fn(*mut BlockLiteral, *mut c_void, *mut c_void),
+    descriptor: *const BlockDescriptor,
+}
+
+// SAFETY: `WebSnapshotBlock` holds immutable Objective-C `_NSConcreteGlobalBlock`
+// metadata, static descriptor, and stateless function pointer.
+unsafe impl Sync for WebSnapshotBlock {}
+
+static WEB_SNAPSHOT_BLOCK: WebSnapshotBlock = WebSnapshotBlock {
+    isa: &raw const _NSConcreteGlobalBlock,
+    flags: 1 << 28,
+    reserved: 0,
+    invoke: web_snapshot_completion_invoke,
+    descriptor: &BLOCK_DESCRIPTOR,
+};
+
+unsafe fn nsimage_to_png_bytes(image: *mut c_void) -> std::result::Result<Vec<u8>, String> {
+    if image.is_null() {
+        return Err(String::from("WKWebView snapshot returned nil image"));
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let tiff = msg_send_0(image, sel_registerName(c"TIFFRepresentation".as_ptr()));
+    if tiff.is_null() {
+        return Err(String::from("NSImage TIFFRepresentation returned nil"));
+    }
+    let cls_rep = objc_getClass(c"NSBitmapImageRep".as_ptr());
+    if cls_rep.is_null() {
+        return Err(String::from("NSBitmapImageRep unavailable"));
+    }
+    let rep = msg_send_1(
+        cls_rep,
+        sel_registerName(c"imageRepWithData:".as_ptr()),
+        tiff,
+    );
+    if rep.is_null() {
+        return Err(String::from(
+            "NSBitmapImageRep imageRepWithData returned nil",
+        ));
+    }
+    let cls_dict = objc_getClass(c"NSDictionary".as_ptr());
+    let empty_dict = msg_send_0(cls_dict, sel_registerName(c"dictionary".as_ptr()));
+    if empty_dict.is_null() {
+        return Err(String::from("NSDictionary dictionary returned nil"));
+    }
+    let rep_fn: MsgSendUsizePtr = std::mem::transmute(objc_msgSend as *const ());
+    // NSBitmapImageFileTypePNG = 4
+    let png_data = rep_fn(
+        rep,
+        sel_registerName(c"representationUsingType:properties:".as_ptr()),
+        4,
+        empty_dict,
+    );
+    if png_data.is_null() {
+        return Err(String::from("PNG representation returned nil"));
+    }
+    let bytes_fn: MsgSendPtr = std::mem::transmute(objc_msgSend as *const ());
+    let len_fn: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+    let ptr = bytes_fn(png_data, sel_registerName(c"bytes".as_ptr()));
+    let len = len_fn(png_data, sel_registerName(c"length".as_ptr()));
+    if ptr.is_null() || len == 0 || len > 64 * 1024 * 1024 {
+        return Err(String::from("Empty or oversized PNG data"));
+    }
+    Ok(std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec())
+}
+
+unsafe extern "C" fn web_snapshot_completion_invoke(
+    _block: *mut BlockLiteral,
+    image: *mut c_void,
+    error: *mut c_void,
+) {
+    let pool = objc_autoreleasePoolPush();
+    let active = WEB_SNAPSHOT_ACTIVE
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    if let Some(active) = active {
+        if !active.orphaned {
+            let result = if !error.is_null() {
+                let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+                let desc = nsstring_to_string(msg_send_0(
+                    error,
+                    sel_registerName(c"localizedDescription".as_ptr()),
+                ));
+                Err(if desc.is_empty() {
+                    String::from("WKWebView snapshot failed")
+                } else {
+                    desc
+                })
+            } else {
+                nsimage_to_png_bytes(image)
+            };
+            if let Ok(mut guard) = WEB_SNAPSHOT_RESULTS.lock() {
+                guard
+                    .entry(active.tab_id)
+                    .or_default()
+                    .push((active.request_id, result));
+            }
+            active.ctx.request_repaint();
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+    dispatch_next_web_snapshot_if_idle();
+}
+
+unsafe fn dispatch_next_web_snapshot_if_idle() {
+    loop {
+        let is_busy = WEB_SNAPSHOT_ACTIVE
+            .lock()
+            .is_ok_and(|guard| guard.is_some());
+        if is_busy {
+            return;
+        }
+        let next = WEB_SNAPSHOT_QUEUE
+            .lock()
+            .ok()
+            .and_then(|mut q| q.pop_front());
+        let Some((tab_id, request_id, rect_opt, ctx)) = next else {
+            return;
+        };
+
+        let webview_opt = WEBVIEW_SLOTS
+            .try_with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|map| map.get(&tab_id).map(|s| s.webview))
+            })
+            .ok()
+            .flatten();
+        let Some(wv) = webview_opt else {
+            continue;
+        };
+
+        let bounds = msg_send_rect(wv, sel_registerName(c"bounds".as_ptr()));
+        if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
+            if let Ok(mut guard) = WEB_SNAPSHOT_RESULTS.lock() {
+                guard
+                    .entry(tab_id)
+                    .or_default()
+                    .push((request_id, Err(String::from("WebView bounds empty"))));
+            }
+            ctx.request_repaint();
+            continue;
+        }
+
+        let snap_rect = match rect_opt {
+            Some(r) => {
+                let x = f64::from(r.min.x)
+                    .max(0.0)
+                    .min((bounds.size.width - 1.0).max(0.0));
+                let y = f64::from(r.min.y)
+                    .max(0.0)
+                    .min((bounds.size.height - 1.0).max(0.0));
+                let avail_w = (bounds.size.width - x).max(1.0);
+                let avail_h = (bounds.size.height - y).max(1.0);
+                let w = f64::from(r.width()).clamp(1.0, avail_w);
+                let h = f64::from(r.height()).clamp(1.0, avail_h);
+                CGRect {
+                    origin: CGPoint { x, y },
+                    size: CGSize {
+                        width: w,
+                        height: h,
+                    },
+                }
+            }
+            None => bounds,
+        };
+
+        let cls_sc = objc_getClass(c"WKSnapshotConfiguration".as_ptr());
+        let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+        let sel_take =
+            sel_registerName(c"takeSnapshotWithConfiguration:completionHandler:".as_ptr());
+        if cls_sc.is_null()
+            || !responds(
+                wv,
+                sel_registerName(c"respondsToSelector:".as_ptr()),
+                sel_take,
+            )
+        {
+            if let Ok(mut guard) = WEB_SNAPSHOT_RESULTS.lock() {
+                guard.entry(tab_id).or_default().push((
+                    request_id,
+                    Err(String::from("WKSnapshotConfiguration unavailable")),
+                ));
+            }
+            ctx.request_repaint();
+            continue;
+        }
+
+        let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+        let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+        let void2: MsgSendVoid2 = std::mem::transmute(objc_msgSend as *const ());
+        let sc_alloc = msg_send_0(cls_sc, sel_registerName(c"alloc".as_ptr()));
+        let sc = msg_send_0(sc_alloc, sel_registerName(c"init".as_ptr()));
+        if sc.is_null() {
+            if let Ok(mut guard) = WEB_SNAPSHOT_RESULTS.lock() {
+                guard.entry(tab_id).or_default().push((
+                    request_id,
+                    Err(String::from("Failed to allocate WKSnapshotConfiguration")),
+                ));
+            }
+            ctx.request_repaint();
+            continue;
+        }
+        let set_rect: MsgSendSetRect = std::mem::transmute(objc_msgSend as *const ());
+        set_rect(sc, sel_registerName(c"setRect:".as_ptr()), snap_rect);
+
+        if let Ok(mut active) = WEB_SNAPSHOT_ACTIVE.lock() {
+            *active = Some(WebSnapshotActive {
+                tab_id,
+                request_id,
+                ctx: ctx.clone(),
+                orphaned: false,
+            });
+        }
+        void2(
+            wv,
+            sel_take,
+            sc,
+            (&raw const WEB_SNAPSHOT_BLOCK).cast_mut().cast(),
+        );
+        void0(sc, sel_registerName(c"release".as_ptr()));
+        return;
+    }
+}
+
+unsafe extern "C" fn visual_script_message_received(
+    _self: *mut c_void,
+    _sel: *mut c_void,
+    _controller: *mut c_void,
+    message: *mut c_void,
+) {
+    if message.is_null() {
+        return;
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let is_kind: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+    let body = msg_send_0(message, sel_registerName(c"body".as_ptr()));
+    let cls_str = objc_getClass(c"NSString".as_ptr());
+    if body.is_null()
+        || cls_str.is_null()
+        || !is_kind(body, sel_registerName(c"isKindOfClass:".as_ptr()), cls_str)
+    {
+        return;
+    }
+    let webview = msg_send_0(message, sel_registerName(c"webView".as_ptr()));
+    if webview.is_null() {
+        return;
+    }
+    let json_str = nsstring_to_string(body);
+    let target = WEBVIEW_SLOTS
+        .try_with(|cell| {
+            cell.try_borrow().ok().and_then(|map| {
+                map.iter()
+                    .find(|(_, s)| s.webview == webview)
+                    .map(|(id, s)| (*id, s.ctx.clone()))
+            })
+        })
+        .ok()
+        .flatten();
+    if let Some((tab_id, ctx)) = target {
+        if let Ok(mut guard) = VISUAL_JS_MESSAGES.lock() {
+            let queue = guard.entry(tab_id).or_default();
+            if queue.len() >= MAX_VISUAL_MESSAGES_PER_TAB {
+                queue.remove(0);
+            }
+            queue.push(json_str);
+        }
+        ctx.request_repaint();
+    }
+}
+
+unsafe fn visual_script_handler() -> *mut c_void {
+    let name = c"OperonVisualScriptHandler";
+    let mut cls = objc_getClass(name.as_ptr());
+    if cls.is_null() {
+        let ns_obj = objc_getClass(c"NSObject".as_ptr());
+        if ns_obj.is_null() {
+            return std::ptr::null_mut();
+        }
+        cls = objc_allocateClassPair(ns_obj, name.as_ptr(), 0);
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
+        class_addMethod(
+            cls,
+            sel_registerName(c"userContentController:didReceiveScriptMessage:".as_ptr()),
+            visual_script_message_received as *const c_void,
+            c"v@:@@".as_ptr(),
+        );
+        objc_registerClassPair(cls);
+    }
+    let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+    let alloc = msg_send_0(cls, sel_registerName(c"alloc".as_ptr()));
+    msg_send_0(alloc, sel_registerName(c"init".as_ptr()))
+}
+
 #[repr(C)]
 struct WebFindBlock {
     isa: *const c_void,
@@ -2601,7 +2992,33 @@ unsafe fn ensure_webview_slot(tab_id: Uuid, ctx: &egui::Context) -> Option<()> {
     let local_preview = LOCAL_PREVIEW_TABS
         .lock()
         .is_ok_and(|set| set.contains(&tab_id));
-    if local_preview {
+    if !local_preview {
+        let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
+        let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
+        let void2: MsgSendVoid2 = std::mem::transmute(objc_msgSend as *const ());
+        let sel_ucc = sel_registerName(c"userContentController".as_ptr());
+        if responds(
+            cfg,
+            sel_registerName(c"respondsToSelector:".as_ptr()),
+            sel_ucc,
+        ) {
+            let ucc = msg_send_0(cfg, sel_ucc);
+            let sel_add = sel_registerName(c"addScriptMessageHandler:name:".as_ptr());
+            if !ucc.is_null()
+                && responds(
+                    ucc,
+                    sel_registerName(c"respondsToSelector:".as_ptr()),
+                    sel_add,
+                )
+            {
+                let handler = visual_script_handler();
+                if !handler.is_null() {
+                    void2(ucc, sel_add, handler, to_nsstring(VISUAL_HANDLER_NAME));
+                    void0(handler, sel_registerName(c"release".as_ptr()));
+                }
+            }
+        }
+    } else {
         let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
         let set_bool: MsgSendSetBool = std::mem::transmute(objc_msgSend as *const ());
         let cls_ds = objc_getClass(c"WKWebsiteDataStore".as_ptr());
@@ -2763,6 +3180,7 @@ unsafe fn webview_sync_impl(
     let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
 
     let mut out_snap = None;
+    let mut should_dispatch_snapshot = false;
     let _ = WEBVIEW_SLOTS.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             if let Some(slot) = map.get_mut(&tab_id) {
@@ -2945,6 +3363,18 @@ unsafe fn webview_sync_impl(
                             sel_registerName(c"evaluateJavaScript:completionHandler:".as_ptr());
                         void2(wv, sel_eval, to_nsstring(script), std::ptr::null_mut());
                     }
+                    WebViewCommand::CaptureSnapshot { request_id, rect } => {
+                        if let Ok(mut queue) = WEB_SNAPSHOT_QUEUE.lock() {
+                            if queue.len() < MAX_SNAPSHOT_QUEUE {
+                                queue.push_back((tab_id, request_id, rect, ctx.clone()));
+                            } else if let Ok(mut res) = WEB_SNAPSHOT_RESULTS.lock() {
+                                res.entry(tab_id)
+                                    .or_default()
+                                    .push((request_id, Err(String::from("Snapshot queue full"))));
+                            }
+                        }
+                        should_dispatch_snapshot = true;
+                    }
                 }
                 if let Ok(guard) = WEB_FIND_STATE.lock() {
                     if let Some((tid, found)) = *guard {
@@ -2958,6 +3388,9 @@ unsafe fn webview_sync_impl(
             }
         }
     });
+    if should_dispatch_snapshot {
+        dispatch_next_web_snapshot_if_idle();
+    }
     out_snap
 }
 
@@ -2984,6 +3417,7 @@ unsafe fn webview_poll_impl(tab_id: Uuid) -> Option<WebViewSnapshot> {
             }
         }
     });
+    dispatch_next_web_snapshot_if_idle();
     out
 }
 
@@ -3002,14 +3436,61 @@ unsafe fn webview_destroy_impl(tab_id: Uuid) {
     if let Ok(mut set) = LOCAL_PREVIEW_TABS.lock() {
         set.remove(&tab_id);
     }
+    if let Ok(mut msgs) = VISUAL_JS_MESSAGES.lock() {
+        msgs.remove(&tab_id);
+    }
+    if let Ok(mut queue) = WEB_SNAPSHOT_QUEUE.lock() {
+        queue.retain(|(tid, _, _, _)| *tid != tab_id);
+    }
+    if let Ok(mut active) = WEB_SNAPSHOT_ACTIVE.lock() {
+        if let Some(entry) = active.as_mut() {
+            if entry.tab_id == tab_id {
+                entry.orphaned = true;
+            }
+        }
+    }
+    if let Ok(mut results) = WEB_SNAPSHOT_RESULTS.lock() {
+        results.remove(&tab_id);
+    }
     let parent_info = find_parent_winit_window();
     let _ = WEBVIEW_SLOTS.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             if let Some(mut slot) = map.remove(&tab_id) {
                 hide_webview_slot(&mut slot, parent_info);
+                let msg_send_0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
+                let responds: MsgSendTest = std::mem::transmute(objc_msgSend as *const ());
                 let void0: MsgSendVoid = std::mem::transmute(objc_msgSend as *const ());
                 let void1: MsgSendVoid1 = std::mem::transmute(objc_msgSend as *const ());
                 let sel_release = sel_registerName(c"release".as_ptr());
+                let sel_cfg = sel_registerName(c"configuration".as_ptr());
+                if responds(
+                    slot.webview,
+                    sel_registerName(c"respondsToSelector:".as_ptr()),
+                    sel_cfg,
+                ) {
+                    let cfg = msg_send_0(slot.webview, sel_cfg);
+                    let sel_ucc = sel_registerName(c"userContentController".as_ptr());
+                    if !cfg.is_null()
+                        && responds(
+                            cfg,
+                            sel_registerName(c"respondsToSelector:".as_ptr()),
+                            sel_ucc,
+                        )
+                    {
+                        let ucc = msg_send_0(cfg, sel_ucc);
+                        let sel_rm =
+                            sel_registerName(c"removeScriptMessageHandlerForName:".as_ptr());
+                        if !ucc.is_null()
+                            && responds(
+                                ucc,
+                                sel_registerName(c"respondsToSelector:".as_ptr()),
+                                sel_rm,
+                            )
+                        {
+                            void1(ucc, sel_rm, to_nsstring(VISUAL_HANDLER_NAME));
+                        }
+                    }
+                }
                 void1(
                     slot.webview,
                     sel_registerName(c"setNavigationDelegate:".as_ptr()),
@@ -3402,6 +3883,397 @@ unsafe fn media_stop_impl(tab_id: Uuid) {
     });
 }
 
+const MAX_AX_DEPTH: usize = 32;
+const MAX_AX_NODES: usize = 1024;
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const K_AX_VALUE_TYPE_CG_POINT: u32 = 1;
+const K_AX_VALUE_TYPE_CG_SIZE: u32 = 2;
+
+struct ApplicationServicesFns {
+    ax_is_process_trusted: unsafe extern "C" fn() -> bool,
+    ax_ui_element_create_application: unsafe extern "C" fn(libc::pid_t) -> *mut c_void,
+    ax_ui_element_copy_attribute_value:
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i32,
+    ax_ui_element_set_messaging_timeout: unsafe extern "C" fn(*mut c_void, f32) -> i32,
+    ax_value_get_value: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> bool,
+    ax_ui_element_get_type_id: unsafe extern "C" fn() -> usize,
+    ax_value_get_type_id: unsafe extern "C" fn() -> usize,
+    cf_release: unsafe extern "C" fn(*mut c_void),
+    cf_get_type_id: unsafe extern "C" fn(*mut c_void) -> usize,
+    cf_array_get_type_id: unsafe extern "C" fn() -> usize,
+    cf_array_get_count: unsafe extern "C" fn(*mut c_void) -> isize,
+    cf_array_get_value_at_index: unsafe extern "C" fn(*mut c_void, isize) -> *mut c_void,
+    cf_string_get_type_id: unsafe extern "C" fn() -> usize,
+    cf_string_create_with_cstring:
+        unsafe extern "C" fn(*mut c_void, *const c_char, u32) -> *mut c_void,
+    cf_string_get_cstring: unsafe extern "C" fn(*mut c_void, *mut c_char, isize, u32) -> bool,
+}
+
+static APPLICATION_SERVICES_FNS: std::sync::OnceLock<Option<ApplicationServicesFns>> =
+    std::sync::OnceLock::new();
+
+unsafe fn application_services() -> Option<&'static ApplicationServicesFns> {
+    APPLICATION_SERVICES_FNS
+        .get_or_init(|| {
+            let ax_handle = libc::dlopen(
+                c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+                    .as_ptr(),
+                libc::RTLD_LAZY,
+            );
+            let cf_handle = libc::dlopen(
+                c"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation".as_ptr(),
+                libc::RTLD_LAZY,
+            );
+            if ax_handle.is_null() || cf_handle.is_null() {
+                return None;
+            }
+            Some(ApplicationServicesFns {
+                ax_is_process_trusted: load_sym(ax_handle, c"AXIsProcessTrusted")?,
+                ax_ui_element_create_application: load_sym(
+                    ax_handle,
+                    c"AXUIElementCreateApplication",
+                )?,
+                ax_ui_element_copy_attribute_value: load_sym(
+                    ax_handle,
+                    c"AXUIElementCopyAttributeValue",
+                )?,
+                ax_ui_element_set_messaging_timeout: load_sym(
+                    ax_handle,
+                    c"AXUIElementSetMessagingTimeout",
+                )?,
+                ax_value_get_value: load_sym(ax_handle, c"AXValueGetValue")?,
+                ax_ui_element_get_type_id: load_sym(ax_handle, c"AXUIElementGetTypeID")?,
+                ax_value_get_type_id: load_sym(ax_handle, c"AXValueGetTypeID")?,
+                cf_release: load_sym(cf_handle, c"CFRelease")?,
+                cf_get_type_id: load_sym(cf_handle, c"CFGetTypeID")?,
+                cf_array_get_type_id: load_sym(cf_handle, c"CFArrayGetTypeID")?,
+                cf_array_get_count: load_sym(cf_handle, c"CFArrayGetCount")?,
+                cf_array_get_value_at_index: load_sym(cf_handle, c"CFArrayGetValueAtIndex")?,
+                cf_string_get_type_id: load_sym(cf_handle, c"CFStringGetTypeID")?,
+                cf_string_create_with_cstring: load_sym(cf_handle, c"CFStringCreateWithCString")?,
+                cf_string_get_cstring: load_sym(cf_handle, c"CFStringGetCString")?,
+            })
+        })
+        .as_ref()
+}
+
+unsafe fn cf_release(fns: &ApplicationServicesFns, obj: *mut c_void) {
+    if !obj.is_null() {
+        (fns.cf_release)(obj);
+    }
+}
+
+unsafe fn ax_copy_attribute(
+    fns: &ApplicationServicesFns,
+    elem: *mut c_void,
+    attr: &CStr,
+) -> *mut c_void {
+    if elem.is_null() {
+        return std::ptr::null_mut();
+    }
+    let key = (fns.cf_string_create_with_cstring)(
+        std::ptr::null_mut(),
+        attr.as_ptr(),
+        K_CF_STRING_ENCODING_UTF8,
+    );
+    if key.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut out: *mut c_void = std::ptr::null_mut();
+    let err = (fns.ax_ui_element_copy_attribute_value)(elem, key, &mut out);
+    cf_release(fns, key);
+    if err != 0 {
+        cf_release(fns, out);
+        return std::ptr::null_mut();
+    }
+    out
+}
+
+unsafe fn ax_copy_string(
+    fns: &ApplicationServicesFns,
+    elem: *mut c_void,
+    attr: &CStr,
+) -> Option<String> {
+    let val = ax_copy_attribute(fns, elem, attr);
+    if val.is_null() {
+        return None;
+    }
+    let result = if (fns.cf_get_type_id)(val) == (fns.cf_string_get_type_id)() {
+        let mut buf = [0u8; 2048];
+        if (fns.cf_string_get_cstring)(
+            val,
+            buf.as_mut_ptr().cast(),
+            buf.len() as isize,
+            K_CF_STRING_ENCODING_UTF8,
+        ) {
+            let s = CStr::from_ptr(buf.as_ptr().cast())
+                .to_string_lossy()
+                .into_owned();
+            (!s.is_empty()).then_some(s)
+        } else {
+            let s = nsstring_to_string(val);
+            (!s.is_empty()).then_some(s)
+        }
+    } else {
+        None
+    };
+    cf_release(fns, val);
+    result
+}
+
+unsafe fn ax_copy_frame(fns: &ApplicationServicesFns, elem: *mut c_void) -> Option<[f32; 4]> {
+    let pos_val = ax_copy_attribute(fns, elem, c"AXPosition");
+    if pos_val.is_null() {
+        return None;
+    }
+    let mut pt = CGPoint::default();
+    let pos_ok = (fns.cf_get_type_id)(pos_val) == (fns.ax_value_get_type_id)()
+        && (fns.ax_value_get_value)(pos_val, K_AX_VALUE_TYPE_CG_POINT, (&raw mut pt).cast());
+    cf_release(fns, pos_val);
+    if !pos_ok {
+        return None;
+    }
+
+    let size_val = ax_copy_attribute(fns, elem, c"AXSize");
+    if size_val.is_null() {
+        return None;
+    }
+    let mut sz = CGSize::default();
+    let size_ok = (fns.cf_get_type_id)(size_val) == (fns.ax_value_get_type_id)()
+        && (fns.ax_value_get_value)(size_val, K_AX_VALUE_TYPE_CG_SIZE, (&raw mut sz).cast());
+    cf_release(fns, size_val);
+    if !size_ok {
+        return None;
+    }
+
+    Some([
+        pt.x as f32,
+        pt.y as f32,
+        (sz.width.max(0.0)) as f32,
+        (sz.height.max(0.0)) as f32,
+    ])
+}
+
+unsafe fn find_simulator_pid() -> Option<libc::pid_t> {
+    let msg_send_1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
+    let count_fn: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+    let object_at: MsgSendIndex = std::mem::transmute(objc_msgSend as *const ());
+    let pid_fn: MsgSendPidRet = std::mem::transmute(objc_msgSend as *const ());
+    let cls_running = objc_getClass(c"NSRunningApplication".as_ptr());
+    if cls_running.is_null() {
+        return None;
+    }
+    let apps = msg_send_1(
+        cls_running,
+        sel_registerName(c"runningApplicationsWithBundleIdentifier:".as_ptr()),
+        to_nsstring("com.apple.iphonesimulator"),
+    );
+    if apps.is_null() {
+        return None;
+    }
+    let total = count_fn(apps, sel_registerName(c"count".as_ptr()));
+    if total == 0 {
+        return None;
+    }
+    let app = object_at(apps, sel_registerName(c"objectAtIndex:".as_ptr()), 0);
+    if app.is_null() {
+        return None;
+    }
+    let pid = pid_fn(app, sel_registerName(c"processIdentifier".as_ptr()));
+    (pid > 0).then_some(pid)
+}
+
+unsafe fn ax_find_content_bounds(
+    fns: &ApplicationServicesFns,
+    window_elem: *mut c_void,
+    win_frame: [f32; 4],
+) -> [f32; 4] {
+    let children_val = ax_copy_attribute(fns, window_elem, c"AXChildren");
+    let mut best: Option<[f32; 4]> = None;
+    if !children_val.is_null() {
+        if (fns.cf_get_type_id)(children_val) == (fns.cf_array_get_type_id)() {
+            let count = (fns.cf_array_get_count)(children_val).max(0);
+            for i in 0..count.min(32) {
+                let child = (fns.cf_array_get_value_at_index)(children_val, i);
+                if child.is_null()
+                    || (fns.cf_get_type_id)(child) != (fns.ax_ui_element_get_type_id)()
+                {
+                    continue;
+                }
+                let role = ax_copy_string(fns, child, c"AXRole").unwrap_or_default();
+                if matches!(role.as_str(), "AXGroup" | "AXScrollArea" | "AXApplication") {
+                    if let Some(f) = ax_copy_frame(fns, child) {
+                        let fits_content = f[2] >= win_frame[2] * 0.45
+                            && f[3] >= win_frame[3] * 0.45
+                            && f[1] >= win_frame[1] + 8.0;
+                        if fits_content {
+                            best = Some(f);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        cf_release(fns, children_val);
+    }
+    if let Some(b) = best {
+        return b;
+    }
+    if win_frame[3] > 60.0 {
+        let inset = 28.0_f32.min(win_frame[3] * 0.1);
+        [
+            win_frame[0],
+            win_frame[1] + inset,
+            win_frame[2],
+            (win_frame[3] - inset).max(1.0),
+        ]
+    } else {
+        win_frame
+    }
+}
+
+unsafe fn ax_walk_node(
+    fns: &ApplicationServicesFns,
+    elem: *mut c_void,
+    depth: usize,
+    node_count: &mut usize,
+) -> Option<AxNodeRaw> {
+    if elem.is_null() || depth >= MAX_AX_DEPTH || *node_count >= MAX_AX_NODES {
+        return None;
+    }
+    *node_count += 1;
+
+    let role = ax_copy_string(fns, elem, c"AXRole").unwrap_or_else(|| String::from("AXElement"));
+    let title = ax_copy_string(fns, elem, c"AXTitle")
+        .or_else(|| ax_copy_string(fns, elem, c"AXDescription"));
+    let identifier = ax_copy_string(fns, elem, c"AXIdentifier");
+    let value = ax_copy_string(fns, elem, c"AXValue");
+    let frame = ax_copy_frame(fns, elem).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+
+    let mut children = Vec::new();
+    if depth + 1 < MAX_AX_DEPTH && *node_count < MAX_AX_NODES {
+        let children_val = ax_copy_attribute(fns, elem, c"AXChildren");
+        if !children_val.is_null() {
+            if (fns.cf_get_type_id)(children_val) == (fns.cf_array_get_type_id)() {
+                let count = (fns.cf_array_get_count)(children_val).max(0);
+                for i in 0..count {
+                    if *node_count >= MAX_AX_NODES {
+                        break;
+                    }
+                    let child = (fns.cf_array_get_value_at_index)(children_val, i);
+                    if child.is_null()
+                        || (fns.cf_get_type_id)(child) != (fns.ax_ui_element_get_type_id)()
+                    {
+                        continue;
+                    }
+                    if let Some(parsed) = ax_walk_node(fns, child, depth + 1, node_count) {
+                        children.push(parsed);
+                    }
+                }
+            }
+            cf_release(fns, children_val);
+        }
+    }
+
+    Some(AxNodeRaw {
+        role,
+        title,
+        identifier,
+        value,
+        frame,
+        children,
+    })
+}
+
+unsafe fn ios_simulator_ax_tree_impl(device_name: &str) -> Result<AxTreeResult> {
+    let fns = application_services()
+        .ok_or_else(|| anyhow!("ApplicationServices framework unavailable"))?;
+    if !(fns.ax_is_process_trusted)() {
+        return Ok(AxTreeResult {
+            trusted: false,
+            content_bounds: None,
+            nodes: Vec::new(),
+        });
+    }
+    let Some(pid) = find_simulator_pid() else {
+        return Ok(AxTreeResult {
+            trusted: true,
+            content_bounds: None,
+            nodes: Vec::new(),
+        });
+    };
+    let app_elem = (fns.ax_ui_element_create_application)(pid);
+    if app_elem.is_null() {
+        bail!("AXUIElementCreateApplication returned null");
+    }
+    (fns.ax_ui_element_set_messaging_timeout)(app_elem, 1.0);
+
+    let mut matched_win: *mut c_void = std::ptr::null_mut();
+    let mut matched_owns_ref = false;
+    let windows_val = ax_copy_attribute(fns, app_elem, c"AXWindows");
+    if !windows_val.is_null() && (fns.cf_get_type_id)(windows_val) == (fns.cf_array_get_type_id)() {
+        let count = (fns.cf_array_get_count)(windows_val).max(0);
+        let needle = device_name.trim().to_ascii_lowercase();
+        let mut first_win: *mut c_void = std::ptr::null_mut();
+        for i in 0..count {
+            let win = (fns.cf_array_get_value_at_index)(windows_val, i);
+            if win.is_null() || (fns.cf_get_type_id)(win) != (fns.ax_ui_element_get_type_id)() {
+                continue;
+            }
+            if first_win.is_null() {
+                first_win = win;
+            }
+            if !needle.is_empty() {
+                if let Some(title) = ax_copy_string(fns, win, c"AXTitle") {
+                    if title.to_ascii_lowercase().contains(&needle) {
+                        matched_win = win;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_win.is_null() {
+            let focused = ax_copy_attribute(fns, app_elem, c"AXFocusedWindow");
+            if !focused.is_null()
+                && (fns.cf_get_type_id)(focused) == (fns.ax_ui_element_get_type_id)()
+            {
+                matched_win = focused;
+                matched_owns_ref = true;
+            } else {
+                cf_release(fns, focused);
+                matched_win = first_win;
+            }
+        }
+    }
+
+    let result = if !matched_win.is_null() {
+        let win_frame = ax_copy_frame(fns, matched_win).unwrap_or([0.0, 0.0, 400.0, 800.0]);
+        let content_bounds = ax_find_content_bounds(fns, matched_win, win_frame);
+        let mut node_count = 0usize;
+        let nodes = ax_walk_node(fns, matched_win, 0, &mut node_count)
+            .map(|root| root.children)
+            .unwrap_or_default();
+        Ok(AxTreeResult {
+            trusted: true,
+            content_bounds: Some(content_bounds),
+            nodes,
+        })
+    } else {
+        Ok(AxTreeResult {
+            trusted: true,
+            content_bounds: None,
+            nodes: Vec::new(),
+        })
+    };
+
+    if matched_owns_ref {
+        cf_release(fns, matched_win);
+    }
+    cf_release(fns, windows_val);
+    cf_release(fns, app_elem);
+    result
+}
+
 unsafe fn media_stop_all_impl() {
     let ids: Vec<Uuid> = MEDIA_SLOTS
         .try_with(|cell| cell.borrow().keys().copied().collect())
@@ -3433,6 +4305,9 @@ unsafe fn dispatch_viewer_native_impl(action: ViewerNativeAction<'_>) -> Result<
         }
         ViewerNativeAction::PdfSearch { path, query, out } => {
             *out = Some(pdf_search_impl(path, query));
+        }
+        ViewerNativeAction::IosSimulatorAxTree { device_name, out } => {
+            *out = Some(ios_simulator_ax_tree_impl(device_name));
         }
         ViewerNativeAction::WebViewSync {
             tab_id,

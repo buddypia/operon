@@ -846,6 +846,10 @@ impl OperonApp {
                                 2u8.hash(&mut h);
                                 id.hash(&mut h);
                             }
+                            WorkspaceTab::VisualInspector(id) => {
+                                3u8.hash(&mut h);
+                                id.hash(&mut h);
+                            }
                         }
                     }
                 }

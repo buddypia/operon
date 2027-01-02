@@ -1,0 +1,20 @@
+# Evidence for change 469: visual UI element/region selection & agent code-editing.
+digest: "f2c5de8bdfdece10"
+
+obligations:
+  - R1 empirical-test :: cargo test --locked visual_469_browser_inspector_parses_react18_react19_and_region_payloads
+  - R2 empirical-test :: cargo test --locked visual_469_browser_ui_selection_queue_and_agent_dispatch
+  - R3 empirical-test :: cargo test --locked visual_469_webview_visual_message_queue_and_snapshot_bounds
+  - R4 empirical-test :: cargo test --locked visual_469_flutter_vm_discovery_and_jsonrpc_parsers
+  - R5 empirical-test :: cargo test --locked visual_469_ios_simctl_idb_and_ax_parsers
+  - R6 empirical-test :: cargo test --locked visual_469_android_adb_and_uiautomator_xml_parser
+  - R7 empirical-test :: cargo test --locked visual_469_visual_inspector_tab_canvas_hit_test_region_crop_and_dispatch
+  - F1 empirical-test :: cargo test --locked visual_469_challenger_deep_xml_tree_safety
+  - F2 empirical-test :: cargo test --locked visual_469_challenger_flutter_devtools_uri_with_query_params
+  - F3 empirical-test :: cargo test --locked visual_469_challenger_crop_bounds_validation
+  - F4 empirical-test :: cargo test --locked visual_469_challenger_nan_android_bounds
+  - F5 empirical-test :: cargo test --locked visual_469_challenger_multibyte_utf8_budget_truncation
+  - F6 empirical-test :: cargo test --locked visual_469_challenger_prompt_injection_newline_sanitization
+  - I1 empirical-mutation :: python3 docs/sdlc/changes/469-visual-ui-agent-editor/mutations.py
+  - I2 empirical-test :: cargo test --locked screen_flow_reaches_every_page_and_every_way_resolves
+  - I3 empirical-test :: cargo test --locked feature_documents_are_in_their_language_and_name_real_code

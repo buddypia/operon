@@ -21,6 +21,10 @@ pub(crate) enum AgentSend {
     CommitFix,
     CodeContext,
     TerminalError,
+    /// Visual UI context captured from the browser or visual inspector.
+    VisualContext {
+        count: usize,
+    },
     /// What the person wrote in the row of a session that waits.
     Reply {
         text: String,
@@ -128,6 +132,9 @@ impl OperonApp {
                 AgentSend::TerminalError => {
                     tf!("エラーを送れませんでした: {error}", error = error)
                 }
+                AgentSend::VisualContext { .. } => {
+                    tf!("UI コンテキストを送れませんでした: {error}", error = error)
+                }
                 AgentSend::Reply { text } => {
                     self.keep_waiting_reply(session_id, text);
                     tf!("返信を送れませんでした: {error}", error = error)
@@ -156,6 +163,10 @@ impl OperonApp {
             }
             AgentSend::CodeContext => tr("コード文脈をエージェントに送りました。").to_owned(),
             AgentSend::TerminalError => tr("直近のエラーをエージェントに送りました。").to_owned(),
+            AgentSend::VisualContext { count } => tf!(
+                "UI コンテキスト {count} 件をエージェントに送りました。",
+                count = count
+            ),
             AgentSend::Reply { .. } => tr("返信を送りました。").to_owned(),
         };
         self.notice_briefly(said);

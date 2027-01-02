@@ -2679,6 +2679,10 @@ pub(crate) enum ViewerTextureKey {
         page_index: usize,
         scale_key: u32,
     },
+    VisualFrame {
+        tab_id: Uuid,
+        capture_nonce: u64,
+    },
 }
 
 struct ViewerTextureEntry {
@@ -2767,6 +2771,38 @@ impl ViewerTextureCache {
         let color_image =
             egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], slice);
         Some(self.insert_color_image(ctx, key, debug_name, color_image))
+    }
+
+    pub(crate) fn get_or_upload(
+        &mut self,
+        ctx: &egui::Context,
+        key: ViewerTextureKey,
+        debug_name: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<(egui::TextureHandle, [u32; 2])> {
+        if let Some(hit) = self.get(&key) {
+            return Some(hit);
+        }
+        self.insert_rgba(ctx, key, debug_name, width, height, rgba)
+    }
+
+    pub(crate) fn remove_visual_tab(&mut self, tab_id: Uuid) {
+        let keys: Vec<ViewerTextureKey> = self
+            .entries
+            .keys()
+            .filter(
+                |k| matches!(k, ViewerTextureKey::VisualFrame { tab_id: id, .. } if *id == tab_id),
+            )
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+            self.order.retain(|k| k != &key);
+        }
     }
 
     pub(crate) fn remove_document(&mut self, doc: &DocumentId) {

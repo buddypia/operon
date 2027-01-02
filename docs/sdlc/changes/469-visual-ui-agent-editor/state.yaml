@@ -1,0 +1,18 @@
+# Change 469. Built-in visual element/region selection and agent code-editing for browser, Flutter, and mobile simulators
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "paused"
+  risk: "high"
+  readiness: "go"
+  screen: "approved"
+  features: "files-editor terminal-pane session-column"
+  remaining: "none"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

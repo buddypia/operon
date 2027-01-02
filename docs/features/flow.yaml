@@ -244,6 +244,15 @@ screens:
     noshot: この写真一覧ではまだ撮っていません。
     note: 複数タブ・ブックマーク・2 分割比較とセッション成果物の集約パネルを備えた専用ブラウザハブ。セッションの横のタブとも行き来できる。
 
+  - id: visual-inspector
+    title: UI インスペクタのタブ
+    kind: panel
+    screen: session
+    features: terminal-pane
+    parent: sessions
+    noshot: この写真一覧ではまだ撮っていません。
+    note: Flutter・iOS シミュレータ・Android の画面をセッションと同じ列のタブとして開き、要素や領域を選んでエージェントに送る。
+
   - id: settings-appearance
     title: 外観
     kind: panel
@@ -622,6 +631,16 @@ ways:
     to: terminal-group
     label: セッションの横にタブで開く
     unseen: ブラウザハブで開いたタブや成果物をセッションの横のタブに渡す。
+
+  - from: palette
+    to: visual-inspector
+    label: UI インスペクタを開く
+    unseen: この写真にはその項目が写っていません。
+
+  - from: visual-inspector
+    to: terminal-group
+    click: 隣のセッションのタブ
+    note: 閉じたときは、開いた元のタブに戻る。
 
   - from: home
     to: history-library

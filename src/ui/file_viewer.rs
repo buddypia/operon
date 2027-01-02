@@ -7,6 +7,7 @@
 //! - ZERO `Color32::from_*` or named `Color32::*` literals (except
 //!   `Color32::TRANSPARENT`) — all colours come from `Palette` roles.
 
+use crate::viewer::browser_inspector::{concise_visual_item_label, VisualSelectionMode};
 use crate::viewer::media_pdf::{MediaPlaybackController, PdfRenderCache};
 use crate::viewer::svg::paint_svg;
 use crate::*;
@@ -300,6 +301,7 @@ pub(crate) struct BrowserTabViewContext<'a> {
     pub(crate) ports: &'a [BrowserPortChoice],
     pub(crate) bookmarks: &'a [BrowserBookmark],
     pub(crate) recent_outputs: &'a [BrowserStartLink],
+    pub(crate) agent_options: &'a [(Uuid, String)],
 }
 
 impl Default for BrowserTabViewContext<'_> {
@@ -315,6 +317,7 @@ impl Default for BrowserTabViewContext<'_> {
             ports: &[],
             bookmarks: &[],
             recent_outputs: &[],
+            agent_options: &[],
         }
     }
 }
@@ -341,6 +344,15 @@ pub(crate) enum BrowserViewAction {
     OpenBesideSession,
     OpenLocalInEditor(PathBuf),
     OpenStartOutput(BrowserStartLink),
+    SetVisualMode(VisualSelectionMode),
+    ToggleMotionFreeze,
+    ToggleAttachScreenshot,
+    RemoveVisualItem(usize),
+    ClearVisualQueue,
+    UpdateVisualInstruction(String),
+    SelectVisualTargetAgent(Option<Uuid>),
+    CopyVisualPrompt,
+    SendVisualPrompt,
 }
 
 pub(crate) struct BrowserRenderOutput {
@@ -2365,6 +2377,255 @@ pub(crate) fn session_output_kind_icon(kind: SessionOutputKind) -> &'static str 
     }
 }
 
+fn visual_toggle_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: &str,
+    label: &str,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let ink = if active {
+        palette.text_strong
+    } else {
+        palette.text
+    };
+    let mut btn = egui::Button::new(
+        RichText::new(format!("{icon}  {label}"))
+            .size(12.0)
+            .color(ink),
+    )
+    .min_size(egui::vec2(0.0, CONTROL_HEIGHT));
+    if active {
+        btn = btn
+            .fill(palette.selection)
+            .stroke(egui::Stroke::new(1.0, palette.selection_border));
+    }
+    let response = ui.add(btn).on_hover_text(tooltip);
+    paint_button_focus(ui, &response, palette);
+    response
+}
+
+fn ui_browser_visual_composer_bar(
+    ui: &mut egui::Ui,
+    tab: &crate::viewer::browser::BrowserTab,
+    palette: &Palette,
+    agent_options: &[(Uuid, String)],
+    actions: &mut Vec<BrowserViewAction>,
+) {
+    egui::Frame::new()
+        .fill(palette.card)
+        .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if let Some(hovered) = &tab.visual.hovered {
+                    let summary = concise_visual_item_label(hovered);
+                    ui.label(
+                        RichText::new(summary)
+                            .size(12.0)
+                            .strong()
+                            .color(palette.accent_text),
+                    );
+                    if let Some(sel) = hovered.selector.as_deref().filter(|s| !s.is_empty()) {
+                        ui.label(
+                            RichText::new(sel)
+                                .monospace()
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        );
+                    }
+                } else {
+                    let hint = match tab.visual.mode {
+                        VisualSelectionMode::Element => tr("ページ上の要素をクリックして選択"),
+                        VisualSelectionMode::Region => tr("ページ上をドラッグして範囲を選択"),
+                        VisualSelectionMode::Off => "",
+                    };
+                    if !hint.is_empty() {
+                        ui.label(RichText::new(hint).size(12.0).color(palette.text_muted));
+                    } else {
+                        ui.label(
+                            RichText::new(tf!(
+                                "選択済み: {count} 件",
+                                count = tab.visual.queue.len()
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(palette.text_strong),
+                        );
+                    }
+                }
+                if !tab.visual.pending_snapshots.is_empty() {
+                    ui.label(
+                        RichText::new(tr("スクショ取得中…"))
+                            .size(11.5)
+                            .color(palette.text_muted),
+                    );
+                }
+            });
+
+            if !tab.visual.queue.is_empty() {
+                ui.add_space(SPACE_XS);
+                egui::ScrollArea::vertical()
+                    .id_salt(("visual-queue-chips", tab.id))
+                    .auto_shrink([false, true])
+                    .max_height(60.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (idx, item) in tab.visual.queue.iter().enumerate() {
+                                egui::Frame::new()
+                                    .fill(palette.raised)
+                                    .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = SPACE_XS;
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}. {}",
+                                                    idx + 1,
+                                                    item.label
+                                                ))
+                                                .size(12.0)
+                                                .color(palette.text_strong),
+                                            );
+                                            if item.snapshot_path.is_some() {
+                                                ui.label(
+                                                    RichText::new(ICON_IMAGE)
+                                                        .size(12.0)
+                                                        .color(palette.accent_text),
+                                                );
+                                            } else if tab
+                                                .visual
+                                                .pending_snapshots
+                                                .contains_key(&item.item_id)
+                                            {
+                                                ui.label(
+                                                    RichText::new(ICON_PENDING)
+                                                        .size(12.0)
+                                                        .color(palette.text_muted),
+                                                );
+                                            }
+                                            let rm = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(ICON_CLOSE)
+                                                            .size(11.5)
+                                                            .color(palette.text_muted),
+                                                    )
+                                                    .stroke(egui::Stroke::NONE),
+                                                )
+                                                .on_hover_text(tr("削除"));
+                                            if rm.clicked() {
+                                                actions
+                                                    .push(BrowserViewAction::RemoveVisualItem(idx));
+                                            }
+                                        });
+                                    });
+                            }
+                        });
+                    });
+            }
+
+            ui.add_space(SPACE_XS);
+            let has_items = !tab.visual.queue.is_empty();
+            let has_instruction = !tab.visual.instruction.trim().is_empty();
+            let can_send = has_items && has_instruction;
+            let can_copy = has_items || has_instruction;
+            let can_clear = has_items || has_instruction;
+
+            ui.horizontal_wrapped(|ui| {
+                let instr_w = (ui.available_size_before_wrap().x - 420.0).max(120.0);
+                let mut instr_draft = tab.visual.instruction.clone();
+                let instr_res = ui.add(
+                    egui::TextEdit::singleline(&mut instr_draft)
+                        .hint_text(tr("変更指示を入力（⌘↩ で送信）"))
+                        .desired_width(instr_w),
+                );
+                if instr_res.changed() {
+                    actions.push(BrowserViewAction::UpdateVisualInstruction(instr_draft));
+                }
+                if can_send
+                    && (instr_res.has_focus() || instr_res.lost_focus())
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+                {
+                    actions.push(BrowserViewAction::SendVisualPrompt);
+                }
+
+                let mut attach = tab.visual.attach_screenshot;
+                if choice_mark(ui, palette, |ui| {
+                    ui.checkbox(&mut attach, tr("スクショ添付"))
+                })
+                .changed()
+                {
+                    actions.push(BrowserViewAction::ToggleAttachScreenshot);
+                }
+
+                let selected_agent_name = tab.visual.target_session.and_then(|sid| {
+                    agent_options
+                        .iter()
+                        .find(|(id, _)| *id == sid)
+                        .map(|(_, label)| label.as_str())
+                });
+                let target_text = match selected_agent_name {
+                    Some(name) => tf!("送信先: {name}", name = name),
+                    None => tr("送信先: 自動").to_owned(),
+                };
+                let mut next_target = tab.visual.target_session;
+                choice_box(("visual-target-agent", tab.id))
+                    .selected_text(target_text)
+                    .width(150.0)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut next_target, None, tr("送信先: 自動"));
+                        for (sid, label) in agent_options {
+                            ui.selectable_value(&mut next_target, Some(*sid), label.as_str());
+                        }
+                    });
+                if next_target != tab.visual.target_session {
+                    actions.push(BrowserViewAction::SelectVisualTargetAgent(next_target));
+                }
+
+                if ui
+                    .add_enabled(
+                        can_copy,
+                        egui::Button::new(tr("コピー")).min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+                    )
+                    .clicked()
+                {
+                    actions.push(BrowserViewAction::CopyVisualPrompt);
+                }
+                if ui
+                    .add_enabled(
+                        can_clear,
+                        egui::Button::new(tr("クリア")).min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+                    )
+                    .clicked()
+                {
+                    actions.push(BrowserViewAction::ClearVisualQueue);
+                }
+                let send_resp = ui.add_enabled(
+                    can_send,
+                    egui::Button::new(
+                        RichText::new(format!("{ICON_FORWARD}  {}", tr("エージェントに送る")))
+                            .strong()
+                            .color(palette.on_accent),
+                    )
+                    .fill(palette.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
+                );
+                paint_button_focus(ui, &send_resp, palette);
+                if send_resp.clicked() {
+                    actions.push(BrowserViewAction::SendVisualPrompt);
+                }
+            });
+        });
+}
+
 /// Draw one browser tab: navigation bar, find bar, and viewport (or start page /
 /// inline Markdown preview / native fallback). Used by both workspace browser
 /// tabs (`WorkspaceTab::Browser`) and Browser Hub panes (`Page::Browser`).
@@ -2425,6 +2686,8 @@ pub(crate) fn ui_browser_tab_view(
         let mut trailing = 264.0_f32; // copy, zoom-, 100%, zoom+, find, external, handoff
         if view_ctx.is_hub {
             trailing += 64.0; // bookmark star + split toggle/close
+        } else if !tab.is_blank() && !tab.is_local_markdown() {
+            trailing += 276.0; // visual inspector toggles
         }
         if !view_ctx.ports.is_empty() {
             trailing += 36.0;
@@ -2589,10 +2852,66 @@ pub(crate) fn ui_browser_tab_view(
                 actions.push(BrowserViewAction::OpenBesideSession);
                 interacted = true;
             }
-        } else if icon_button(ui, palette, ICON_BROWSER, tr("ブラウザハブで開く")).clicked()
-        {
-            actions.push(BrowserViewAction::OpenInBrowserHub);
-            interacted = true;
+        } else {
+            if icon_button(ui, palette, ICON_BROWSER, tr("ブラウザハブで開く")).clicked() {
+                actions.push(BrowserViewAction::OpenInBrowserHub);
+                interacted = true;
+            }
+            if !tab.is_blank() && !tab.is_local_markdown() {
+                let elem_active = tab.visual.mode == VisualSelectionMode::Element;
+                if visual_toggle_button(
+                    ui,
+                    palette,
+                    ICON_PREVIEW,
+                    tr("要素選択"),
+                    elem_active,
+                    tr("要素をクリックして選択（Shift+クリックで追加）"),
+                )
+                .clicked()
+                {
+                    let next = if elem_active {
+                        VisualSelectionMode::Off
+                    } else {
+                        VisualSelectionMode::Element
+                    };
+                    actions.push(BrowserViewAction::SetVisualMode(next));
+                    interacted = true;
+                }
+
+                let region_active = tab.visual.mode == VisualSelectionMode::Region;
+                if visual_toggle_button(
+                    ui,
+                    palette,
+                    ICON_FIT,
+                    tr("範囲選択"),
+                    region_active,
+                    tr("ドラッグして領域を選択"),
+                )
+                .clicked()
+                {
+                    let next = if region_active {
+                        VisualSelectionMode::Off
+                    } else {
+                        VisualSelectionMode::Region
+                    };
+                    actions.push(BrowserViewAction::SetVisualMode(next));
+                    interacted = true;
+                }
+
+                if visual_toggle_button(
+                    ui,
+                    palette,
+                    ICON_PAUSE,
+                    tr("モーション停止"),
+                    tab.visual.motion_frozen,
+                    tr("アニメーションを一時停止"),
+                )
+                .clicked()
+                {
+                    actions.push(BrowserViewAction::ToggleMotionFreeze);
+                    interacted = true;
+                }
+            }
         }
     });
 
@@ -2657,6 +2976,13 @@ pub(crate) fn ui_browser_tab_view(
                 interacted = true;
             }
         });
+    }
+
+    if !view_ctx.is_hub
+        && !tab.is_local_markdown()
+        && (tab.visual.mode != VisualSelectionMode::Off || !tab.visual.queue.is_empty())
+    {
+        ui_browser_visual_composer_bar(ui, tab, palette, view_ctx.agent_options, &mut actions);
     }
 
     let avail = ui.available_size();
