@@ -59,6 +59,10 @@ The projects, sessions, agent output, and usage figures in them are a demo.
 | **Diff review** — every hunk can be staged or discarded on its own. | **New session** (`⌘N`) — agent, account, model, and a request built from templates, workflow playbooks, GitHub issues, or `@` context. |
 | ![A Claude Code session in its own git worktree: the live terminal beside the file tree](docs/images/03-session-claude.png) | ![Search & actions palette with the main actions and their keys](docs/images/05-palette.png) |
 | **Live session** — the real tmux terminal, with files, conversation, and changes beside it. | **Search & actions** (`⌘K`) — actions, sessions, projects, files, and symbols. |
+| ![Extended Markdown side-by-side edit and preview with a Mermaid flowchart, LaTeX math, and a checklist](docs/images/08-markdown-split.png) | ![Built-in Browser Hub with the cross-session outputs sidebar, bookmarks bar, tabs, and a local HTML preview](docs/images/09-browser.png) |
+| **Markdown split** — edit Markdown beside a live preview with offline Mermaid diagrams and LaTeX math. | **Browser Hub** (`⌘4`) — browse running localhost servers, HTML reports, Markdown, and web pages in one hub or split beside sessions. |
+| ![Settings → Key bindings screen listing shortcuts with inline key buttons, clear, and reset controls](docs/images/10-settings-keys.png) | ![AI plan and usage popover showing 5-hour and 7-day remaining windows with local reset times and local token totals](docs/images/11-usage-popover.png) |
+| **Key bindings** — click any shortcut in Settings to record a new key, resolve conflicts inline, or reset. | **Plan & usage** — 5-hour and 7-day remaining quotas with local reset times and local token totals, read with no network calls. |
 
 ## Requirements
 
@@ -158,9 +162,13 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
   account to a project or a group. API keys stay in the macOS Keychain or an
   environment variable and are passed to `tmux` via stdin rather than process
   arguments.
-- **Your keys.** Shortcuts live in `keybindings.json`, and `⌘K` lists the main
-  actions with their current keys (`⌘1`–`⌘3` switch Home, Project, and Sessions;
-  `⌘4` opens an empty web page tab beside your sessions).
+- **Your keys.** Click any shortcut under **Settings → Key bindings** to record
+  a new key (applied immediately and saved to `keybindings.json`, with inline
+  swap/replace on conflicts and per-row or full reset), or edit the JSON file
+  directly. `⌘K` lists the main actions with their current keys (`⌘1`–`⌘4`
+  switch Home, Project, Sessions, and the Browser Hub; `⇧⌘T` reopens closed tabs
+  back into their original split pane and revives an idle plain terminal that
+  auto-stopped on close).
 
 ### Git, review, and worktrees
 
@@ -206,12 +214,16 @@ This is the short version. The [user manual](docs/MANUAL.md) covers daily use.
   consistent menu: open in Operon, open in a **new detached window**, open in a
   right split, preview, view diff, show in Finder, open in an external editor,
   or copy path or name.
-- **Built-in browser tabs (`⌘4`).** Local HTML files and URLs opened in Operon
-  appear as `WKWebView` tabs right beside your sessions and files, supporting
-  drag, split (including side-by-side pages), `⌘W`, and `⇧⌘T` (`⌘4` opens an
-  empty tab to type an address in). Local HTML previews are isolated with
-  non-persistent storage and JavaScript disabled, with URL scheme allowlisting,
-  history, zoom, and find-in-page.
+- **Browser Hub and built-in browser tabs (`⌘4`).** Open the dedicated
+  **Browser** hub from the toolbar or `⌘4` for a cross-session outputs sidebar
+  (running localhost servers, HTML reports including `.tmp`, terminal URLs,
+  Markdown previews, SVG, images, and PDFs across all projects), smart address
+  input (`:port` shorthand and web search), a running localhost port picker,
+  bookmarks bar, draggable 2-pane split comparison, and persistent tabs in
+  `browser-state.json`. Pages also open as `WKWebView` tabs right beside your
+  sessions and files with two-way handoff, drag, split, `⌘W`, and `⇧⌘T`. Local
+  HTML previews are isolated with non-persistent storage and JavaScript
+  disabled, with URL scheme allowlisting, history, zoom, and find-in-page.
 
 ### Handoff between CLIs
 
@@ -303,8 +315,9 @@ yet. These limits are guardrails, not a security boundary: an agent allowed to r
   account directories use private `0700`/`0600` permissions, and API key
   resolution fails closed.
 - Closing a tab leaves an agent running (closing a plain shell waiting at its
-  prompt stops it). Removing a session or a project never deletes your files, and
-  stopping a running session from the UI asks for confirmation first.
+  prompt stops it, and `⇧⌘T` revives it as a fresh shell). Removing a session or
+  a project never deletes your files, and stopping a running session from the UI
+  asks for confirmation first.
 - By default, Operon stops and removes unused sessions after 6 hours of
   inactivity and removes ended session records older than 1 day. **Sessions shown
   in the left session list are excluded by default** (opt in under **Settings →
