@@ -164344,6 +164344,107 @@ pub(crate) fn ios_175_string_catalogs_are_valid_and_aligned_with_mac_terminology
     }
 }
 
+#[test]
+pub(crate) fn ios_474_string_catalogs_are_manual_and_extraction_is_disabled() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    let project_yml = fs::read_to_string(manifest_dir.join("ios/project.yml")).unwrap();
+    assert!(
+        project_yml.contains("SWIFT_EMIT_LOC_STRINGS: NO"),
+        "ios/project.yml must disable SWIFT_EMIT_LOC_STRINGS"
+    );
+    assert!(
+        project_yml.contains("LOCALIZED_STRING_SWIFTUI_SUPPORT: NO"),
+        "ios/project.yml must disable LOCALIZED_STRING_SWIFTUI_SUPPORT"
+    );
+
+    let pbxproj =
+        fs::read_to_string(manifest_dir.join("ios/OperonRemote.xcodeproj/project.pbxproj"))
+            .unwrap();
+    assert!(
+        pbxproj.matches("SWIFT_EMIT_LOC_STRINGS = NO;").count() >= 2,
+        "project.pbxproj must disable SWIFT_EMIT_LOC_STRINGS in both build configurations"
+    );
+    assert!(
+        pbxproj
+            .matches("LOCALIZED_STRING_SWIFTUI_SUPPORT = NO;")
+            .count()
+            >= 2,
+        "project.pbxproj must disable LOCALIZED_STRING_SWIFTUI_SUPPORT in both build configurations"
+    );
+    assert!(
+        !pbxproj.contains("SWIFT_EMIT_LOC_STRINGS = YES;"),
+        "project.pbxproj must not enable SWIFT_EMIT_LOC_STRINGS"
+    );
+    assert!(
+        !pbxproj.contains("LOCALIZED_STRING_SWIFTUI_SUPPORT = YES;"),
+        "project.pbxproj must not enable LOCALIZED_STRING_SWIFTUI_SUPPORT"
+    );
+
+    let catalog_paths = [
+        "ios/OperonRemoteApp/Localizable.xcstrings",
+        "ios/OperonRemoteApp/InfoPlist.xcstrings",
+        "ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings",
+    ];
+    let mut parsed_catalogs: HashMap<&str, serde_json::Value> = HashMap::new();
+    for rel in catalog_paths {
+        let raw = fs::read_to_string(manifest_dir.join(rel)).unwrap();
+        assert!(
+            raw.starts_with("{\n  \"sourceLanguage\" : \"ja\",\n  \"strings\" : {\n"),
+            "{rel} must stay in Xcode canonical String Catalog JSON format"
+        );
+        assert!(
+            !raw.contains("{ \"stringUnit\" :"),
+            "{rel} must not use single-line localization entries that Xcode reformats on build"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let strings = parsed["strings"].as_object().unwrap();
+        for (key, entry) in strings {
+            assert_eq!(
+                entry.get("extractionState").and_then(|v| v.as_str()),
+                Some("manual"),
+                "{rel} key {key:?} must be manually managed so Xcode does not mark it stale"
+            );
+        }
+        parsed_catalogs.insert(rel, parsed);
+    }
+
+    let info_strings = parsed_catalogs["ios/OperonRemoteApp/InfoPlist.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+    for key in ["CFBundleDisplayName", "CFBundleName"] {
+        assert_eq!(
+            info_strings
+                .get(key)
+                .and_then(|entry| entry.get("shouldTranslate"))
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "InfoPlist.xcstrings must mark {key} as shouldTranslate: false"
+        );
+    }
+
+    let kit_sources_dir = manifest_dir.join("ios/OperonRemoteKit/Sources/OperonRemoteKit");
+    let mut kit_swift = String::new();
+    for entry in fs::read_dir(&kit_sources_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("swift") {
+            kit_swift.push_str(&fs::read_to_string(&path).unwrap());
+            kit_swift.push('\n');
+        }
+    }
+    let kit_strings = parsed_catalogs
+        ["ios/OperonRemoteKit/Sources/OperonRemoteKit/Resources/Localizable.xcstrings"]["strings"]
+        .as_object()
+        .unwrap();
+    for key in kit_strings.keys() {
+        let needle = format!("\"{key}\"");
+        assert!(
+            kit_swift.contains(&needle),
+            "OperonRemoteKit Localizable.xcstrings contains unused key {key:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Change 442: built-in workflow playbooks and Knowledge promotion proposals.
 

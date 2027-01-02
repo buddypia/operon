@@ -38,6 +38,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO
+        # Keep String Catalogs manually curated so Xcode GUI builds never
+        # auto-extract partial/untranslated keys or mark localized strings stale.
+        SWIFT_EMIT_LOC_STRINGS: NO
+        LOCALIZED_STRING_SWIFTUI_SUPPORT: NO
     dependencies:
       - package: OperonRemoteKit
         product: OperonRemoteKit
