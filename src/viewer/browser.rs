@@ -27,6 +27,8 @@ pub(crate) struct LocalHtmlSnapshot {
 #[allow(dead_code)]
 pub(crate) struct BrowserTab {
     pub(crate) id: BrowserTabId,
+    /// The project whose tab row holds it.
+    pub(crate) project: Uuid,
     pub(crate) title: String,
     pub(crate) url_input: String,
     pub(crate) current_url: String,
@@ -55,11 +57,17 @@ pub(crate) struct BrowserTab {
 
 #[allow(dead_code)]
 impl BrowserTab {
-    pub(crate) fn new(initial_url: &str) -> Self {
+    pub(crate) fn new(project: Uuid, initial_url: &str) -> Self {
         Self {
             id: Uuid::new_v4(),
-            title: String::from("New Tab"),
-            url_input: initial_url.to_owned(),
+            project,
+            title: String::new(),
+            // An empty page has no address to edit, only one to type.
+            url_input: if initial_url == "about:blank" {
+                String::new()
+            } else {
+                initial_url.to_owned()
+            },
             current_url: initial_url.to_owned(),
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -176,8 +184,14 @@ impl BrowserTab {
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub(crate) struct BrowserState {
+    /// Every open page, of every project. Which row shows one, and where, is
+    /// the workspace's (`WorkspaceTab::Browser`).
     pub(crate) tabs: Vec<BrowserTab>,
+    /// The page the controls act on: the one being drawn, or the one in front
+    /// when a key is pressed (`focus`).
     pub(crate) active_tab: usize,
+    /// Closed pages ⇧⌘T can bring back, newest last.
+    pub(crate) closed: Vec<BrowserTab>,
 }
 
 #[allow(dead_code)]
@@ -628,13 +642,6 @@ pub(crate) fn extract_html_text_summary(
 
 #[allow(dead_code)]
 impl BrowserState {
-    pub(crate) fn new() -> Self {
-        Self {
-            tabs: vec![BrowserTab::new("about:blank")],
-            active_tab: 0,
-        }
-    }
-
     pub(crate) fn active(&self) -> Option<&BrowserTab> {
         self.tabs.get(self.active_tab)
     }
@@ -643,148 +650,143 @@ impl BrowserState {
         self.tabs.get_mut(self.active_tab)
     }
 
-    pub(crate) fn select_tab(&mut self, index: usize) -> Option<BrowserTabId> {
-        if index < self.tabs.len() {
+    /// Makes `id` the page the controls act on. `false` when it is not open.
+    pub(crate) fn focus(&mut self, id: BrowserTabId) -> bool {
+        let index = self.tabs.iter().position(|tab| tab.id == id);
+        if let Some(index) = index {
             self.active_tab = index;
-            self.tabs.get(index).map(|t| t.id)
-        } else {
-            None
         }
+        index.is_some()
     }
 
-    pub(crate) fn new_tab(&mut self, initial_url: Option<&str>) -> BrowserTabId {
-        let url = initial_url
-            .and_then(|u| normalize_browser_url(u).ok())
-            .unwrap_or_else(|| String::from("about:blank"));
-        let tab = BrowserTab::new(&url);
+    fn push_tab(&mut self, tab: BrowserTab) -> BrowserTabId {
         let id = tab.id;
         self.tabs.push(tab);
-        self.active_tab = self.tabs.len().saturating_sub(1);
+        self.active_tab = self.tabs.len() - 1;
         id
     }
 
+    /// A page with no address yet, the project's open one if it has one.
+    pub(crate) fn blank_tab(&mut self, project: Uuid) -> BrowserTabId {
+        let open = self
+            .tabs
+            .iter()
+            .position(|tab| tab.project == project && tab.current_url == "about:blank");
+        match open {
+            Some(index) => {
+                self.active_tab = index;
+                self.tabs[index].id
+            }
+            None => self.push_tab(BrowserTab::new(project, "about:blank")),
+        }
+    }
+
+    /// Closes a page, and keeps where it was for `reopen_tab`. What belongs to
+    /// its native view goes, as the view does.
     pub(crate) fn close_tab(&mut self, id: BrowserTabId) {
-        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-            self.tabs.remove(idx);
-            if self.tabs.is_empty() {
-                self.tabs.push(BrowserTab::new("about:blank"));
-                self.active_tab = 0;
-            } else if self.active_tab >= self.tabs.len() {
-                self.active_tab = self.tabs.len() - 1;
-            }
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let mut tab = self.tabs.remove(index);
+        if self.active_tab > index || self.active_tab >= self.tabs.len() {
+            self.active_tab = self.active_tab.saturating_sub(1);
         }
+        tab.find_open = false;
+        tab.is_loading = false;
+        tab.native_attached = false;
+        tab.native_can_go_back = false;
+        tab.native_can_go_forward = false;
+        self.closed.push(tab);
+        let excess = self.closed.len().saturating_sub(CLOSED_TAB_LIMIT);
+        self.closed.drain(..excess);
     }
 
-    pub(crate) fn open_local_html(&mut self, path: &Path, source: &str) -> BrowserTabId {
+    pub(crate) fn reopen_tab(&mut self, id: BrowserTabId) -> bool {
+        let Some(index) = self.closed.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        let tab = self.closed.remove(index);
+        self.push_tab(tab);
+        true
+    }
+
+    /// Forgets a removed project's pages, and returns the ones that were open.
+    pub(crate) fn remove_project(&mut self, project: Uuid) -> Vec<BrowserTabId> {
+        let open = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.project == project)
+            .map(|tab| tab.id)
+            .collect();
+        self.tabs.retain(|tab| tab.project != project);
+        self.closed.retain(|tab| tab.project != project);
+        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+        open
+    }
+
+    /// The project's tab for the local file `path`, opened when it has none.
+    pub(crate) fn open_local_html_path(&mut self, project: Uuid, path: &Path) -> BrowserTabId {
         let file_url = file_url_from_path(path);
-        let (extracted_title, summary, links) = extract_html_text_summary(source);
-        let fallback_title = path
+        let open = self.tabs.iter().position(|tab| {
+            tab.project == project
+                && (tab.current_url == file_url || tab.local_html_path.as_deref() == Some(path))
+        });
+        if let Some(index) = open {
+            self.active_tab = index;
+            let tab = &mut self.tabs[index];
+            tab.current_url = file_url.clone();
+            tab.url_input = file_url;
+            tab.local_html_path = Some(path.to_path_buf());
+            tab.save_current_local_html();
+            tab.error = None;
+            return tab.id;
+        }
+        let mut tab = BrowserTab::new(project, &file_url);
+        tab.title = path
             .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
             .unwrap_or("HTML")
             .to_owned();
-        let display_title = extracted_title.clone().unwrap_or(fallback_title);
-
-        if let Some(existing_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.current_url == file_url || t.local_html_path.as_deref() == Some(path))
-        {
-            self.active_tab = existing_idx;
-            if let Some(tab) = self.tabs.get_mut(existing_idx) {
-                tab.current_url = file_url.clone();
-                tab.url_input = file_url;
-                tab.title = display_title;
-                tab.local_html_title = extracted_title;
-                tab.local_html_preview = Some(summary);
-                tab.local_html_links = links;
-                tab.local_html_path = Some(path.to_path_buf());
-                tab.save_current_local_html();
-                tab.error = None;
-                return tab.id;
-            }
-        }
-
-        let mut tab = BrowserTab::new(&file_url);
-        tab.title = display_title;
-        tab.local_html_title = extracted_title;
-        tab.local_html_preview = Some(summary);
-        tab.local_html_links = links;
-        tab.local_html_path = Some(path.to_path_buf());
-        tab.save_current_local_html();
-        let id = tab.id;
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len().saturating_sub(1);
-        id
-    }
-
-    pub(crate) fn open_local_html_path(&mut self, path: &Path) -> BrowserTabId {
-        let file_url = file_url_from_path(path);
-        let fallback_title = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("HTML")
-            .to_owned();
-
-        if let Some(existing_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.current_url == file_url || t.local_html_path.as_deref() == Some(path))
-        {
-            self.active_tab = existing_idx;
-            if let Some(tab) = self.tabs.get_mut(existing_idx) {
-                tab.current_url = file_url;
-                tab.url_input = tab.current_url.clone();
-                tab.local_html_path = Some(path.to_path_buf());
-                tab.save_current_local_html();
-                tab.error = None;
-                return tab.id;
-            }
-        }
-
-        let reuse_blank = self
-            .active()
-            .is_some_and(|t| t.current_url == "about:blank");
-        if reuse_blank {
-            if let Some(tab) = self.active_mut() {
-                tab.current_url = file_url.clone();
-                tab.url_input = file_url;
-                tab.title = fallback_title;
-                tab.local_html_path = Some(path.to_path_buf());
-                tab.is_loading = true;
-                tab.error = None;
-                tab.save_current_local_html();
-                return tab.id;
-            }
-        }
-
-        let mut tab = BrowserTab::new(&file_url);
-        tab.title = fallback_title;
         tab.local_html_path = Some(path.to_path_buf());
         tab.is_loading = true;
         tab.save_current_local_html();
-        let id = tab.id;
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len().saturating_sub(1);
+        self.push_tab(tab)
+    }
+
+    /// `open_local_html_path`, with the text, title and links of `source` for
+    /// where no native view draws the page.
+    pub(crate) fn open_local_html(
+        &mut self,
+        project: Uuid,
+        path: &Path,
+        source: &str,
+    ) -> BrowserTabId {
+        let (title, summary, links) = extract_html_text_summary(source);
+        let id = self.open_local_html_path(project, path);
+        if let Some(tab) = self.active_mut() {
+            if let Some(title) = &title {
+                tab.title = title.clone();
+            }
+            tab.local_html_title = title;
+            tab.local_html_preview = Some(summary);
+            tab.local_html_links = links;
+            tab.is_loading = false;
+            tab.save_current_local_html();
+        }
         id
     }
 
-    pub(crate) fn open_url_tab(&mut self, raw: &str) -> std::result::Result<String, String> {
+    pub(crate) fn open_url_tab(
+        &mut self,
+        project: Uuid,
+        raw: &str,
+    ) -> std::result::Result<BrowserTabId, String> {
         let normalized = normalize_browser_url(raw)?;
-        if self
-            .active()
-            .is_some_and(|t| t.current_url == "about:blank")
-        {
-            let _ = self.navigate_to(&normalized)?;
-        } else {
-            let id = self.new_tab(Some(&normalized));
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                tab.is_loading = tab.current_url != "about:blank";
-            }
-        }
-        Ok(normalized)
+        let mut tab = BrowserTab::new(project, &normalized);
+        tab.title = normalized.clone();
+        tab.is_loading = normalized != "about:blank";
+        Ok(self.push_tab(tab))
     }
 
     pub(crate) fn navigate_to(&mut self, raw: &str) -> std::result::Result<String, String> {

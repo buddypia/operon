@@ -1311,11 +1311,11 @@ pub(crate) struct OperonApp {
     pub(crate) browser: BrowserState,
     pub(crate) browser_url_needs_focus: bool,
     pub(crate) browser_find_needs_focus: bool,
-    pub(crate) frame_webview_request: Option<browser::FrameWebViewRequest>,
+    pub(crate) frame_webview_requests: Vec<browser::FrameWebViewRequest>,
     pub(crate) frame_media_request: Option<file_viewer::FrameMediaRequest>,
     pub(crate) webview_loaded_targets: HashMap<Uuid, String>,
-    pub(crate) last_visible_webview_tab: Option<Uuid>,
-    pub(crate) last_native_webview_active: bool,
+    /// The pages whose native view was on screen after the last frame.
+    pub(crate) visible_webviews: HashSet<Uuid>,
     pub(crate) active_media_tabs: HashMap<DocumentId, Uuid>,
 }
 
@@ -1912,14 +1912,13 @@ impl OperonApp {
             markdown_split_states: HashMap::new(),
             markdown_async_renders: HashMap::new(),
             markdown_assets: HashMap::new(),
-            browser: BrowserState::new(),
+            browser: BrowserState::default(),
             browser_url_needs_focus: false,
             browser_find_needs_focus: false,
-            frame_webview_request: None,
+            frame_webview_requests: Vec::new(),
             frame_media_request: None,
             webview_loaded_targets: HashMap::new(),
-            last_visible_webview_tab: None,
-            last_native_webview_active: false,
+            visible_webviews: HashSet::new(),
             active_media_tabs: HashMap::new(),
         };
         app.relaunch_candidates = app
@@ -5029,6 +5028,9 @@ impl OperonApp {
             .is_some_and(|id| self.store.sessions.iter().all(|session| session.id != id));
         self.select_project(None);
         self.project_workspaces.remove(&project_id);
+        for id in self.browser.remove_project(project_id) {
+            self.forget_webview(id);
+        }
         // The detail of a project that is gone has nothing to show; the
         // terminals do, while any project is left (change 329).
         if self.page == Page::Project && registered_projects(&self.store.projects).next().is_some()
@@ -7707,8 +7709,6 @@ impl OperonApp {
                         // height and take their scrolling away.
                         if self.page == Page::Project {
                             self.ui_project_workspace(ui);
-                        } else if self.page == Page::Browser {
-                            self.ui_browser_page(ui, palette);
                         } else if full_width {
                             self.ui_terminal_workspace(ui);
                         } else {
@@ -7724,7 +7724,7 @@ impl OperonApp {
                                     match self.page {
                                         Page::Home => self.ui_home(ui),
                                         // Drawn above, at full width.
-                                        Page::Project | Page::Sessions | Page::Browser => {}
+                                        Page::Project | Page::Sessions => {}
                                         Page::Settings => self.ui_settings(ui),
                                     }
                                 });
@@ -8020,7 +8020,6 @@ pub(crate) enum Page {
     /// that already listed the same projects).
     Project,
     Sessions,
-    Browser,
     Settings,
 }
 

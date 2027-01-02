@@ -604,26 +604,6 @@ impl OperonApp {
         }
     }
 
-    /// Open `raw_url` inside Operon's built-in browser (`Page::Browser`).
-    pub(crate) fn open_url_in_operon_browser(&mut self, raw_url: &str) {
-        match self.browser.open_url_tab(raw_url) {
-            Ok(_) => {
-                self.page = Page::Browser;
-                self.notice = None;
-            }
-            Err(err) => {
-                self.notice_failed(err);
-            }
-        }
-    }
-
-    /// Open a local HTML path inside Operon's built-in browser (`Page::Browser`).
-    pub(crate) fn open_local_html_in_operon_browser(&mut self, path: &Path) {
-        self.browser.open_local_html_path(path);
-        self.page = Page::Browser;
-        self.notice = None;
-    }
-
     /// Execute an action from a terminal URL menu.
     #[allow(dead_code)]
     pub(crate) fn apply_terminal_url_action(
@@ -634,7 +614,7 @@ impl OperonApp {
     ) {
         match action {
             TerminalUrlAction::OpenInOperonBrowser => {
-                self.open_url_in_operon_browser(url);
+                self.open_url_in_operon_browser(None, url);
             }
             TerminalUrlAction::OpenInDefaultBrowser => {
                 let owned = url.to_owned();
@@ -657,7 +637,8 @@ impl OperonApp {
     ) {
         match action {
             TerminalPathAction::OpenInOperonBrowser => {
-                self.open_local_html_in_operon_browser(path);
+                let project = self.workspace_tab_project(&WorkspaceTab::Session(session_id));
+                self.open_local_html_in_operon_browser(project, path);
             }
             TerminalPathAction::OpenInBrowser => {
                 let owned = path.to_path_buf();
@@ -1285,12 +1266,12 @@ impl OperonApp {
     }
 
     /// Open a target inside Operon: ⌘- or ⌥-click, or the path menu's 「Operon で開く」.
-    /// URLs open in Operon's built-in browser (`Page::Browser`).
+    /// URLs open as a browser tab (`WorkspaceTab::Browser`).
     #[cfg(test)]
     pub(crate) fn open_terminal_target(&mut self, kind: TerminalTargetKind) {
         match kind {
             TerminalTargetKind::Url(url) => {
-                self.open_url_in_operon_browser(&url);
+                self.open_url_in_operon_browser(None, &url);
             }
             TerminalTargetKind::Path { path, line } => {
                 if let Some((project, root, relative, _resolved)) =
