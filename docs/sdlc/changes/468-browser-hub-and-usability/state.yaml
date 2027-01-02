@@ -1,0 +1,18 @@
+# Change 468. Browser hub with session outputs, 2-pane split, tab fixes, and persistence
+
+state:
+  route: "feature"
+  stage: "test"
+  status: "done"
+  attempts: "0 3"
+  questions: "0 7"
+  autonomy: "full"
+  risk: "low"
+  readiness: "go"
+  screen: "approved"
+  features: "app-shell files-editor terminal-pane keybindings"
+  remaining: "filed"
+
+resume: "Nothing is left on the branch: land it through its pull request once CI is green."
+
+contract:

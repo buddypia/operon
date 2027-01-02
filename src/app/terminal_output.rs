@@ -1390,6 +1390,7 @@ impl OperonApp {
             || self.dock_drag.is_some()
             || self.column_drag.is_some()
             || self.workspace_column_drag.is_some()
+            || self.browser_hub_rt.split_dragging
     }
 
     pub(crate) fn finish_layout_drag(&mut self) {
@@ -1574,6 +1575,7 @@ impl OperonApp {
         };
         if self.dialog_is_open()
             || self.page == Page::Settings
+            || self.page == Page::Browser
             || (self.page == Page::Sessions
                 && (self.session_library_open
                     || self

@@ -3,9 +3,9 @@
 
 use crate::*;
 
-/// The room the usage strip needs to say anything — two of its shortest chips
+/// The room the usage strip needs to say anything — one of its shortest chips
 /// and the count of the rest. The toolbar gives up its keys before that.
-const USAGE_ROOM: f32 = 160.0;
+const USAGE_ROOM: f32 = 88.0;
 
 /// One of the toolbar's buttons: the words on it, and all there is to say.
 struct ToolbarLabel {
@@ -66,48 +66,49 @@ impl ToolbarLabels {
 }
 
 impl OperonApp {
+    fn build_toolbar_labels(&self, palette: &Palette, keys: bool, marks: bool) -> ToolbarLabels {
+        let waiting = self.attention_order.len();
+        let label = |word: &str, action: &str| {
+            let full = match self.keymap.chord_for(action) {
+                Some(chord) => format!("{word}  {}", chord_label(chord)),
+                None => word.to_owned(),
+            };
+            let text = if keys { full.clone() } else { word.to_owned() };
+            ToolbarLabel { text, full }
+        };
+        ToolbarLabels {
+            marks,
+            new_session: label(tr("新しいセッション"), "session.new"),
+            search: label(tr("検索・操作"), "palette.open"),
+            attention: (waiting > 0).then(|| {
+                let word = label(&tf!("要対応 {p0}", p0 = waiting), "attention.next");
+                if marks {
+                    ToolbarLabel {
+                        text: waiting.to_string(),
+                        ..word
+                    }
+                } else {
+                    word
+                }
+            }),
+            remote: self.remote_pill(palette, marks),
+        }
+    }
+
     /// The richest step that stays clear of the navigation. The keys are read
     /// from the keymap, so a rebound key is the key a button shows.
     fn toolbar_labels(&self, ui: &egui::Ui, palette: &Palette, usage: bool) -> ToolbarLabels {
-        let waiting = self.attention_order.len();
-        let labels = |keys: bool, marks: bool| {
-            let label = |word: &str, action: &str| {
-                let full = match self.keymap.chord_for(action) {
-                    Some(chord) => format!("{word}  {}", chord_label(chord)),
-                    None => word.to_owned(),
-                };
-                let text = if keys { full.clone() } else { word.to_owned() };
-                ToolbarLabel { text, full }
-            };
-            ToolbarLabels {
-                marks,
-                new_session: label(tr("新しいセッション"), "session.new"),
-                search: label(tr("検索・操作"), "palette.open"),
-                attention: (waiting > 0).then(|| {
-                    let word = label(&tf!("要対応 {p0}", p0 = waiting), "attention.next");
-                    if marks {
-                        ToolbarLabel {
-                            text: waiting.to_string(),
-                            ..word
-                        }
-                    } else {
-                        word
-                    }
-                }),
-                remote: self.remote_pill(palette, marks),
-            }
-        };
         let room = ui.available_width();
-        let with_keys = labels(true, false);
+        let with_keys = self.build_toolbar_labels(palette, true, false);
         let usage_room = if usage { USAGE_ROOM } else { 0.0 };
         if with_keys.width(ui) + usage_room <= room {
             return with_keys;
         }
-        let words = labels(false, false);
+        let words = self.build_toolbar_labels(palette, false, false);
         if words.width(ui) <= room {
             return words;
         }
-        labels(false, true)
+        self.build_toolbar_labels(palette, false, true)
     }
 
     /// The toolbar, which on macOS is also the window's title bar.
@@ -194,13 +195,35 @@ impl OperonApp {
                     for (page, icon, label) in [
                         (Page::Home, ICON_TREE_MAIN, tr("ホーム")),
                         (Page::Sessions, ICON_SHOW, tr("セッション")),
+                        (Page::Browser, ICON_BROWSER, tr("ブラウザ")),
                     ] {
                         let current = self.page == page
                             || (page == Page::Sessions && self.page.has_session_column());
-                        let tab_res = nav_tab(ui, palette, icon, label, current);
+                        let tab_res = if page == Page::Browser {
+                            let compact_right =
+                                self.build_toolbar_labels(palette, false, true).width(ui);
+                            let full_browser_w = text_width(ui, &format!("{icon}  {label}"), 13.5)
+                                + 2.0 * ui.spacing().button_padding.x
+                                + ui.spacing().item_spacing.x;
+                            if full_browser_w + compact_right + 4.0 > ui.available_width() {
+                                let res = icon_button(ui, palette, icon, label);
+                                if current {
+                                    paint_tab_mark(ui, res.rect, palette);
+                                }
+                                res
+                            } else {
+                                nav_tab(ui, palette, icon, label, current)
+                            }
+                        } else {
+                            nav_tab(ui, palette, icon, label, current)
+                        };
                         register_control(tab_res.rect);
                         if tab_res.clicked() {
-                            self.page = page;
+                            if page == Page::Browser {
+                                self.open_browser_hub();
+                            } else {
+                                self.page = page;
+                            }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

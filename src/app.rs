@@ -221,6 +221,8 @@ pub(crate) enum BackgroundKey {
     PrunedTerminalCleanup,
     /// Hydrating prompt turns from a session's native transcript off the draw path.
     PromptTurnsHydrate(Uuid),
+    BrowserSessionOutputs,
+    BrowserHubMarkdown(Uuid, PathBuf),
 }
 
 impl BackgroundKey {
@@ -602,6 +604,8 @@ pub(crate) enum BackgroundResult {
     },
     /// The terminals of these sessions — id and name — were asked to end.
     HungSessionsEnded(Vec<(Uuid, String)>),
+    BrowserSessionOutputs(HashMap<PathBuf, Vec<ScannedOutputFile>>),
+    BrowserHubMarkdownLoaded(Uuid, PathBuf, UiResult<String>),
     /// A job panicked before it had a result. Its key comes back so the work
     /// can be asked for again (change 336).
     JobPanicked {
@@ -1309,6 +1313,8 @@ pub(crate) struct OperonApp {
     pub(crate) markdown_assets:
         HashMap<file_viewer::MarkdownAssetKey, file_viewer::MarkdownAssetEntry>,
     pub(crate) browser: BrowserState,
+    pub(crate) browser_hub: BrowserHubState,
+    pub(crate) browser_hub_rt: browser::BrowserHubRuntime,
     pub(crate) browser_url_needs_focus: bool,
     pub(crate) browser_find_needs_focus: bool,
     pub(crate) frame_webview_requests: Vec<browser::FrameWebViewRequest>,
@@ -1567,6 +1573,8 @@ impl OperonApp {
         let remote_audit_entries = read_recent_audit_entries(&data_file, 20);
         let remote_relay_url_draft = remote_settings.relay_url.clone();
         let account_limits = load_plan_usage_cache(&data_file);
+        let browser_hub = load_browser_state(&data_file);
+        let browser_hub_rt = browser::BrowserHubRuntime::from_hub(&browser_hub);
         let mut app = Self {
             _instance_locks: Vec::new(),
             store,
@@ -1913,6 +1921,8 @@ impl OperonApp {
             markdown_async_renders: HashMap::new(),
             markdown_assets: HashMap::new(),
             browser: BrowserState::default(),
+            browser_hub,
+            browser_hub_rt,
             browser_url_needs_focus: false,
             browser_find_needs_focus: false,
             frame_webview_requests: Vec::new(),
@@ -3882,6 +3892,12 @@ impl OperonApp {
                     self.background_tasks
                         .remove(&BackgroundKey::HungSessionsEnd(ids));
                     self.restore_hung_sessions(sessions, Instant::now());
+                }
+                BackgroundResult::BrowserSessionOutputs(scanned) => {
+                    self.finish_browser_session_outputs_scanned(scanned);
+                }
+                BackgroundResult::BrowserHubMarkdownLoaded(tab_id, path, result) => {
+                    self.finish_browser_hub_markdown_loaded(tab_id, path, result);
                 }
                 BackgroundResult::JobPanicked { key, message } => {
                     self.background_tasks.remove(&key);
@@ -7488,6 +7504,7 @@ impl eframe::App for OperonApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.terminal_streams.shutdown_all();
         self.save_workspace_layout_if_changed();
+        self.save_browser_state_if_changed();
         self.stop_model_download_for_exit();
         self.finish_agent_snapshot();
         release_shared_embedder();
@@ -7542,6 +7559,7 @@ impl eframe::App for OperonApp {
         if self.last_session_refresh.elapsed() >= SESSION_POLL_INTERVAL {
             self.retry_pending_store();
             self.save_workspace_layout_if_changed();
+            self.save_browser_state_if_changed();
             self.last_session_refresh = Instant::now();
         }
         if !dragging {
@@ -7581,7 +7599,12 @@ impl eframe::App for OperonApp {
         // A delayed history click belongs to the page where it was made.
         if !self.page.has_session_column() {
             self.pending_history_open = None;
-            if self.is_any_drag_active() {
+            let workspace_drag_active = self.dock_resize_drag
+                || self.workspace_divider_drag
+                || self.workspace_drag.is_some()
+                || self.dock_drag.is_some()
+                || self.workspace_column_drag.is_some();
+            if workspace_drag_active {
                 self.dock_resize_drag = false;
                 self.workspace_divider_drag = false;
                 self.workspace_drag = None;
@@ -7589,6 +7612,9 @@ impl eframe::App for OperonApp {
                 self.workspace_column_drag = None;
                 self.finish_layout_drag();
             }
+        }
+        if self.page != Page::Browser {
+            self.browser_hub_rt.split_dragging = false;
         }
         self.ui_central_panel(root, palette);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
@@ -7659,7 +7685,7 @@ impl OperonApp {
             // the terminals are as wide as they are, and a project's detail
             // beside the column scrolls itself (change 329). Every other page
             // is inset by a gutter and takes the rest.
-            let full_width = self.page.has_session_column();
+            let full_width = self.page.is_full_width();
             let content_width = if full_width {
                 ui.available_width()
             } else {
@@ -7681,7 +7707,7 @@ impl OperonApp {
                         // Beside the session column both float over the corner
                         // instead, so neither ever shifts the column or the
                         // terminals.
-                        if !self.page.has_session_column() {
+                        if !self.page.is_full_width() {
                             if let Some(warning) = self.durability_warning.as_deref() {
                                 banner(ui, palette, ICON_ATTENTION, palette.warning, warning);
                                 ui.add_space(SPACE_SM);
@@ -7709,6 +7735,8 @@ impl OperonApp {
                         // height and take their scrolling away.
                         if self.page == Page::Project {
                             self.ui_project_workspace(ui);
+                        } else if self.page == Page::Browser {
+                            self.ui_browser_page(ui, palette);
                         } else if full_width {
                             self.ui_terminal_workspace(ui);
                         } else {
@@ -7724,7 +7752,7 @@ impl OperonApp {
                                     match self.page {
                                         Page::Home => self.ui_home(ui),
                                         // Drawn above, at full width.
-                                        Page::Project | Page::Sessions => {}
+                                        Page::Project | Page::Sessions | Page::Browser => {}
                                         Page::Settings => self.ui_settings(ui),
                                     }
                                 });
@@ -8020,6 +8048,7 @@ pub(crate) enum Page {
     /// that already listed the same projects).
     Project,
     Sessions,
+    Browser,
     Settings,
 }
 
@@ -8029,6 +8058,10 @@ impl Page {
     /// that means "the terminals are on screen" asks for `Page::Sessions`.
     pub(crate) fn has_session_column(self) -> bool {
         matches!(self, Page::Sessions | Page::Project)
+    }
+
+    pub(crate) fn is_full_width(self) -> bool {
+        matches!(self, Page::Sessions | Page::Project | Page::Browser)
     }
 }
 

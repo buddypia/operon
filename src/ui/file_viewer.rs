@@ -271,6 +271,54 @@ pub(crate) enum RichViewerUiState {
     Media(MediaViewerUiState),
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserPortChoice {
+    pub(crate) url: String,
+    pub(crate) label: String,
+    pub(crate) subtitle: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserStartLink {
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    pub(crate) url: String,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) icon: &'static str,
+    pub(crate) project_id: Option<Uuid>,
+    pub(crate) session_id: Option<Uuid>,
+}
+
+pub(crate) struct BrowserTabViewContext<'a> {
+    pub(crate) is_hub: bool,
+    pub(crate) is_split_pane: bool,
+    pub(crate) split_open: bool,
+    pub(crate) pane_focused: bool,
+    pub(crate) is_bookmarked: bool,
+    pub(crate) can_open_beside_session: bool,
+    pub(crate) can_open_in_editor: bool,
+    pub(crate) ports: &'a [BrowserPortChoice],
+    pub(crate) bookmarks: &'a [BrowserBookmark],
+    pub(crate) recent_outputs: &'a [BrowserStartLink],
+}
+
+impl Default for BrowserTabViewContext<'_> {
+    fn default() -> Self {
+        Self {
+            is_hub: false,
+            is_split_pane: false,
+            split_open: false,
+            pane_focused: true,
+            is_bookmarked: false,
+            can_open_beside_session: false,
+            can_open_in_editor: false,
+            ports: &[],
+            bookmarks: &[],
+            recent_outputs: &[],
+        }
+    }
+}
+
 pub(crate) enum BrowserViewAction {
     Navigate(String),
     GoBack,
@@ -285,11 +333,77 @@ pub(crate) enum BrowserViewAction {
     ZoomOut,
     ZoomReset,
     OpenExternal(String),
+    CopyUrl(String),
+    ToggleBookmark { url: String, title: String },
+    ToggleSplit,
+    CloseSplit,
+    OpenInBrowserHub,
+    OpenBesideSession,
+    OpenLocalInEditor(PathBuf),
+    OpenStartOutput(BrowserStartLink),
 }
 
 pub(crate) struct BrowserRenderOutput {
     pub(crate) actions: Vec<BrowserViewAction>,
     pub(crate) viewport_rect: Option<egui::Rect>,
+    pub(crate) interacted: bool,
+}
+
+pub(crate) enum BrowserHubTabAction {
+    Select(BrowserTabId),
+    Close(BrowserTabId),
+    NewTab,
+    Duplicate(BrowserTabId),
+    TogglePin(BrowserTabId),
+    Reload(BrowserTabId),
+    CopyUrl(String),
+    SplitWith(BrowserTabId),
+    CloseSplit,
+    OpenBesideSession(BrowserTabId),
+    CloseOthers(BrowserTabId),
+    CloseToRight(BrowserTabId),
+    ToggleSidebar,
+    ToggleSplit,
+}
+
+pub(crate) enum BrowserBookmarkAction {
+    Open(String),
+    OpenNewTab(String),
+    OpenSplit(String),
+    CopyUrl(String),
+    Remove(String),
+}
+
+pub(crate) struct SessionOutputsSessionGroup {
+    pub(crate) session_id: Option<Uuid>,
+    pub(crate) label: String,
+    pub(crate) agent: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) status_tone: Option<StatusTone>,
+    pub(crate) items: Vec<SessionOutputItem>,
+}
+
+pub(crate) struct SessionOutputsSidebarGroup {
+    pub(crate) project_name: String,
+    pub(crate) sessions: Vec<SessionOutputsSessionGroup>,
+}
+
+pub(crate) enum SessionOutputsSidebarAction {
+    Refresh,
+    Collapse,
+    OpenItem {
+        item: SessionOutputItem,
+        new_tab: bool,
+        in_split: bool,
+    },
+    OpenItemBesideSession(SessionOutputItem),
+    OpenItemInEditor(SessionOutputItem),
+    JumpToSession(Uuid),
+    CopyText {
+        value: String,
+        is_url: bool,
+    },
+    OpenExternal(SessionOutputItem),
 }
 
 fn format_byte_size(bytes: u64) -> String {
@@ -2240,215 +2354,1357 @@ pub(crate) fn ui_media_viewer(
     action
 }
 
-/// The page `state` is focused on: its navigation bar, find bar and viewport.
-/// Its tab, with the × that closes it, is in the workspace's row.
-pub(crate) fn ui_browser_view(
+pub(crate) fn session_output_kind_icon(kind: SessionOutputKind) -> &'static str {
+    match kind {
+        SessionOutputKind::LocalServer => ICON_OPEN_EXTERNAL,
+        SessionOutputKind::Html | SessionOutputKind::Url => ICON_WEB,
+        SessionOutputKind::Markdown => ICON_FILE_MARKDOWN,
+        SessionOutputKind::Image => ICON_IMAGE,
+        SessionOutputKind::Svg => ICON_SVG,
+        SessionOutputKind::Pdf => ICON_PDF,
+    }
+}
+
+/// Draw one browser tab: navigation bar, find bar, and viewport (or start page /
+/// inline Markdown preview / native fallback). Used by both workspace browser
+/// tabs (`WorkspaceTab::Browser`) and Browser Hub panes (`Page::Browser`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ui_browser_tab_view(
     ui: &mut egui::Ui,
-    state: &mut BrowserState,
+    tab: &mut BrowserTab,
     palette: &Palette,
     native_visible: bool,
     url_needs_focus: &mut bool,
     find_needs_focus: &mut bool,
+    view_ctx: &BrowserTabViewContext<'_>,
+    md_cache: Option<&mut MarkdownPreviewCache>,
 ) -> BrowserRenderOutput {
     let mut actions = Vec::new();
-    let mut viewport_rect = None;
+    let mut interacted = false;
 
-    if let Some(tab) = state.active_mut() {
-        // Navigation bar; a narrow pane of a split wraps its controls.
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(tab.can_go_back(), |ui| {
-                if icon_button(ui, palette, ICON_BACK, tr("戻る")).clicked() {
-                    actions.push(BrowserViewAction::GoBack);
-                }
-            });
-            ui.add_enabled_ui(tab.can_go_forward(), |ui| {
-                if icon_button(ui, palette, ICON_FORWARD, tr("進む")).clicked() {
-                    actions.push(BrowserViewAction::GoForward);
-                }
-            });
-            if tab.is_loading {
-                if icon_button(ui, palette, ICON_CLOSE, tr("中止")).clicked() {
-                    actions.push(BrowserViewAction::Stop);
-                }
-            } else if icon_button(ui, palette, ICON_REFRESH, tr("再読み込み")).clicked() {
-                actions.push(BrowserViewAction::Reload);
-            }
+    if view_ctx.is_hub && view_ctx.split_open {
+        let bar_w = ui.available_width().max(1.0);
+        let (focus_bar, _) = ui.allocate_exact_size(egui::vec2(bar_w, 2.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            focus_bar,
+            egui::CornerRadius::ZERO,
+            if view_ctx.pane_focused {
+                palette.accent
+            } else {
+                palette.border_subtle
+            },
+        );
+    }
 
-            // What is left of this line: in a wrapping row `available_width` is
-            // the whole row, and the last controls fell to a second line.
-            let url_w = (ui.available_size_before_wrap().x - 228.0).max(120.0);
-            let url_res = ui.add(
-                egui::TextEdit::singleline(&mut tab.url_input)
-                    .hint_text("https://example.com")
-                    .desired_width(url_w),
-            );
-            if *url_needs_focus {
-                url_res.request_focus();
-                *url_needs_focus = false;
-            }
-            if url_res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                actions.push(BrowserViewAction::Navigate(tab.url_input.clone()));
-            }
-
-            if icon_button(ui, palette, ICON_ZOOM_OUT, tr("縮小")).clicked() {
-                actions.push(BrowserViewAction::ZoomOut);
-            }
-            let zoom_pct = (tab.zoom * 100.0).round() as i32;
-            if secondary_button(ui, format!("{zoom_pct}%")).clicked() {
-                actions.push(BrowserViewAction::ZoomReset);
-            }
-            if icon_button(ui, palette, ICON_ZOOM_IN, tr("拡大")).clicked() {
-                actions.push(BrowserViewAction::ZoomIn);
-            }
-            if icon_button(ui, palette, ICON_SEARCH, tr("ページ内検索")).clicked() {
-                if tab.find_open {
-                    actions.push(BrowserViewAction::CloseFind);
-                } else {
-                    tab.find_open = true;
-                    *find_needs_focus = true;
-                }
-            }
-            if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("既定のブラウザで開く")).clicked()
-                && tab.current_url != "about:blank"
-            {
-                actions.push(BrowserViewAction::OpenExternal(tab.current_url.clone()));
+    // Navigation bar; a narrow pane of a split wraps its controls.
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(tab.can_go_back(), |ui| {
+            if icon_button(ui, palette, ICON_BACK, tr("戻る")).clicked() {
+                actions.push(BrowserViewAction::GoBack);
+                interacted = true;
             }
         });
-
+        ui.add_enabled_ui(tab.can_go_forward(), |ui| {
+            if icon_button(ui, palette, ICON_FORWARD, tr("進む")).clicked() {
+                actions.push(BrowserViewAction::GoForward);
+                interacted = true;
+            }
+        });
         if tab.is_loading {
-            let bar_w = ui.available_width().max(1.0);
-            let (bar_rect, _) =
-                ui.allocate_exact_size(egui::vec2(bar_w, 2.0), egui::Sense::hover());
-            let fill_w = (bar_w * tab.progress.clamp(0.1, 1.0)).max(8.0);
-            ui.painter().rect_filled(
-                bar_rect.with_max_x(bar_rect.left() + fill_w),
-                egui::CornerRadius::ZERO,
-                palette.accent,
-            );
+            if icon_button(ui, palette, ICON_CLOSE, tr("中止")).clicked() {
+                actions.push(BrowserViewAction::Stop);
+                interacted = true;
+            }
+        } else if icon_button(ui, palette, ICON_REFRESH, tr("再読み込み")).clicked() {
+            actions.push(BrowserViewAction::Reload);
+            interacted = true;
         }
 
-        if let Some(err) = &tab.error {
-            banner(ui, palette, ICON_ATTENTION, palette.danger, err);
+        // Reserve room for trailing controls so wide panes stay on one line
+        // while narrow split panes wrap cleanly with at least 120 pt address bar.
+        let mut trailing = 264.0_f32; // copy, zoom-, 100%, zoom+, find, external, handoff
+        if view_ctx.is_hub {
+            trailing += 64.0; // bookmark star + split toggle/close
+        }
+        if !view_ctx.ports.is_empty() {
+            trailing += 36.0;
+        }
+        let url_w = (ui.available_size_before_wrap().x - trailing).max(120.0);
+        let url_res = ui.add(
+            egui::TextEdit::singleline(&mut tab.url_input)
+                .id_salt(("browser-url-input", tab.id))
+                .hint_text(tr("URL または検索語を入力"))
+                .desired_width(url_w),
+        );
+        if *url_needs_focus {
+            url_res.request_focus();
+            let char_len = tab.url_input.chars().count();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), url_res.id) {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(char_len),
+                    )));
+                state.store(ui.ctx(), url_res.id);
+            }
+            *url_needs_focus = false;
+        }
+        if url_res.gained_focus() || url_res.clicked() {
+            interacted = true;
+        }
+        if url_res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            actions.push(BrowserViewAction::Navigate(tab.url_input.clone()));
+            interacted = true;
         }
 
-        if tab.find_open {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(tr("ページ内検索:"))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
-                let mut query_draft = tab.find_query.clone();
-                let find_res = ui.add(
-                    egui::TextEdit::singleline(&mut query_draft)
-                        .hint_text(tr("検索語を入力"))
-                        .desired_width(ui.available_width().min(220.0)),
-                );
-                if *find_needs_focus {
-                    find_res.request_focus();
-                    *find_needs_focus = false;
-                }
-                if find_res.changed() {
-                    actions.push(BrowserViewAction::FindQueryChanged(query_draft));
-                }
-                if find_res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    actions.push(BrowserViewAction::FindNext);
-                }
-                if let Some((cur, total)) = tab.find_status {
+        if !view_ctx.ports.is_empty() {
+            let mut chosen_port_url = None;
+            let port_btn = menu_custom_button(
+                ui,
+                egui::Button::new(RichText::new(ICON_WEB).size(15.0).color(palette.info))
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(egui::vec2(CONTROL_HEIGHT, CONTROL_HEIGHT)),
+                |ui| {
                     ui.label(
-                        RichText::new(format!("{cur} / {total}"))
+                        RichText::new(tr("稼働中のローカルポート"))
                             .size(12.0)
                             .color(palette.text_muted),
                     );
-                }
-                if icon_button(ui, palette, ICON_PREVIOUS, tr("前へ")).clicked() {
-                    actions.push(BrowserViewAction::FindPrev);
-                }
-                if icon_button(ui, palette, ICON_NEXT, tr("次へ")).clicked() {
-                    actions.push(BrowserViewAction::FindNext);
-                }
-                if icon_button(ui, palette, ICON_CLOSE, tr("閉じる")).clicked() {
-                    actions.push(BrowserViewAction::CloseFind);
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt(("browser-ports-picker", tab.id))
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for port in view_ctx.ports {
+                                let label = if port.subtitle.is_empty() {
+                                    port.label.clone()
+                                } else {
+                                    format!("{} · {}", port.label, port.subtitle)
+                                };
+                                if menu_item(ui, palette, ICON_OPEN_EXTERNAL, &label, false)
+                                    .on_hover_text(&port.url)
+                                    .clicked()
+                                {
+                                    chosen_port_url = Some(port.url.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                },
+            )
+            .on_hover_text(tr("稼働中のローカルポート"));
+            paint_button_focus(ui, &port_btn, palette);
+            if let Some(url) = chosen_port_url {
+                actions.push(BrowserViewAction::Navigate(url));
+                interacted = true;
+            }
+        }
+
+        ui.add_enabled_ui(!tab.is_blank(), |ui| {
+            if icon_button(ui, palette, ICON_COPY, tr("URL をコピー")).clicked() {
+                actions.push(BrowserViewAction::CopyUrl(tab.current_url.clone()));
+                interacted = true;
+            }
+        });
+
+        if view_ctx.is_hub {
+            ui.add_enabled_ui(!tab.is_blank(), |ui| {
+                let tip = if view_ctx.is_bookmarked {
+                    tr("ブックマークから削除")
+                } else {
+                    tr("ブックマークに追加")
+                };
+                let star_ink = if view_ctx.is_bookmarked {
+                    palette.accent_text
+                } else {
+                    palette.text_muted
+                };
+                let star_btn =
+                    egui::Button::new(RichText::new(ICON_ACCOUNT_STAR).size(16.0).color(star_ink))
+                        .stroke(egui::Stroke::NONE);
+                let star_res =
+                    icon_square(ui, CONTROL_HEIGHT, star_btn, |ui, b| ui.add(b)).on_hover_text(tip);
+                paint_button_focus(ui, &star_res, palette);
+                if star_res.clicked() {
+                    actions.push(BrowserViewAction::ToggleBookmark {
+                        url: tab.current_url.clone(),
+                        title: tab.display_title(),
+                    });
+                    interacted = true;
                 }
             });
         }
 
-        let avail = ui.available_size();
-        let rect_size = egui::vec2(avail.x.max(120.0), avail.y.max(120.0));
-        let (rect, _) = ui.allocate_exact_size(rect_size, egui::Sense::hover());
-        viewport_rect = Some(rect);
+        if icon_button(ui, palette, ICON_ZOOM_OUT, tr("縮小")).clicked() {
+            actions.push(BrowserViewAction::ZoomOut);
+            interacted = true;
+        }
+        let zoom_pct = (tab.zoom * 100.0).round() as i32;
+        if secondary_button(ui, format!("{zoom_pct}%")).clicked() {
+            actions.push(BrowserViewAction::ZoomReset);
+            interacted = true;
+        }
+        if icon_button(ui, palette, ICON_ZOOM_IN, tr("拡大")).clicked() {
+            actions.push(BrowserViewAction::ZoomIn);
+            interacted = true;
+        }
+        if icon_button(ui, palette, ICON_SEARCH, tr("ページ内検索")).clicked() {
+            if tab.find_open {
+                actions.push(BrowserViewAction::CloseFind);
+            } else {
+                tab.find_open = true;
+                *find_needs_focus = true;
+            }
+            interacted = true;
+        }
+        if icon_button(ui, palette, ICON_OPEN_EXTERNAL, tr("既定のブラウザで開く")).clicked()
+            && !tab.is_blank()
+        {
+            actions.push(BrowserViewAction::OpenExternal(tab.current_url.clone()));
+            interacted = true;
+        }
 
-        if tab.current_url == "about:blank" || !native_visible {
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("browser-fallback", tab.id))
-                    .max_rect(rect)
-                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        if view_ctx.is_hub {
+            if view_ctx.is_split_pane {
+                if icon_button(ui, palette, ICON_CLOSE, tr("2 分割を閉じる")).clicked() {
+                    actions.push(BrowserViewAction::CloseSplit);
+                    interacted = true;
+                }
+            } else {
+                let split_tip = if view_ctx.split_open {
+                    tr("2 分割を閉じる")
+                } else {
+                    tr("2 分割比較")
+                };
+                if icon_button(ui, palette, ICON_SPLIT, split_tip).clicked() {
+                    actions.push(BrowserViewAction::ToggleSplit);
+                    interacted = true;
+                }
+            }
+            if view_ctx.can_open_beside_session
+                && !tab.is_blank()
+                && icon_button(ui, palette, ICON_SHOW, tr("セッションの横にタブで開く")).clicked()
+            {
+                actions.push(BrowserViewAction::OpenBesideSession);
+                interacted = true;
+            }
+        } else if icon_button(ui, palette, ICON_BROWSER, tr("ブラウザハブで開く")).clicked()
+        {
+            actions.push(BrowserViewAction::OpenInBrowserHub);
+            interacted = true;
+        }
+    });
+
+    if tab.is_loading {
+        let bar_w = ui.available_width().max(1.0);
+        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 2.0), egui::Sense::hover());
+        let fill_w = (bar_w * tab.progress.clamp(0.1, 1.0)).max(8.0);
+        ui.painter().rect_filled(
+            bar_rect.with_max_x(bar_rect.left() + fill_w),
+            egui::CornerRadius::ZERO,
+            palette.accent,
+        );
+    }
+
+    if let Some(err) = &tab.error {
+        banner(ui, palette, ICON_ATTENTION, palette.danger, err);
+    }
+
+    if tab.find_open {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(tr("ページ内検索:"))
+                    .size(12.0)
+                    .color(palette.text_muted),
             );
-            child.shrink_clip_rect(rect);
-            editor_frame(palette).show(&mut child, |ui| {
-                if tab.current_url == "about:blank" {
+            let mut query_draft = tab.find_query.clone();
+            let find_res = ui.add(
+                egui::TextEdit::singleline(&mut query_draft)
+                    .id_salt(("browser-find-input", tab.id))
+                    .hint_text(tr("検索語を入力"))
+                    .desired_width(ui.available_width().min(220.0)),
+            );
+            if *find_needs_focus {
+                find_res.request_focus();
+                *find_needs_focus = false;
+            }
+            if find_res.changed() {
+                actions.push(BrowserViewAction::FindQueryChanged(query_draft));
+                interacted = true;
+            }
+            if find_res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                actions.push(BrowserViewAction::FindNext);
+                interacted = true;
+            }
+            if let Some((cur, total)) = tab.find_status {
+                ui.label(
+                    RichText::new(format!("{cur} / {total}"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                );
+            }
+            if icon_button(ui, palette, ICON_PREVIOUS, tr("前へ")).clicked() {
+                actions.push(BrowserViewAction::FindPrev);
+                interacted = true;
+            }
+            if icon_button(ui, palette, ICON_NEXT, tr("次へ")).clicked() {
+                actions.push(BrowserViewAction::FindNext);
+                interacted = true;
+            }
+            if icon_button(ui, palette, ICON_CLOSE, tr("閉じる")).clicked() {
+                actions.push(BrowserViewAction::CloseFind);
+                interacted = true;
+            }
+        });
+    }
+
+    let avail = ui.available_size();
+    let rect_size = egui::vec2(avail.x.max(120.0), avail.y.max(120.0));
+    let (rect, body_res) = ui.allocate_exact_size(rect_size, egui::Sense::click());
+    if body_res.clicked() {
+        interacted = true;
+    }
+
+    let showing_markdown = tab.is_local_markdown();
+    if tab.is_blank() || showing_markdown || !native_visible {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("browser-fallback", tab.id))
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        child.shrink_clip_rect(rect);
+        editor_frame(palette).show(&mut child, |ui| {
+            if tab.is_blank() {
+                if !view_ctx.is_hub {
                     empty_state(
                         ui,
                         palette,
                         ICON_BROWSER,
                         tr("上のバーに URL を入力すると Web ページやローカル HTML を表示します。"),
                     );
-                } else if let Some(preview) = &tab.local_html_preview {
+                } else {
                     egui::ScrollArea::vertical()
-                        .id_salt(("browser-local-html-fallback", tab.id))
+                        .id_salt(("browser-hub-start", tab.id))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if let Some(title) = &tab.local_html_title {
-                                ui.heading(RichText::new(title).color(palette.text_strong));
+                            empty_state(
+                                ui,
+                                palette,
+                                ICON_BROWSER,
+                                tr("上のバーに URL を入力すると Web ページやローカル HTML を表示します。"),
+                            );
+                            if !view_ctx.ports.is_empty() {
+                                ui.add_space(SPACE_MD);
+                                section_title(ui, palette, tr("稼働中のローカルポート"));
                                 ui.add_space(SPACE_XS);
-                            }
-                            ui.label(RichText::new(preview).size(13.5).color(palette.text));
-                            if !tab.local_html_links.is_empty() {
-                                ui.add_space(SPACE_SM);
-                                ui.label(
-                                    RichText::new(tr("リンク"))
-                                        .size(12.0)
-                                        .strong()
-                                        .color(palette.text_muted),
-                                );
-                                for (label, href) in &tab.local_html_links {
-                                    if ui
-                                        .link(
-                                            RichText::new(format!("{label} ({href})"))
-                                                .color(palette.link),
-                                        )
-                                        .clicked()
-                                    {
-                                        actions.push(BrowserViewAction::Navigate(href.clone()));
+                                ui.horizontal_wrapped(|ui| {
+                                    for port in view_ctx.ports.iter().take(8) {
+                                        if icon_text_button(ui, ICON_OPEN_EXTERNAL, &port.label)
+                                            .on_hover_text(&port.url)
+                                            .clicked()
+                                        {
+                                            actions.push(BrowserViewAction::Navigate(
+                                                port.url.clone(),
+                                            ));
+                                            interacted = true;
+                                        }
                                     }
+                                });
+                            }
+                            if !view_ctx.bookmarks.is_empty() {
+                                ui.add_space(SPACE_MD);
+                                section_title(ui, palette, tr("ブックマーク"));
+                                ui.add_space(SPACE_XS);
+                                ui.horizontal_wrapped(|ui| {
+                                    for bm in view_ctx.bookmarks.iter().take(12) {
+                                        if icon_text_button(ui, ICON_ACCOUNT_STAR, &bm.title)
+                                            .on_hover_text(&bm.url)
+                                            .clicked()
+                                        {
+                                            actions.push(BrowserViewAction::Navigate(
+                                                bm.url.clone(),
+                                            ));
+                                            interacted = true;
+                                        }
+                                    }
+                                });
+                            }
+                            if !view_ctx.recent_outputs.is_empty() {
+                                ui.add_space(SPACE_MD);
+                                section_title(ui, palette, tr("最近のセッション成果物"));
+                                ui.add_space(SPACE_XS);
+                                for item in view_ctx.recent_outputs.iter().take(6) {
+                                    let row = clickable_card(
+                                        ui,
+                                        palette,
+                                        ("browser-start-output", &item.url),
+                                        true,
+                                        |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(item.icon)
+                                                        .size(14.0)
+                                                        .color(palette.accent_text),
+                                                );
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new(&item.title)
+                                                            .size(13.5)
+                                                            .color(palette.text_strong),
+                                                    );
+                                                    if !item.subtitle.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(&item.subtitle)
+                                                                .size(11.5)
+                                                                .color(palette.text_muted),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        },
+                                    );
+                                    if row.response.clicked() {
+                                        actions.push(BrowserViewAction::OpenStartOutput(
+                                            item.clone(),
+                                        ));
+                                        interacted = true;
+                                    }
+                                    ui.add_space(SPACE_XS);
                                 }
                             }
                         });
-                } else {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&tab.title)
-                                .strong()
-                                .color(palette.text_strong),
-                        );
-                        ui.label(
-                            RichText::new(&tab.current_url)
-                                .size(12.0)
-                                .color(palette.text_muted),
-                        );
-                        ui.add_space(SPACE_SM);
-                        if secondary_button(ui, tr("既定のブラウザで開く")).clicked() {
-                            actions.push(BrowserViewAction::OpenExternal(tab.current_url.clone()));
+                }
+            } else if showing_markdown {
+                if let Some(path) = tab.local_html_path.clone() {
+                    ui.horizontal_wrapped(|ui| {
+                        egui::Frame::new()
+                            .fill(palette.card)
+                            .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{ICON_FILE_MARKDOWN}  Markdown"))
+                                        .size(11.5)
+                                        .color(palette.accent_text),
+                                );
+                            });
+                        if view_ctx.can_open_in_editor
+                            && icon_text_button(ui, ICON_EDIT, tr("エディタで開く")).clicked()
+                        {
+                            actions.push(BrowserViewAction::OpenLocalInEditor(path));
+                            interacted = true;
                         }
                     });
+                    ui.add_space(SPACE_XS);
                 }
-            });
-        }
+                if let Some(source) = tab.local_markdown_source.as_deref() {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("browser-hub-markdown", tab.id))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(cache) = md_cache {
+                                let rendered = cache.document_for(source, palette);
+                                markdown_view(ui, rendered, palette);
+                            } else {
+                                ui.label(RichText::new(source).size(13.5).color(palette.text));
+                            }
+                        });
+                } else {
+                    empty_state(
+                        ui,
+                        palette,
+                        ICON_FILE_MARKDOWN,
+                        tr("Markdown を読み込んでいます…"),
+                    );
+                }
+            } else if let Some(preview) = &tab.local_html_preview {
+                egui::ScrollArea::vertical()
+                    .id_salt(("browser-local-html-fallback", tab.id))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(title) = &tab.local_html_title {
+                            ui.heading(RichText::new(title).color(palette.text_strong));
+                            ui.add_space(SPACE_XS);
+                        }
+                        ui.label(RichText::new(preview).size(13.5).color(palette.text));
+                        if !tab.local_html_links.is_empty() {
+                            ui.add_space(SPACE_SM);
+                            ui.label(
+                                RichText::new(tr("リンク"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.text_muted),
+                            );
+                            for (label, href) in &tab.local_html_links {
+                                if ui
+                                    .link(
+                                        RichText::new(format!("{label} ({href})"))
+                                            .color(palette.link),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(BrowserViewAction::Navigate(href.clone()));
+                                    interacted = true;
+                                }
+                            }
+                        }
+                    });
+            } else {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tab.display_title())
+                            .strong()
+                            .color(palette.text_strong),
+                    );
+                    ui.label(
+                        RichText::new(&tab.current_url)
+                            .size(12.0)
+                            .color(palette.text_muted),
+                    );
+                    ui.add_space(SPACE_SM);
+                    if secondary_button(ui, tr("既定のブラウザで開く")).clicked() {
+                        actions.push(BrowserViewAction::OpenExternal(tab.current_url.clone()));
+                        interacted = true;
+                    }
+                });
+            }
+        });
     }
 
     BrowserRenderOutput {
         actions,
-        viewport_rect,
+        viewport_rect: Some(rect),
+        interacted,
     }
+}
+
+/// Horizontally scrollable Browser Hub tab strip with pinned tabs, always-on
+/// close button (`×`) on non-pinned tabs (including the last tab), middle-click
+/// close, rich right-click menu, and fixed `+` / split / sidebar controls.
+pub(crate) fn ui_browser_hub_tab_strip(
+    ui: &mut egui::Ui,
+    hub: &BrowserHubState,
+    palette: &Palette,
+    can_open_beside_session: bool,
+) -> Vec<BrowserHubTabAction> {
+    let mut actions = Vec::new();
+    let active_id = hub.active_id();
+    let split_id = hub.split_tab;
+    let tab_count = hub.tabs.len();
+
+    egui::Frame::new()
+        .fill(palette.raised)
+        .inner_margin(egui::Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                if small_icon_button(
+                    ui,
+                    palette,
+                    ICON_PANEL_SHOW,
+                    tr("セッションの成果物パネルを開閉"),
+                )
+                .clicked()
+                {
+                    actions.push(BrowserHubTabAction::ToggleSidebar);
+                }
+
+                // Keep fixed `+` and split buttons on the right so tabs scroll
+                // independently without pushing controls off-screen.
+                let fixed_right = CONTROL_HEIGHT_SMALL * 2.0 + SPACE_XS * 3.0;
+                let strip_w = (ui.available_width() - fixed_right).max(80.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(strip_w, CONTROL_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("browser-hub-tabs")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = SPACE_XS;
+                                    for (idx, tab) in hub.tabs.iter().enumerate() {
+                                        let is_active = Some(tab.id) == active_id;
+                                        let is_split = Some(tab.id) == split_id;
+                                        let highlighted = (is_active && !hub.split_focused)
+                                            || (is_split && hub.split_focused)
+                                            || (is_active && split_id.is_none());
+                                        let title = tab.display_title();
+                                        let max_title_w = if tab.pinned { 96.0 } else { 150.0 };
+                                        let has_other_non_pinned =
+                                            hub.tabs.iter().any(|t| t.id != tab.id && !t.pinned);
+                                        let has_right_non_pinned =
+                                            hub.tabs[idx + 1..].iter().any(|t| !t.pinned);
+
+                                        tab_frame(ui, palette, highlighted, |ui| {
+                                            let icon = if tab.pinned {
+                                                ICON_PIN
+                                            } else if tab.is_loading {
+                                                ICON_PENDING
+                                            } else if tab.is_local_markdown() {
+                                                ICON_FILE_MARKDOWN
+                                            } else {
+                                                ICON_WEB
+                                            };
+                                            let icon_ink = if tab.pinned || is_split {
+                                                palette.accent_text
+                                            } else if highlighted {
+                                                palette.text_strong
+                                            } else {
+                                                palette.text_muted
+                                            };
+                                            let title_ink = if highlighted {
+                                                palette.text_strong
+                                            } else {
+                                                palette.text
+                                            };
+                                            let hover = if tab.is_blank() {
+                                                title.clone()
+                                            } else {
+                                                format!("{title}\n{}", tab.current_url)
+                                            };
+                                            let label_res = ui
+                                                .scope_builder(
+                                                    egui::UiBuilder::new()
+                                                        .id_salt(("browser-hub-tab-btn", tab.id))
+                                                        .sense(egui::Sense::click()),
+                                                    |ui| {
+                                                        ui.style_mut()
+                                                            .interaction
+                                                            .selectable_labels = false;
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x =
+                                                                SPACE_XS;
+                                                            ui.label(
+                                                                RichText::new(icon)
+                                                                    .size(12.0)
+                                                                    .color(icon_ink),
+                                                            );
+                                                            capped_label(
+                                                                ui,
+                                                                max_title_w,
+                                                                RichText::new(&title)
+                                                                    .size(12.5)
+                                                                    .color(title_ink),
+                                                            );
+                                                        });
+                                                    },
+                                                )
+                                                .response
+                                                .on_hover_text(hover)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if label_res.clicked() {
+                                                actions.push(BrowserHubTabAction::Select(tab.id));
+                                            }
+                                            if !tab.pinned
+                                                && label_res.clicked_by(egui::PointerButton::Middle)
+                                            {
+                                                actions.push(BrowserHubTabAction::Close(tab.id));
+                                            }
+                                            let tab_id = tab.id;
+                                            let tab_url = tab.current_url.clone();
+                                            let tab_pinned = tab.pinned;
+                                            let tab_blank = tab.is_blank();
+                                            label_res.context_menu(|ui| {
+                                                if menu_item(
+                                                    ui,
+                                                    palette,
+                                                    ICON_REFRESH,
+                                                    tr("再読み込み"),
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions
+                                                        .push(BrowserHubTabAction::Reload(tab_id));
+                                                    ui.close();
+                                                }
+                                                if menu_item(
+                                                    ui,
+                                                    palette,
+                                                    ICON_COPY,
+                                                    tr("タブを複製"),
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions.push(BrowserHubTabAction::Duplicate(
+                                                        tab_id,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if !tab_blank
+                                                    && menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_COPY,
+                                                        tr("URL をコピー"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(BrowserHubTabAction::CopyUrl(
+                                                        tab_url,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                let (pin_icon, pin_label) = if tab_pinned {
+                                                    (ICON_UNPIN, tr("ピン留めを外す"))
+                                                } else {
+                                                    (ICON_PIN, tr("ピン留め"))
+                                                };
+                                                if menu_item(
+                                                    ui, palette, pin_icon, pin_label, false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions.push(BrowserHubTabAction::TogglePin(
+                                                        tab_id,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if is_split {
+                                                    if menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_SPLIT,
+                                                        tr("2 分割を閉じる"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        actions
+                                                            .push(BrowserHubTabAction::CloseSplit);
+                                                        ui.close();
+                                                    }
+                                                } else if (tab_count > 1 || !is_active)
+                                                    && menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_SPLIT,
+                                                        tr("右に並べて比較"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(BrowserHubTabAction::SplitWith(
+                                                        tab_id,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if can_open_beside_session
+                                                    && !tab_blank
+                                                    && menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_SHOW,
+                                                        tr("セッションの横にタブで開く"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(
+                                                        BrowserHubTabAction::OpenBesideSession(
+                                                            tab_id,
+                                                        ),
+                                                    );
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if has_other_non_pinned
+                                                    && menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_CLOSE,
+                                                        tr("ほかのタブを閉じる"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(BrowserHubTabAction::CloseOthers(
+                                                        tab_id,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if has_right_non_pinned
+                                                    && menu_item(
+                                                        ui,
+                                                        palette,
+                                                        ICON_CLOSE,
+                                                        tr("右のタブを閉じる"),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(
+                                                        BrowserHubTabAction::CloseToRight(tab_id),
+                                                    );
+                                                    ui.close();
+                                                }
+                                                if menu_item(
+                                                    ui,
+                                                    palette,
+                                                    ICON_CLOSE,
+                                                    tr("タブを閉じる"),
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions
+                                                        .push(BrowserHubTabAction::Close(tab_id));
+                                                    ui.close();
+                                                }
+                                            });
+                                            if !tab.pinned
+                                                && small_icon_button(
+                                                    ui,
+                                                    palette,
+                                                    ICON_CLOSE,
+                                                    tr("タブを閉じる"),
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.push(BrowserHubTabAction::Close(tab.id));
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                    },
+                );
+
+                if small_icon_button(ui, palette, ICON_ADD, tr("新しいタブ")).clicked() {
+                    actions.push(BrowserHubTabAction::NewTab);
+                }
+                let split_tip = if hub.split_tab.is_some() {
+                    tr("2 分割を閉じる")
+                } else {
+                    tr("2 分割比較")
+                };
+                if small_icon_button(ui, palette, ICON_SPLIT, split_tip).clicked() {
+                    actions.push(BrowserHubTabAction::ToggleSplit);
+                }
+            });
+        });
+
+    actions
+}
+
+/// Compact bookmarks bar shown in Browser Hub when at least one bookmark exists.
+pub(crate) fn ui_browser_bookmarks_bar(
+    ui: &mut egui::Ui,
+    bookmarks: &[BrowserBookmark],
+    palette: &Palette,
+) -> Vec<BrowserBookmarkAction> {
+    let mut actions = Vec::new();
+    if bookmarks.is_empty() {
+        return actions;
+    }
+    egui::Frame::new()
+        .fill(palette.panel)
+        .inner_margin(egui::Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8))
+        .show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("browser-hub-bookmarks")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_XS;
+                        for bm in bookmarks {
+                            let label = format!("{ICON_ACCOUNT_STAR}  {}", bm.title);
+                            let res = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(label).size(12.0).color(palette.text),
+                                    )
+                                    .fill(palette.card)
+                                    .stroke(egui::Stroke::new(1.0, palette.border_subtle))
+                                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT_SMALL)),
+                                )
+                                .on_hover_text(&bm.url);
+                            paint_button_focus(ui, &res, palette);
+                            if res.clicked() {
+                                actions.push(BrowserBookmarkAction::Open(bm.url.clone()));
+                            }
+                            if res.clicked_by(egui::PointerButton::Middle) {
+                                actions.push(BrowserBookmarkAction::OpenNewTab(bm.url.clone()));
+                            }
+                            let url = bm.url.clone();
+                            res.context_menu(|ui| {
+                                if menu_item(ui, palette, ICON_ADD, tr("新しいタブで開く"), false)
+                                    .clicked()
+                                {
+                                    actions.push(BrowserBookmarkAction::OpenNewTab(url.clone()));
+                                    ui.close();
+                                }
+                                if menu_item(ui, palette, ICON_SPLIT, tr("右に並べて比較"), false)
+                                    .clicked()
+                                {
+                                    actions.push(BrowserBookmarkAction::OpenSplit(url.clone()));
+                                    ui.close();
+                                }
+                                if menu_item(ui, palette, ICON_COPY, tr("URL をコピー"), false)
+                                    .clicked()
+                                {
+                                    actions.push(BrowserBookmarkAction::CopyUrl(url.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if menu_item(
+                                    ui,
+                                    palette,
+                                    ICON_DELETE,
+                                    tr("ブックマークから削除"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(BrowserBookmarkAction::Remove(url));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                });
+        });
+    actions
+}
+
+/// Left sidebar on `Page::Browser` showing web/previewable artifacts produced
+/// across every project and session, with search, kind/project filters, 1-click
+/// open, and 2-pane split comparison.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ui_session_outputs_sidebar(
+    ui: &mut egui::Ui,
+    hub: &mut BrowserHubState,
+    projects: &[(Uuid, String)],
+    groups: &[SessionOutputsSidebarGroup],
+    total_unfiltered: usize,
+    palette: &Palette,
+) -> Vec<SessionOutputsSidebarAction> {
+    let mut actions = Vec::new();
+    egui::Frame::new()
+        .fill(palette.raised)
+        .inner_margin(egui::Margin::same(SPACE_SM as i8))
+        .show(ui, |ui| {
+            ui.set_min_height(ui.available_height());
+            ui.horizontal(|ui| {
+                let heading_w =
+                    (ui.available_width() - CONTROL_HEIGHT_SMALL * 2.0 - SPACE_XS * 3.0).max(60.0);
+                capped_label(
+                    ui,
+                    heading_w,
+                    RichText::new(tr("セッションの成果物"))
+                        .size(13.5)
+                        .strong()
+                        .color(palette.text_strong),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if small_icon_button(ui, palette, ICON_CLOSE, tr("閉じる")).clicked() {
+                        actions.push(SessionOutputsSidebarAction::Collapse);
+                    }
+                    if small_icon_button(ui, palette, ICON_REFRESH, tr("セッションの成果物を更新"))
+                        .clicked()
+                    {
+                        actions.push(SessionOutputsSidebarAction::Refresh);
+                    }
+                });
+            });
+            ui.add_space(SPACE_XS);
+            ui.add(
+                egui::TextEdit::singleline(&mut hub.outputs_filter)
+                    .id_salt("browser-outputs-filter")
+                    .hint_text(tr("成果物・セッションを絞り込む"))
+                    .desired_width(ui.available_width()),
+            );
+            ui.add_space(SPACE_XS);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
+                for (filter, label) in [
+                    (SessionOutputKindFilter::All, tr("すべて")),
+                    (SessionOutputKindFilter::Html, "HTML"),
+                    (SessionOutputKindFilter::LocalServer, tr("サーバー")),
+                    (SessionOutputKindFilter::Url, "URL"),
+                    (SessionOutputKindFilter::MediaAndDocs, tr("文書・画像")),
+                ] {
+                    if ui
+                        .selectable_label(
+                            hub.outputs_kind_filter == filter,
+                            RichText::new(label).size(11.5),
+                        )
+                        .clicked()
+                    {
+                        hub.outputs_kind_filter = filter;
+                    }
+                }
+            });
+            if projects.len() > 1 {
+                ui.add_space(SPACE_XS);
+                let selected_label = hub
+                    .outputs_project_filter
+                    .and_then(|pid| projects.iter().find(|(id, _)| *id == pid))
+                    .map(|(_, name)| name.as_str())
+                    .unwrap_or_else(|| tr("すべてのプロジェクト"));
+                egui::ComboBox::from_id_salt("browser-outputs-project-filter")
+                    .selected_text(RichText::new(selected_label).size(12.0))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut hub.outputs_project_filter,
+                            None,
+                            tr("すべてのプロジェクト"),
+                        );
+                        for (pid, name) in projects {
+                            ui.selectable_value(&mut hub.outputs_project_filter, Some(*pid), name);
+                        }
+                    });
+            }
+            ui.add_space(SPACE_XS);
+            hairline(ui, palette);
+            ui.add_space(SPACE_XS);
+
+            let total_shown: usize = groups
+                .iter()
+                .flat_map(|g| g.sessions.iter())
+                .map(|s| s.items.len())
+                .sum();
+
+            if total_shown == 0 {
+                let message = if total_unfiltered == 0 {
+                    tr("表示できるセッションの成果物はまだありません。")
+                } else {
+                    tr("一致する成果物はありません。")
+                };
+                empty_state(ui, palette, ICON_BROWSER, message);
+                return;
+            }
+
+            egui::ScrollArea::vertical()
+                .id_salt("browser-session-outputs-list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for project_group in groups {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(ICON_PROJECT)
+                                    .size(12.0)
+                                    .color(palette.text_muted),
+                            );
+                            capped_label(
+                                ui,
+                                (ui.available_width() - 8.0).max(80.0),
+                                RichText::new(&project_group.project_name)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(palette.text_strong),
+                            );
+                        });
+                        ui.add_space(SPACE_XS);
+                        for session_group in &project_group.sessions {
+                            ui.horizontal(|ui| {
+                                ui.add_space(SPACE_XS);
+                                if let Some(tone) = session_group.status_tone {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 8.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(
+                                        dot_rect.center(),
+                                        3.5,
+                                        palette.status(tone),
+                                    );
+                                }
+                                let mut heading = session_group.label.clone();
+                                if let Some(agent) = session_group.agent.as_deref() {
+                                    heading = format!("{} · {}", agent_short_label(agent), heading);
+                                }
+                                if let Some(branch) = session_group.branch.as_deref() {
+                                    heading = format!("{heading} ({branch})");
+                                }
+                                let width = (ui.available_width() - 8.0).max(80.0);
+                                if let Some(sid) = session_group.session_id {
+                                    let session_label = capped(
+                                        ui,
+                                        width,
+                                        egui::Label::new(
+                                            RichText::new(heading)
+                                                .size(11.5)
+                                                .color(palette.text_muted),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if session_label
+                                        .on_hover_text(tr("セッションへ移動"))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        actions
+                                            .push(SessionOutputsSidebarAction::JumpToSession(sid));
+                                    }
+                                } else {
+                                    capped_label(
+                                        ui,
+                                        width,
+                                        RichText::new(heading).size(11.5).color(palette.text_muted),
+                                    );
+                                }
+                            });
+                            for item in &session_group.items {
+                                let row_icon = session_output_kind_icon(item.kind);
+                                let row_tone = match item.kind {
+                                    SessionOutputKind::LocalServer => palette.info,
+                                    SessionOutputKind::Html | SessionOutputKind::Url => {
+                                        palette.accent_text
+                                    }
+                                    _ => palette.text_muted,
+                                };
+                                let mut split_clicked = false;
+                                let row_resp = ui
+                                    .scope_builder(
+                                        egui::UiBuilder::new()
+                                            .id_salt(("browser-output-row", &item.id))
+                                            .sense(egui::Sense::click()),
+                                        |ui| {
+                                            ui.style_mut().interaction.selectable_labels = false;
+                                            let hovered = ui.response().hovered();
+                                            egui::Frame::new()
+                                                .fill(if hovered {
+                                                    palette.control_hovered
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                })
+                                                .corner_radius(egui::CornerRadius::same(
+                                                    RADIUS_CONTROL,
+                                                ))
+                                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = SPACE_XS;
+                                                        ui.label(
+                                                            RichText::new(row_icon)
+                                                                .size(13.5)
+                                                                .color(row_tone),
+                                                        );
+                                                        let text_w = (ui.available_width()
+                                                            - CONTROL_HEIGHT_SMALL
+                                                            - SPACE_XS)
+                                                            .max(60.0);
+                                                        ui.allocate_ui_with_layout(
+                                                            egui::vec2(
+                                                                text_w,
+                                                                CONTROL_HEIGHT_SMALL,
+                                                            ),
+                                                            egui::Layout::top_down(
+                                                                egui::Align::LEFT,
+                                                            ),
+                                                            |ui| {
+                                                                ui.spacing_mut().item_spacing.y =
+                                                                    0.0;
+                                                                capped_label(
+                                                                    ui,
+                                                                    text_w,
+                                                                    RichText::new(&item.title)
+                                                                        .size(12.5)
+                                                                        .color(palette.text_strong),
+                                                                );
+                                                                if !item.subtitle.is_empty() {
+                                                                    capped_label(
+                                                                        ui,
+                                                                        text_w,
+                                                                        RichText::new(
+                                                                            &item.subtitle,
+                                                                        )
+                                                                        .size(11.5)
+                                                                        .color(palette.text_muted),
+                                                                    );
+                                                                }
+                                                            },
+                                                        );
+                                                        if small_icon_button(
+                                                            ui,
+                                                            palette,
+                                                            ICON_SPLIT,
+                                                            tr("右に並べて比較"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            split_clicked = true;
+                                                        }
+                                                    });
+                                                });
+                                        },
+                                    )
+                                    .response
+                                    .on_hover_text(&item.url)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if split_clicked {
+                                    actions.push(SessionOutputsSidebarAction::OpenItem {
+                                        item: item.clone(),
+                                        new_tab: false,
+                                        in_split: true,
+                                    });
+                                } else if row_resp.clicked() {
+                                    actions.push(SessionOutputsSidebarAction::OpenItem {
+                                        item: item.clone(),
+                                        new_tab: false,
+                                        in_split: false,
+                                    });
+                                } else if row_resp.clicked_by(egui::PointerButton::Middle) {
+                                    actions.push(SessionOutputsSidebarAction::OpenItem {
+                                        item: item.clone(),
+                                        new_tab: true,
+                                        in_split: false,
+                                    });
+                                }
+                                let item_clone = item.clone();
+                                row_resp.context_menu(|ui| {
+                                    if menu_item(
+                                        ui,
+                                        palette,
+                                        ICON_ADD,
+                                        tr("新しいタブで開く"),
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(SessionOutputsSidebarAction::OpenItem {
+                                            item: item_clone.clone(),
+                                            new_tab: true,
+                                            in_split: false,
+                                        });
+                                        ui.close();
+                                    }
+                                    if menu_item(
+                                        ui,
+                                        palette,
+                                        ICON_SPLIT,
+                                        tr("右に並べて比較"),
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(SessionOutputsSidebarAction::OpenItem {
+                                            item: item_clone.clone(),
+                                            new_tab: false,
+                                            in_split: true,
+                                        });
+                                        ui.close();
+                                    }
+                                    if item_clone.project_id.is_some()
+                                        && matches!(
+                                            item_clone.kind,
+                                            SessionOutputKind::Html
+                                                | SessionOutputKind::LocalServer
+                                                | SessionOutputKind::Url
+                                        )
+                                        && menu_item(
+                                            ui,
+                                            palette,
+                                            ICON_SHOW,
+                                            tr("セッションの横にタブで開く"),
+                                            false,
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(
+                                            SessionOutputsSidebarAction::OpenItemBesideSession(
+                                                item_clone.clone(),
+                                            ),
+                                        );
+                                        ui.close();
+                                    }
+                                    if item_clone.path.is_some()
+                                        && item_clone.project_id.is_some()
+                                        && menu_item(
+                                            ui,
+                                            palette,
+                                            ICON_EDIT,
+                                            tr("エディタで開く"),
+                                            false,
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(
+                                            SessionOutputsSidebarAction::OpenItemInEditor(
+                                                item_clone.clone(),
+                                            ),
+                                        );
+                                        ui.close();
+                                    }
+                                    if let Some(sid) = item_clone.session_id {
+                                        if menu_item(
+                                            ui,
+                                            palette,
+                                            ICON_SHOW,
+                                            tr("セッションへ移動"),
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(
+                                                SessionOutputsSidebarAction::JumpToSession(sid),
+                                            );
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    if let Some(path) = &item_clone.path {
+                                        if menu_item(
+                                            ui,
+                                            palette,
+                                            ICON_COPY,
+                                            tr("パスをコピー"),
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(SessionOutputsSidebarAction::CopyText {
+                                                value: path.display().to_string(),
+                                                is_url: false,
+                                            });
+                                            ui.close();
+                                        }
+                                    } else if menu_item(
+                                        ui,
+                                        palette,
+                                        ICON_COPY,
+                                        tr("URL をコピー"),
+                                        false,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(SessionOutputsSidebarAction::CopyText {
+                                            value: item_clone.url.clone(),
+                                            is_url: true,
+                                        });
+                                        ui.close();
+                                    }
+                                    let ext_label = if item_clone.path.is_some()
+                                        && item_clone.kind != SessionOutputKind::Html
+                                    {
+                                        tr("既定のアプリで開く")
+                                    } else {
+                                        tr("既定のブラウザで開く")
+                                    };
+                                    if menu_item(ui, palette, ICON_OPEN_EXTERNAL, ext_label, false)
+                                        .clicked()
+                                    {
+                                        actions.push(SessionOutputsSidebarAction::OpenExternal(
+                                            item_clone,
+                                        ));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            ui.add_space(SPACE_XS);
+                        }
+                        ui.add_space(SPACE_XS);
+                    }
+                });
+        });
+    actions
 }
