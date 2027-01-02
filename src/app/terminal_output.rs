@@ -2334,8 +2334,7 @@ impl OperonApp {
 
         if let Some(paint) = live_paint.as_ref() {
             // A click that closes a menu is meant for nothing else.
-            let menu_open =
-                self.terminal_context_menu.is_some() || self.terminal_path_menu.is_some();
+            let menu_open = self.terminal_context_menu.is_some() || self.terminal_link_menu_open();
             let program_tracks_mouse =
                 is_active && !menu_open && self.pty_terminals.program_tracks_mouse(session_id);
             let tracker = self.terminal_click_trackers.entry(session_id).or_default();
@@ -2384,7 +2383,7 @@ impl OperonApp {
                     terminal_response.request_focus();
                 }
             }
-            if !menu_open && matches!(paint.hovered_target, Some(TerminalTargetKind::Path { .. })) {
+            if !menu_open && paint.hovered_target.is_some() {
                 terminal_response
                     .clone()
                     .on_hover_text(tr("クリックでメニュー / ⌘クリックで開く"));
@@ -2559,12 +2558,27 @@ impl OperonApp {
             }
         });
 
+        let selected_url = if resolved_file_menu.is_none() {
+            selected
+                .as_deref()
+                .and_then(extract_selected_terminal_url)
+                .filter(|url| sys::is_allowed_external_url(url))
+        } else {
+            None
+        };
+
         let screen = ui.ctx().content_rect();
         let file_count = resolved_file_menu
             .as_ref()
             .map_or(0, |(_, _, _, actions)| actions.len());
+        let url_count = if selected_url.is_some() {
+            super::terminal_paths::TERMINAL_URL_ACTIONS.len()
+        } else {
+            0
+        };
         let can_paste = is_active && self.pty_terminals.has_live(session_id);
-        let item_count = file_count + usize::from(selected.is_some()) + 1 + usize::from(can_paste);
+        let item_count =
+            file_count + url_count + usize::from(selected.is_some()) + 1 + usize::from(can_paste);
         let menu_width = 248.0_f32.min((screen.width() - 2.0 * SPACE_SM).max(160.0));
         let est_height = (item_count as f32 * (CONTROL_HEIGHT + 2.0) + 24.0)
             .min((screen.height() - 2.0 * SPACE_SM).max(80.0));
@@ -2577,6 +2591,7 @@ impl OperonApp {
 
         let mut action_taken = false;
         let mut chosen_file_action = None;
+        let mut chosen_url_action = None;
         let palette = self.store.theme.palette();
         let shown = egui::Window::new("terminal_context_menu")
             .id(egui::Id::unique(("terminal-context-menu", session_id)))
@@ -2593,6 +2608,14 @@ impl OperonApp {
                             .clicked()
                         {
                             chosen_file_action = Some(action);
+                            action_taken = true;
+                        }
+                    }
+                    ui.separator();
+                } else if selected_url.is_some() {
+                    for action in super::terminal_paths::TERMINAL_URL_ACTIONS {
+                        if menu_item(ui, palette, action.icon(), action.label(), false).clicked() {
+                            chosen_url_action = Some(action);
                             action_taken = true;
                         }
                     }
@@ -2633,6 +2656,8 @@ impl OperonApp {
             self.terminal_path_menu_line = line;
             self.apply_terminal_path_action(ui.ctx(), session_id, &resolved, action);
             self.terminal_path_menu_line = prev_line;
+        } else if let (Some(action), Some(url)) = (chosen_url_action, selected_url) {
+            self.apply_terminal_url_action(ui.ctx(), session_id, &url, action);
         }
         let menu_rect = shown.map(|shown| shown.response.rect);
         let (escape_pressed, pressed_outside) = ui.input(|input| {

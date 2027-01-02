@@ -399,9 +399,11 @@ file name such as `slides.pptx` counts when exactly one file in the session's
 folder has that name. An absolute or `~` path may lead outside the project,
 except into Desktop, Documents, Downloads, or `/Volumes`; its menu then leaves
 out what would open the file inside Operon, and ⌘-click only says that the file
-is outside the project. Addresses printed by a dev server are links too: ⌘- or
-⌥-click opens them in the browser. A plain click anywhere else only focuses the
-pane.
+is outside the project. URLs printed in output (including dev server addresses)
+are links too: a plain click or right-click opens their action menu (**Open in
+Operon Browser**, **Open in default browser**, **Copy URL**), and ⌘- or ⌥-click
+opens them directly in the default browser. A plain click anywhere else only
+focuses the pane.
 
 ---
 
@@ -926,7 +928,7 @@ reads it too) or `.operon/prompts/<slug>.md`.
 | ⇧⌘T | Reopen closed tab | Newest first; returns to its original split pane when still present, revives an idle plain terminal that auto-stopped on close, and skips removed or already-open tabs |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab | Wraps round within the focused pane |
 | ⌃Tab / ⌃⇧Tab | Next / previous tab | |
-| ⌘ + click / ⌥ + click | Open a path or URL in terminal output | Paths in the editor, URLs in the browser; a plain click or right-click on a path opens its menu |
+| ⌘ + click / ⌥ + click | Open a path or URL in terminal output | Paths in the editor, URLs in the default browser; a plain click or right-click on a path or URL opens its menu |
 
 ⌘↩, Esc, ⌘S, ⌃Tab, ⌃⇧Tab, and the clicks are fixed; the others can be changed.
 To change a shortcut, open **Settings → Key bindings**, click the shortcut button for an action, and press the new key combination (Esc cancels, Backspace clears). Changes apply immediately and save to `keybindings.json`; if a chord is already in use, you can swap or replace it inline, or reset one row or **Reset all to defaults**.

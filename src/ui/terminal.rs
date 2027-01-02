@@ -3130,6 +3130,26 @@ pub(crate) fn extract_selected_terminal_path(selected: &str) -> Option<(String, 
     Some(first)
 }
 
+/// Extract a single `http://` / `https://` URL from user-selected terminal text.
+pub(crate) fn extract_selected_terminal_url(selected: &str) -> Option<String> {
+    let trimmed = selected.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut url_targets =
+        terminal_targets(trimmed)
+            .into_iter()
+            .filter_map(|target| match target.kind {
+                TerminalTargetKind::Url(url) => Some(url),
+                TerminalTargetKind::Path { .. } => None,
+            });
+    let first = url_targets.next()?;
+    if url_targets.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 #[inline]
 fn trim_path_end_bytes(s: &str) -> &str {
     let bytes = s.as_bytes();
@@ -3211,18 +3231,40 @@ fn url_end(text: &str, index: usize, allow_after_boundary: bool) -> Option<usize
         return None;
     }
     let mut pos = index + scheme_len;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
     while pos < bytes.len() {
         let b = bytes[pos];
         if b < 0x80 {
-            if b.is_ascii_whitespace() {
+            if b.is_ascii_whitespace() || b.is_ascii_control() {
                 return Some(pos);
+            }
+            if !is_file {
+                match b {
+                    b'`' | b'"' | b'<' | b'>' => return Some(pos),
+                    b'(' => paren_depth += 1,
+                    b')' => {
+                        if paren_depth == 0 {
+                            return Some(pos);
+                        }
+                        paren_depth -= 1;
+                    }
+                    b'[' => bracket_depth += 1,
+                    b']' => {
+                        if bracket_depth == 0 {
+                            return Some(pos);
+                        }
+                        bracket_depth -= 1;
+                    }
+                    _ => {}
+                }
             }
             pos += 1;
         } else {
             let Some(ch) = text[pos..].chars().next() else {
                 break;
             };
-            if ch.is_whitespace() || (is_file && !is_utf8_path_char(ch)) {
+            if ch.is_whitespace() || !is_utf8_path_char(ch) {
                 return Some(pos);
             }
             if is_file {
@@ -3240,18 +3282,23 @@ fn url_end(text: &str, index: usize, allow_after_boundary: bool) -> Option<usize
     Some(bytes.len())
 }
 
-/// A URL at the end of a sentence carries the sentence's punctuation, and a
-/// closing bracket belongs to whatever opened it.
+/// A URL at the end of a sentence carries the sentence's punctuation, and an
+/// unmatched closing bracket belongs to whatever opened it outside the URL.
 fn trim_trailing_punctuation(url: &str) -> &str {
     let bytes = url.as_bytes();
     let mut end = bytes.len();
-    while end > 0
-        && matches!(
-            bytes[end - 1],
-            b'.' | b',' | b';' | b':' | b')' | b']' | b'>' | b'"' | b'\''
-        )
-    {
-        end -= 1;
+    while end > 0 {
+        let keep_balanced = |open: u8, close: u8, slice: &[u8]| {
+            let opens = slice.iter().filter(|&&b| b == open).count();
+            let closes = slice.iter().filter(|&&b| b == close).count();
+            opens >= closes
+        };
+        match bytes[end - 1] {
+            b'.' | b',' | b';' | b':' | b'>' | b'"' | b'\'' | b'`' => end -= 1,
+            b')' if !keep_balanced(b'(', b')', &bytes[..end]) => end -= 1,
+            b']' if !keep_balanced(b'[', b']', &bytes[..end]) => end -= 1,
+            _ => break,
+        }
     }
     &url[..end]
 }
